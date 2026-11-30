@@ -3626,8 +3626,8 @@ dependencies = [
 
 [[package]]
 name = "origin-crypto-sdk"
-version = "0.7.4"
-source = "git+https://github.com/KidIkaros/OriginSDK?tag=v0.7.4#e4f872427329be9a4543bd2f777f495aabafe77d"
+version = "0.8.0"
+source = "git+https://github.com/KidIkaros/OriginSDK?tag=v0.8.0#1417baa5f044b97a53bb9a97126a87dbf787b41c"
 dependencies = [
  "argon2",
  "blake3",
