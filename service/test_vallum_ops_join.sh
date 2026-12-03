@@ -14,6 +14,8 @@ trap 'rm -rf "$TMP"' EXIT
 # mock vallum: record the account/endpoint env and the stdin ticket it gets.
 cat > "$TMP/vallum" <<'EOF'
 #!/bin/sh
+# vallum-ops gates join on a minimum client version; the mock answers it.
+if [ "${1:-}" = "--version" ]; then echo "vallum 1.12.0"; exit 0; fi
 printf '%s' "${VALLUM_ACCOUNT:-}" > "$CAP_ACCOUNT"
 printf '%s' "${VALLUM_DESK_ENDPOINT:-}" > "$CAP_DESK"
 cat > "$CAP_STDIN"
