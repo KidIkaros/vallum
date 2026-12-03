@@ -256,7 +256,7 @@ fn verify_reports_validity_and_exits_nonzero_when_invalid() {
 
     // `show` needs no issuer and reports the window.
     let (ok, stdout, _) = run(bin()
-        .args(["identity", "show", "--document"])
+        .args(["identity", "show", "--suite", "3", "--document"])
         .arg(&document));
     assert!(ok);
     assert!(stdout.contains("issued by another key"), "{stdout}");

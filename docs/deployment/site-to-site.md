@@ -19,7 +19,7 @@ On A, enrol B. B generated its own key, so only the public line travels:
 
 ```sh
 # on B
-sudo vallum keygen --output /etc/vallum/server.key --suite 3 > b.pub
+sudo vallum keygen --output /etc/vallum/server.key > b.pub
 
 # on A
 sudo vallum peer add host-b \

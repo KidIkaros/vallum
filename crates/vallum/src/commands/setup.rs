@@ -117,12 +117,12 @@ pub struct SetupArgs {
 
     /// The suite a freshly generated join key is minted under: id (decimal or
     /// `0x` hex) or name (`x25519-sntrup761`, `x25519-mlkem768`, `tri-hybrid`,
-    /// `post-lattice`). Must match the server's key suite — a peer line from a
-    /// different suite is a config error on the daemon. Defaults to
-    /// `post-lattice`; use `tri-hybrid` when joining a legacy 0x0003 server.
-    /// Ignored when `--key` supplies an existing key (the key's own suite
-    /// governs).
-    #[arg(long, default_value = "post-lattice", value_name = "ID")]
+    /// `post-lattice`, `post-lattice-dual`). Must match the server's key suite —
+    /// a peer line from a different suite is a config error on the daemon.
+    /// Defaults to `post-lattice-dual`; use `post-lattice` for a 0x0004 server
+    /// or `tri-hybrid` for a legacy 0x0003 server. Ignored when `--key`
+    /// supplies an existing key (the key's own suite governs).
+    #[arg(long, default_value = "post-lattice-dual", value_name = "ID")]
     pub suite: String,
 
     /// Set from the global `--allow-insecure-key-permissions` flag by the

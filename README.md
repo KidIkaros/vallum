@@ -8,7 +8,7 @@
   <a href="https://github.com/KidIkaros/vallum/releases"><img src="https://img.shields.io/github/v/release/KidIkaros/vallum?color=39c5cf&style=flat-square" alt="Latest release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-3fb950.svg?style=flat-square" alt="License: Apache-2.0"></a>
   <a href="Cargo.toml"><img src="https://img.shields.io/badge/rust-1.95%2B-orange.svg?style=flat-square" alt="Rust 1.95+"></a>
-  <a href="https://github.com/KidIkaros/vallum"><img src="https://img.shields.io/badge/suite-0x0004%20Post--Lattice-bc8cff.svg?style=flat-square" alt="Post-Lattice Suite"></a>
+  <a href="https://github.com/KidIkaros/vallum"><img src="https://img.shields.io/badge/suite-0x0006%20Dual--Post--Lattice-bc8cff.svg?style=flat-square" alt="Dual Post-Lattice Suite"></a>
   <a href="docs/gui.md"><img src="https://img.shields.io/badge/cockpit-desktop%20%2B%20web-39c5cf.svg?style=flat-square" alt="Cockpit"></a>
 </p>
 
@@ -64,8 +64,8 @@ stay private for years. A plain-language overview lives on [the project site](si
 
 ## Highlights
 
-- 🛡️ **Post-Lattice Tri-Hybrid Cryptography (`Suite 0x0004`)**  
-  Combines classical **X25519** with **sntrup761** (a non-cyclotomic lattice) and **HQC-128** (code-based) via HKDF-SHA3-256 — no power-of-two cyclotomic leg, the family the Nov-2026 CIRG incident indicts. Compromising session confidentiality requires breaking all three algorithms simultaneously. Suite `0x0003` (ML-KEM-768 hybrid) remains supported for legacy deployments; see [ADR-0051](docs/adr/0051-post-lattice-suite-default.md).
+- 🛡️ **Dual-Combiner Post-Lattice Cryptography (`Suite 0x0006`)**
+  Combines classical **X25519** with **sntrup761** (a non-cyclotomic lattice) and **HQC-128** (code-based), then derives the session secret through independent HKDF-SHA3-512 and HKDF-BLAKE3 channels — no power-of-two cyclotomic leg, and no single hash construction at the combiner funnel. The hybrid combination still requires all three KEM legs, and the combiner funnel remains robust if either independent hash channel stands. Suites `0x0004` (SHA-3-only post-lattice) and `0x0003` (ML-KEM-768 hybrid) remain supported for compatibility; see [ADR-0053](docs/adr/0053-dual-kdf-suite-default.md).
 - ⚡ **Zero-Custody Enrolment & Key Rotation**  
   Clients generate their own private keys locally. Servers exchange short-lived, pinned join tickets or animated `VALLUM1` QR codes without private keys ever leaving the client device. Zero-downtime key rotation (`peer rotate` ➔ `peer finalize`) eliminates rekey outages.
 - 🖥️ **Dual Operations Cockpits (TUI + Cyberpunk GUI)**  
@@ -179,7 +179,8 @@ Both static operations are **MEX-bound** (`KDF1(σ, r)`) with mutual explicit ke
 | `0x0001` | X25519 + sntrup761 | Supported | Non-NIST fallback |
 | `0x0002` | X25519 + ML-KEM-768 | Supported | Fast profile |
 | `0x0003` | X25519 + sntrup761 + ML-KEM-768 | Supported | Legacy tri-hybrid (pre-ADR-0051 keys) |
-| **`0x0004`** | **X25519 + sntrup761 + HQC-128** | **Default** | **Post-Lattice (Standard)** |
+| **`0x0006`** | **X25519 + sntrup761 + HQC-128, dual-KDF combiner** | **Default** | **Dual Post-Lattice** |
+| `0x0004` | X25519 + sntrup761 + HQC-128 | Supported | Post-Lattice compatibility |
 
 ---
 

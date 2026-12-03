@@ -135,6 +135,8 @@ export function formatError(error: unknown): string {
 /** Pair wire suite codes with their human-readable protocol names. */
 export function suiteLabel(suite: string | null | undefined): string {
   const value = (suite ?? "").trim()
+  if (value === "0x0006") return "0x0006 (post-lattice dual)"
+  if (value === "0x0004") return "0x0004 (post-lattice)"
   if (value === "0x0003") return "0x0003 (tri-hybrid)"
   if (value === "0x0002") return "0x0002 (ml-kem-768)"
   if (value === "0x0001") return "0x0001 (sntrup761)"

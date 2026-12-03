@@ -179,8 +179,9 @@ leaked key aside first.
 
 ```sh
 # on the device: new key, public line to stdout
-sudo vallum keygen --output /etc/vallum/laptop-new.key --suite 3 > laptop.pub
-# (copy laptop.pub to the server; --suite must match the server's)
+sudo vallum keygen --output /etc/vallum/laptop-new.key > laptop.pub
+# (copy laptop.pub to the server; the key suite must match the server's —
+# add --suite post-lattice or --suite tri-hybrid for an older server)
 
 # on the server: a single-use invite PINNED to that public line
 sudo vallum peer invite laptop \
@@ -226,7 +227,8 @@ device count are untouched
 
 ```sh
 # device: fresh key, send its public line
-sudo vallum keygen --output /etc/vallum/new.key --suite 3 > new.pub
+# (default 0x0006; match older servers with --suite post-lattice/tri-hybrid)
+sudo vallum keygen --output /etc/vallum/new.key > new.pub
 
 # server: new key becomes current; the OLD ONE STAYS ACCEPTED
 sudo vallum peer rotate laptop --config /etc/vallum/vallum0.toml \

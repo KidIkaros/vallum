@@ -150,9 +150,9 @@ struct JoinArgs {
     key: Option<std::path::PathBuf>,
 
     /// The suite a freshly generated key is minted under (id or name).
-    /// Must match the server's key suite. Defaults to `post-lattice`; use
-    /// `tri-hybrid` when joining a legacy 0x0003 server.
-    #[arg(long, default_value = "post-lattice", value_name = "ID")]
+    /// Must match the server's key suite. Defaults to `post-lattice-dual`;
+    /// use `post-lattice` for a 0x0004 server or `tri-hybrid` for legacy 0x0003.
+    #[arg(long, default_value = "post-lattice-dual", value_name = "ID")]
     suite: String,
 
     /// Print every step and change nothing.

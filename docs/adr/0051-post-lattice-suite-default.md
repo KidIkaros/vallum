@@ -1,7 +1,7 @@
 # ADR-0051: Post-lattice suite 0x0004 becomes the default for new keys
 
 **Date**: 2026-12-03
-**Status**: accepted — operator ratified in-session
+**Status**: superseded by [ADR-0053](0053-dual-kdf-suite-default.md) as the new-key default; `0x0004` remains the SHA-3-only compatibility posture
 **Deciders**: operator (ratified in-session); implementation by agent
 
 ## Context

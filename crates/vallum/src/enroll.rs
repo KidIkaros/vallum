@@ -123,16 +123,12 @@ const ADMISSION_INFO: &[u8] = b"vallum-enroll/v2/admission";
 const REPLY_INFO: &[u8] = b"vallum-enroll/v2/reply";
 const INVITE_VERSION: u32 = 2;
 
-/// The enrolment channel suite, deliberately fixed at tri-hybrid for now.
+/// The fallback primitive suite for suite-independent ceremony operations.
 ///
-/// This protects a fifteen-minute invite ceremony, not the data plane — the
-/// tunnel itself runs whatever suite the keys name. Pinning it (rather than
-/// following the server key) keeps the legacy-migration path open: a new
-/// client can still enrol with an older 0x0003 server by minting its key with
-/// `--suite tri-hybrid`. Moving the ceremony itself to post-lattice needs a
-/// versioned wire negotiation — tracked as a follow-up — because both ends
-/// must agree before any key exists, and a silent mismatch here is an opaque
-/// crypto failure rather than a legible error.
+/// VEN3 negotiates the actual ceremony suite (`0x0006` preferred, then
+/// `0x0004`, with `0x0003` as the legacy floor). Cookie MACs and a few tests
+/// only need a deterministic KDF/MAC flavor, so they use this tri-hybrid
+/// fallback through `suite_by_id` when no negotiated suite exists yet.
 fn suite() -> SdkSuite {
     SdkSuite::tri_hybrid()
 }

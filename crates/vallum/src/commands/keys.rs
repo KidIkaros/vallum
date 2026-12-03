@@ -19,10 +19,10 @@ pub struct KeygenArgs {
     output: PathBuf,
 
     /// The suite: id (decimal or `0x` hex) or name (`x25519-sntrup761`,
-    /// `x25519-mlkem768`, `tri-hybrid`, `post-lattice`). Defaults to
-    /// `post-lattice` — X25519 + sntrup761 + HQC-128, the post-CIRG-incident
-    /// posture with no power-of-two cyclotomic leg.
-    #[arg(long, default_value = "post-lattice", value_name = "ID")]
+    /// `x25519-mlkem768`, `tri-hybrid`, `post-lattice`, `post-lattice-dual`).
+    /// Defaults to `post-lattice-dual` — X25519 + sntrup761 + HQC-128 with the
+    /// dual-KDF combiner. Use `post-lattice` when joining a 0x0004 deployment.
+    #[arg(long, default_value = "post-lattice-dual", value_name = "ID")]
     suite: String,
 
     /// Also derive a hybrid signing key pair, turning on P3 identity.

@@ -116,7 +116,7 @@ pub struct VerifyArgs {
     pub document: PathBuf,
 
     /// The suite to verify a self-signed document with.
-    #[arg(long, value_name = "ID", default_value = "3")]
+    #[arg(long, value_name = "ID", default_value = "post-lattice-dual")]
     pub suite: String,
 
     /// Emit JSON instead of a report.
@@ -131,7 +131,7 @@ pub struct ShowArgs {
     pub document: PathBuf,
 
     /// The suite the document was encoded under.
-    #[arg(long, value_name = "ID", default_value = "3")]
+    #[arg(long, value_name = "ID", default_value = "post-lattice-dual")]
     pub suite: String,
 
     /// Emit JSON instead of a report.

@@ -27,7 +27,7 @@ meaning depends on the first being true.
 
 | Suite | Derived handshakes/s per core | Derived peers per core |
 |---|---|---|
-| `0x0003` tri-hybrid (default until ADR-0051; `0x0004` numbers pending measurement) | 18.4 | 2,211 |
+| `0x0003` tri-hybrid (measured legacy floor; `0x0006` default numbers pending measurement) | 18.4 | 2,211 |
 | `0x0002` X25519+ML-KEM-768 | 552.5 | 66,298 |
 
 **Stated target:** 2,000 peers per daemon on the default suite, 50,000 on
@@ -149,7 +149,7 @@ sustained-rekey-herd measurement.
 
 | Path | Budget | Basis |
 |---|---|---|
-| Handshake, default suite | **< 100 ms** | measured 54.27 ms; 2× headroom for a slow core |
+| Handshake, default suite | **< 100 ms** | target inherited from the measured 54.27 ms 0x0003 baseline; `0x0006` measurement pending |
 | Handshake, `0x0002` | **< 10 ms** | measured 1.81 ms |
 | Data plane added latency | **< 1 ms** | userspace seal/segment, no queueing under normal load |
 

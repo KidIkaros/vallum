@@ -6,9 +6,12 @@ operator must guarantee. The proofs behind the claims live in
 
 ## What the wire guarantees
 
-- **Tri-hybrid key establishment** — `X25519 + sntrup761 + ML-KEM-768`
-  (suite `0x0003` by default), combined with HKDF-SHA3-256. Breaking session
-  keys requires breaking all three legs.
+- **Tri-hybrid key establishment** — new keys default to suite `0x0006`:
+  `X25519 + sntrup761 + HQC-128`, combined through independent HKDF-SHA3-512
+  and HKDF-BLAKE3 channels XOR-combined at the hybrid funnel. The KEM
+  combination still requires all three legs, while the funnel remains robust
+  if either independent hash channel stands. Suites `0x0004` and `0x0003`
+  remain supported for compatibility.
 - **Transcript-bound suite negotiation** — the negotiated suite is bound
   into the handshake transcript; a downgrade changes the keys, not the
   outcome.

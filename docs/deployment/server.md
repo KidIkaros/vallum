@@ -60,7 +60,7 @@ That single command:
 
 | Step | What it does | Where |
 |---|---|---|
-| key | generates a tri-hybrid key, or reuses the existing one | `/etc/vallum/server.key` (0600) |
+| key | generates a dual post-lattice (0x0006) key, or reuses the existing one | `/etc/vallum/server.key` (0600) |
 | config | writes the interface, control socket and `[quick]` table | `/etc/vallum/vallum0.toml` (0600) |
 | forwarding | enables IPv4/IPv6 forwarding and persists it | `/etc/sysctl.d/90-vallum.conf` |
 | firewall | opens the UDP port in ufw, firewalld, or nftables — whichever is active; a manager that is installed but switched off still gets its rule, stored for the day it is enabled | the host's own rules |
@@ -132,7 +132,7 @@ the unit state, and the config's permissions. A healthy server:
 ```
 PASS  platform   linux (Linux is the supported tier this release)
 PASS  config     /etc/vallum/vallum0.toml parsed and resolved
-PASS  control    interface `vallum0`, listen 51820, suite 0x0003, 0 peer(s)
+PASS  control    interface `vallum0`, listen 51820, suite 0x0006, 0 peer(s)
 PASS  forwarding IP forwarding is enabled for every address family the tunnel uses
 PASS  firewall   ufw allows UDP 51820
 PASS  service    vallum@vallum0 is active
@@ -145,10 +145,11 @@ Two models, and the difference is who generates the client's private key.
 
 ### A. The device generates its own key (recommended)
 
-On the device:
+On the device (the default shown here is `0x0006`; when joining an existing
+`0x0004`/`0x0003` server, pass the server's suite explicitly instead):
 
 ```sh
-sudo vallum keygen --output /etc/vallum/laptop.key --suite 3 > laptop.pub
+sudo vallum keygen --output /etc/vallum/laptop.key > laptop.pub
 ```
 
 Copy `laptop.pub` to the server, then:
@@ -202,7 +203,8 @@ first:
 
 ```sh
 # on the device: generate the new key and send its public line
-sudo vallum keygen --output /etc/vallum/new.key --suite 3 > new.pub
+# (default 0x0006; pass --suite post-lattice/tri-hybrid for an older server)
+sudo vallum keygen --output /etc/vallum/new.key > new.pub
 
 # on the server: the new key becomes current, the old one stays accepted
 sudo vallum peer rotate laptop --public-key-file new.pub
@@ -229,10 +231,10 @@ validity window, so a credential can expire:
 
 ```sh
 # once: a CA key with a signing half
-sudo vallum keygen --output /etc/vallum/ca.key --suite 3 --signing > ca.pub
+sudo vallum keygen --output /etc/vallum/ca.key --signing > ca.pub
 
 # trust that CA in the interface — its public line is what keygen printed
-#   identity_issuer = "vallum1:0003:..."
+#   identity_issuer = "vallum1:0006:..."
 
 # per device: issue a 90-day document over its public line
 sudo vallum identity issue --ca-key /etc/vallum/ca.key \

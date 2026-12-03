@@ -25,7 +25,7 @@ The console organizes operational workflows into 4 intuitive sections with globa
   - *Stage 01: Local Node:* Egress posture (Full vs. Split), `vallum-guard` state, IP/port indicators.
   - *Stage 02: Egress Lanes:* Animated IPv4, IPv6, and DNS lanes with throughput-reactive stream animations (`flow-stream-slow` / `flow-stream-fast`) and live bidirectional pipe bandwidth meters.
   - *Stage 03: Peer Mesh:* Real-time activity cards for enrolled peers with directional RX/TX share bars and active ping halos.
-- **Host Health & Cryptographic Architecture:** Systemd daemon status, route resolution, and interactive breakdown of cryptographic suite stages (e.g. `X25519 + sntrup761 + ML-KEM-768 -> Blake2s/HKDF -> XChaCha20-Poly1305`).
+- **Host Health & Cryptographic Architecture:** Systemd daemon status, route resolution, and interactive breakdown of cryptographic suite stages (e.g. `X25519 + sntrup761 + HQC-128 -> SHA3-512/BLAKE3 dual combiner -> ChaCha20-BLAKE3`).
 - **Throughput & Top Talkers:** Shared-scale Catmull-Rom cubic spline charts with live leading-edge beacons and handshake timeline markers.
 
 ### 2. Connected Devices (`2`)

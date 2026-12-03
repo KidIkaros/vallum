@@ -28,8 +28,8 @@ const SAMPLES: usize = 64;
 
 #[derive(Debug, Args)]
 pub struct BenchArgs {
-    /// The suite id, decimal or `0x`-prefixed hex. Defaults to the tri-hybrid.
-    #[arg(long, default_value = "3", value_name = "ID")]
+    /// The suite id, decimal or `0x`-prefixed hex. Defaults to dual post-lattice.
+    #[arg(long, default_value = "post-lattice-dual", value_name = "ID")]
     suite: String,
 
     /// Payload size in bytes.

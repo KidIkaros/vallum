@@ -52,4 +52,6 @@
 | [0048](0048-the-console-reads-via-the-control-group.md) | The desktop console reads the daemon through a dedicated control group | accepted | 2026-11-20 |
 | [0049](0049-seamless-device-enrolment.md) | Seamless device enrolment — the device pulls its ticket, the human carries nothing | accepted | 2026-11-20 |
 | [0050](0050-the-cockpit-ships-in-the-alpha-tarball.md) | The cockpit ships in the alpha tarball | accepted | 2026-11-21 |
-| [0051](0051-post-lattice-suite-default.md) | Post-lattice suite 0x0004 becomes the default for new keys | accepted | 2026-12-03 |
+| [0051](0051-post-lattice-suite-default.md) | Post-lattice suite 0x0004 becomes the default for new keys | superseded by [0053](0053-dual-kdf-suite-default.md) | 2026-12-03 |
+| [0052](0052-enrolment-wire-versioned-suite-negotiation.md) | Enrolment wire versioned suite negotiation | accepted | 2026-12-03 |
+| [0053](0053-dual-kdf-suite-default.md) | Dual-KDF suite 0x0006 becomes the default for new keys | accepted | 2026-12-04 |

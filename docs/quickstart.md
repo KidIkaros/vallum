@@ -161,7 +161,7 @@ other as a peer, neither masquerading the other's traffic:
 
 ```sh
 # On B, generate a key; only the public line travels.
-sudo vallum keygen --output /etc/vallum/server.key --suite 3 > b.pub
+sudo vallum keygen --output /etc/vallum/server.key > b.pub
 
 # On A, enrol B and route B's LAN into the tunnel.
 sudo vallum peer add host-b \

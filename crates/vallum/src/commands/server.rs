@@ -371,11 +371,11 @@ pub struct InitArgs {
 
     /// The cryptographic suite the server key is minted under: id (decimal or
     /// `0x` hex) or name (`x25519-sntrup761`, `x25519-mlkem768`, `tri-hybrid`,
-    /// `post-lattice`). Only applies when a NEW key is generated — an existing
-    /// key keeps the suite it was minted with, because a seed expanded under
-    /// one suite is not a key under another. Defaults to `post-lattice`
-    /// (X25519 + sntrup761 + HQC-128 — no power-of-two cyclotomic leg).
-    #[arg(long, default_value = "post-lattice", value_name = "ID")]
+    /// `post-lattice`, `post-lattice-dual`). Only applies when a NEW key is
+    /// generated — an existing key keeps the suite it was minted with, because
+    /// a seed expanded under one suite is not a key under another. Defaults to
+    /// `post-lattice-dual` (0x0006: post-lattice legs with a dual-KDF combiner).
+    #[arg(long, default_value = "post-lattice-dual", value_name = "ID")]
     pub suite: String,
 
     /// Drop tunnel-to-tunnel forwarding between peers (service tenancy).
@@ -1502,20 +1502,20 @@ mod tests {
         assert!(error.to_string().contains("--no-nat"), "{error}");
     }
     #[test]
-    fn ensure_key_mints_post_lattice_and_expands_existing_keys_in_their_own_suite() {
+    fn ensure_key_mints_dual_post_lattice_and_expands_existing_keys_in_their_own_suite() {
         let dir = std::env::temp_dir().join(format!("vallum-ek-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let key_path = dir.join("server.key");
 
-        // Fresh mint with the post-lattice default records suite 4 in the file.
-        let (_public, created) = ensure_key(&key_path, false, "post-lattice").unwrap();
+        // Fresh mint with the dual post-lattice default records suite 6 in the file.
+        let (_public, created) = ensure_key(&key_path, false, "post-lattice-dual").unwrap();
         assert!(created);
         let file = keys::load_secret(&key_path).unwrap();
-        assert_eq!(file.suite, 0x0004, "new keys mint post-lattice");
+        assert_eq!(file.suite, 0x0006, "new keys mint dual post-lattice");
 
         // A second run must neither regenerate nor misexpand: the public line
-        // is stable and still names suite 4.
-        let (again, created) = ensure_key(&key_path, false, "post-lattice").unwrap();
+        // is stable and still names suite 6.
+        let (again, created) = ensure_key(&key_path, false, "post-lattice-dual").unwrap();
         assert!(!created, "an existing key is never regenerated");
         assert_eq!(again, _public, "same key, same public line");
 
@@ -1534,7 +1534,10 @@ mod tests {
             "a 0x0003 key encodes its own suite in the public line: {legacy_public}"
         );
 
-        // Mint honours an explicit suite name and id spellings alike.
+        // Mint honours explicit compatibility and legacy suite names alike.
+        let post = dir.join("post.key");
+        let _ = ensure_key(&post, false, "post-lattice").unwrap();
+        assert_eq!(keys::load_secret(&post).unwrap().suite, 0x0004);
         let tri = dir.join("tri.key");
         let _ = ensure_key(&tri, false, "tri-hybrid").unwrap();
         assert_eq!(keys::load_secret(&tri).unwrap().suite, 0x0003);

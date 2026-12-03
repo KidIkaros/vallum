@@ -198,7 +198,14 @@ function stagesForSuite(suite: string): CryptoStage[] {
       textClass: "text-[#39c5cf]",
     })
   }
-  if (code !== "0x0001") {
+  if (code === "0x0004" || code === "0x0006") {
+    base.push({
+      name: "HQC-128",
+      role: "code-based PQ",
+      borderClass: "border-[#bc8cff]/50 bg-[#bc8cff]/5",
+      textClass: "text-[#bc8cff]",
+    })
+  } else if (code !== "0x0001") {
     base.push({
       name: "ML-KEM-768",
       role: "NIST 203",
@@ -208,14 +215,14 @@ function stagesForSuite(suite: string): CryptoStage[] {
   }
   base.push(
     {
-      name: "Blake2s + HKDF",
-      role: "32-byte key",
+      name: code === "0x0006" ? "SHA3-512 ∥ BLAKE3" : "SHA3-256 HKDF",
+      role: code === "0x0006" ? "dual XOR combiner" : "32-byte key",
       borderClass: "border-[#d29922]/50 bg-[#d29922]/5",
       textClass: "text-[#d29922]",
     },
     {
-      name: "XChaCha20-Poly1305",
-      role: "AEAD Tunnel",
+      name: "ChaCha20-BLAKE3",
+      role: "committing AEAD",
       borderClass: "border-[#3fb950]/50 bg-[#3fb950]/5",
       textClass: "text-[#3fb950]",
     },

@@ -93,6 +93,42 @@ fn server_init_writes_a_config_and_a_0600_key() {
 }
 
 #[test]
+fn server_init_defaults_to_dual_post_lattice() {
+    let dir = scratch("default-suite");
+    let config = dir.join("vallum0.toml");
+    let control = dir.join("run").join("vallum0.sock");
+    std::fs::create_dir_all(control.parent().unwrap()).unwrap();
+    let (ok, stdout, stderr) = run(bin()
+        .args(["server", "init", "--config"])
+        .arg(&config)
+        .args(["--endpoint", "203.0.113.5", "--no-host", "--no-service"])
+        .arg("--control")
+        .arg(&control));
+    assert!(
+        ok,
+        "server init failed
+stdout: {stdout}
+stderr: {stderr}"
+    );
+
+    let key_text = std::fs::read_to_string(dir.join("vallum0.key")).unwrap();
+    assert!(
+        key_text.contains("suite = 6"),
+        "a fresh server key defaults to 0x0006: {key_text}"
+    );
+    let (ok, stdout, stderr) = run(bin()
+        .args(["pubkey", "--private-key"])
+        .arg(dir.join("vallum0.key")));
+    assert!(ok, "pubkey failed: {stderr}");
+    assert!(
+        stdout.trim().starts_with("vallum1:0006:"),
+        "the public line names the default suite: {stdout}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn server_init_never_regenerates_the_key() {
     let dir = scratch("idempotent");
     let config = init(&dir);
