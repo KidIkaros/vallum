@@ -3472,5 +3472,48 @@ class BrandTests(unittest.TestCase):
                       desk_module.index_page(False, operator="wingman tunnel"))
 
 
+class TestOip1AccountBridge(DeskTestCase):
+    """ADR-0045 convergence: accept client-derived OIP-1 blind hashes cleanly."""
+
+    def test_oip1_signup_auth_and_voucher(self):
+        oip1_hash = "A" * 64
+        code, created = self.desk.signup({"code": "friend-code-1", "oip1_account": oip1_hash})
+        self.assertEqual(code, 200, created)
+        self.assertEqual(created["token"], "a" * 64)
+        self.assertEqual(created["token_source"], "oip1")
+
+        # Subsequent account/status/voucher calls authenticate seamlessly via that OIP-1 hash.
+        ac_code, acct = self.desk.account(created["token"])
+        self.assertEqual(ac_code, 200, acct)
+        self.assertEqual(acct["plan"], "trial")
+
+        st_code, st = self.desk.status(created["token"])
+        self.assertEqual(st_code, 200, st)
+
+        _, minted = self.desk._mint_code({"bytes": 9000, "plan": "pro"})
+        v_code, v_resp = self.desk.voucher({"token": created["token"], "code": minted["code"]})
+        self.assertEqual(v_code, 200, v_resp)
+
+    def test_oip1_duplicate_refused_without_burning_invite_code(self):
+        oip1_hash = "0123456789abcdef" * 4
+        code1, _ = self.desk.signup({"code": "friend-code-1", "oip1_account": oip1_hash})
+        self.assertEqual(code1, 200)
+
+        code2, err2 = self.desk.signup({"code": "friend-code-2", "oip1_account": oip1_hash.upper()})
+        self.assertEqual(code2, 409, err2)
+
+        # friend-code-2 must remain unburned and usable by another account.
+        code3, ok3 = self.desk.signup({"code": "friend-code-2"})
+        self.assertEqual(code3, 200, ok3)
+        self.assertEqual(ok3["token_source"], "desk")
+
+    def test_malformed_oip1_rejected_without_burning_invite_code(self):
+        code, err = self.desk.signup({"code": "friend-code-1", "oip1_account": "not-64-hex"})
+        self.assertEqual(code, 400, err)
+
+        code2, ok2 = self.desk.signup({"code": "friend-code-1"})
+        self.assertEqual(code2, 200, ok2)
+
+
 if __name__ == "__main__":
     unittest.main()

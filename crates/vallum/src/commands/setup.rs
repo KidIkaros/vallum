@@ -115,6 +115,16 @@ pub struct SetupArgs {
     #[arg(long, value_name = "FILE", requires = "join")]
     pub key: Option<PathBuf>,
 
+    /// The suite a freshly generated join key is minted under: id (decimal or
+    /// `0x` hex) or name (`x25519-sntrup761`, `x25519-mlkem768`, `tri-hybrid`,
+    /// `post-lattice`). Must match the server's key suite — a peer line from a
+    /// different suite is a config error on the daemon. Defaults to
+    /// `post-lattice`; use `tri-hybrid` when joining a legacy 0x0003 server.
+    /// Ignored when `--key` supplies an existing key (the key's own suite
+    /// governs).
+    #[arg(long, default_value = "post-lattice", value_name = "ID")]
+    pub suite: String,
+
     /// Set from the global `--allow-insecure-key-permissions` flag by the
     /// dispatcher; not a flag of its own. Governs the `--key` file's mode
     /// check, exactly as `pubkey` and `run` govern theirs.
@@ -243,6 +253,7 @@ fn as_interactive_client(args: &SetupArgs) -> Result<(), Error> {
                     remote_config: None,
                     join: Some(ticket.clone()),
                     key: args.key.clone(),
+                    suite: args.suite.clone(),
                     allow_insecure_key_permissions: args.allow_insecure_key_permissions,
                     token: None,
                     invite_id: None,
@@ -356,6 +367,7 @@ fn as_server(args: &SetupArgs) -> Result<(), Error> {
     let init = InitArgs {
         config: crate::host::paths::config_dir().join(format!("{instance}.toml")),
         name: Some(instance.clone()),
+        suite: args.suite.clone(),
         addresses: vec![address.clone()],
         listen: args.listen.clone(),
         endpoint,
@@ -880,7 +892,8 @@ fn as_remote(remote: &str, args: &SetupArgs) -> Result<(), Error> {
     }
 
     let seed = crate::entropy::seed();
-    let secret = crate::keys::new_secret(3, false, seed);
+    let mint_suite_id = crate::commands::keys::parse_suite(&args.suite)?;
+    let secret = crate::keys::new_secret(mint_suite_id, false, seed);
     let suite = SdkSuite::from_id(secret.suite).map_err(|error| Error::Suite(error.to_string()))?;
     let identity = crate::keys::identity(&suite, &secret)?;
     let public_line = crate::keys::encode_public(secret.suite, &identity.to_peer());
@@ -1355,6 +1368,7 @@ fn read_token_arg(arg: Option<&str>, mut stdin: impl std::io::BufRead) -> Result
 fn join_identity(
     key: Option<&Path>,
     allow_insecure: bool,
+    mint_suite: &str,
 ) -> Result<(crate::keys::SecretFile, String), Error> {
     let secret = match key {
         Some(path) => {
@@ -1367,7 +1381,10 @@ fn join_identity(
             }
             crate::keys::load_secret(path)?
         }
-        None => crate::keys::new_secret(3, false, crate::entropy::seed()),
+        None => {
+            let suite_id = crate::commands::keys::parse_suite(mint_suite)?;
+            crate::keys::new_secret(suite_id, false, crate::entropy::seed())
+        }
     };
     let suite = SdkSuite::from_id(secret.suite).map_err(|error| Error::Suite(error.to_string()))?;
     let identity = crate::keys::identity(&suite, &secret)?;
@@ -1443,8 +1460,11 @@ fn as_join(server: &str, args: &SetupArgs) -> Result<(), Error> {
         return Ok(());
     }
 
-    let (secret, public_line) =
-        join_identity(args.key.as_deref(), args.allow_insecure_key_permissions)?;
+    let (secret, public_line) = join_identity(
+        args.key.as_deref(),
+        args.allow_insecure_key_permissions,
+        &args.suite,
+    )?;
     match &args.key {
         Some(path) => say!(
             "using the key at {}; the private half does not leave this machine",
@@ -2118,7 +2138,7 @@ mod tests {
         let key_path = dir.join("device.key");
         crate::keys::save_secret(&key_path, &secret).unwrap();
 
-        let (loaded, line) = join_identity(Some(&key_path), false).unwrap();
+        let (loaded, line) = join_identity(Some(&key_path), false, "tri-hybrid").unwrap();
         assert_eq!(
             loaded.seed, secret.seed,
             "the named key's seed, not a fresh draw"
@@ -2129,14 +2149,14 @@ mod tests {
         );
         let (suite, _identity) = crate::keys::decode_public(&line).unwrap();
         assert_eq!(suite, 3);
-        let (_, again) = join_identity(Some(&key_path), false).unwrap();
+        let (_, again) = join_identity(Some(&key_path), false, "tri-hybrid").unwrap();
         assert_eq!(line, again, "the same file always presents the same line");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn join_identity_without_a_key_generates_a_usable_one() {
-        let (secret, line) = join_identity(None, false).unwrap();
+        let (secret, line) = join_identity(None, false, "tri-hybrid").unwrap();
         assert_eq!(secret.suite, 3);
         crate::keys::decode_public(&line).unwrap();
     }
@@ -2151,8 +2171,8 @@ mod tests {
         let key_path = dir.join("device.key");
         crate::keys::save_secret(&key_path, &secret).unwrap();
         std::fs::set_permissions(&key_path, std::fs::Permissions::from_mode(0o644)).unwrap();
-        assert!(join_identity(Some(&key_path), false).is_err());
-        assert!(join_identity(Some(&key_path), true).is_ok());
+        assert!(join_identity(Some(&key_path), false, "tri-hybrid").is_err());
+        assert!(join_identity(Some(&key_path), true, "tri-hybrid").is_ok());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -2160,7 +2180,7 @@ mod tests {
     fn join_identity_names_a_missing_key_file() {
         let missing = std::env::temp_dir().join("vallum-join-absent-xyz.key");
         let _ = std::fs::remove_file(&missing);
-        assert!(join_identity(Some(&missing), false).is_err());
+        assert!(join_identity(Some(&missing), false, "tri-hybrid").is_err());
     }
 
     /// `join --key` may name a key already at its destination: placing the

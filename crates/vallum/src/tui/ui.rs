@@ -389,6 +389,7 @@ fn draw_header(frame: &mut Frame<'_>, area: Rect, app: &App, compact: bool) {
 
 fn suite_label(suite: &str) -> String {
     match suite.trim() {
+        "0x0004" => "0x0004 (post-lattice)".to_owned(),
         "0x0003" => "0x0003 (tri-hybrid)".to_owned(),
         "0x0002" => "0x0002 (ml-kem-768)".to_owned(),
         "0x0001" => "0x0001 (sntrup761)".to_owned(),

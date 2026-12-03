@@ -44,6 +44,7 @@ fn init(dir: &Path) -> PathBuf {
     let (ok, stdout, stderr) = run(bin()
         .args(["server", "init", "--config"])
         .arg(&config)
+        .args(["--suite", "tri-hybrid"])
         .args(["--endpoint", "203.0.113.5", "--no-host", "--no-service"])
         .arg("--control")
         .arg(&control));
@@ -480,7 +481,11 @@ fn a_token_enrolment_round_trips_and_refuses_a_second_key() {
     std::fs::create_dir_all(&client).unwrap();
     // The one-argument form an operator actually uses: the ticket carries
     // responder, invite id, token, and fingerprint in a single string.
-    let join_ticket = |ticket: &str| run(bin().args(["join", ticket]).current_dir(&client));
+    let join_ticket = |ticket: &str| {
+        run(bin()
+            .args(["join", ticket, "--suite", "tri-hybrid"])
+            .current_dir(&client))
+    };
     // The flag form `peer invite` printed before tickets — still supported.
     let join_flags = |id: &str, token: &str, expect: Option<&str>| {
         let mut command = bin();
@@ -495,6 +500,8 @@ fn a_token_enrolment_round_trips_and_refuses_a_second_key() {
                 id,
                 "--token",
                 token,
+                "--suite",
+                "tri-hybrid",
             ])
             .current_dir(&client);
         if let Some(expect) = expect {
@@ -629,6 +636,8 @@ fn a_pinned_invite_only_enrols_the_key_it_named() {
             &id,
             "--token",
             &token,
+            "--suite",
+            "tri-hybrid",
         ])
         .current_dir(&client));
     assert!(!ok, "a pinned invite enrolled a different key");

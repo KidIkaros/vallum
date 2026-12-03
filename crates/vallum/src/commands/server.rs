@@ -369,6 +369,15 @@ pub struct InitArgs {
     #[arg(long)]
     pub enroll: bool,
 
+    /// The cryptographic suite the server key is minted under: id (decimal or
+    /// `0x` hex) or name (`x25519-sntrup761`, `x25519-mlkem768`, `tri-hybrid`,
+    /// `post-lattice`). Only applies when a NEW key is generated — an existing
+    /// key keeps the suite it was minted with, because a seed expanded under
+    /// one suite is not a key under another. Defaults to `post-lattice`
+    /// (X25519 + sntrup761 + HQC-128 — no power-of-two cyclotomic leg).
+    #[arg(long, default_value = "post-lattice", value_name = "ID")]
+    pub suite: String,
+
     /// Drop tunnel-to-tunnel forwarding between peers (service tenancy).
     /// The default is flat: peers reach each other (personal tenancy).
     /// Persisted as `[interface] client_isolation`; on a re-run the config
@@ -516,7 +525,7 @@ pub(crate) fn init(args: &InitArgs) -> Result<(), Error> {
         .or_else(|| detected_endpoint(port))
         .map(|endpoint| normalise_endpoint(&endpoint, port));
 
-    let (public_key, key_created) = ensure_key(&key_path, args.dry_run)?;
+    let (public_key, key_created) = ensure_key(&key_path, args.dry_run, &args.suite)?;
     let config_created = write_config(
         args,
         &interface,
@@ -735,18 +744,25 @@ pub(crate) fn enroll_port(config: &vallum_config::Config) -> Result<u16, Error> 
 /// Read the key if it exists, or make one.
 ///
 /// The key is never regenerated: re-running setup on a live server must not
-/// invalidate every client's configuration.
-fn ensure_key(path: &Path, dry_run: bool) -> Result<(String, bool), Error> {
-    let suite = SdkSuite::from_id(3).map_err(|error| Error::Suite(error.to_string()))?;
+/// invalidate every client's configuration. An existing key is expanded under
+/// the suite it names — never the mint default — because a seed expanded under
+/// one suite is not a key under another. `mint_suite` selects only what a NEW
+/// key is expanded under.
+fn ensure_key(path: &Path, dry_run: bool, mint_suite: &str) -> Result<(String, bool), Error> {
     if path.exists() {
         let file = keys::load_secret(path)?;
+        let suite =
+            SdkSuite::from_id(file.suite).map_err(|error| Error::Suite(error.to_string()))?;
         let identity = keys::identity(&suite, &file)?;
         return Ok((keys::encode_public(file.suite, &identity.to_peer()), false));
     }
     if dry_run {
         return Ok(("(would generate a key)".to_owned(), true));
     }
-    let file = keys::new_secret(3, false, entropy::seed());
+    let suite_id = crate::commands::keys::parse_suite(mint_suite)?;
+    let suite = SdkSuite::from_id(suite_id)
+        .map_err(|e| Error::Suite(format!("suite `{mint_suite}`: {e}")))?;
+    let file = keys::new_secret(suite_id, false, entropy::seed());
     keys::save_secret(path, &file)?;
     let identity = keys::identity(&suite, &file)?;
     Ok((keys::encode_public(file.suite, &identity.to_peer()), true))
@@ -1285,6 +1301,7 @@ mod tests {
         let config = dir.join("vallum0.toml");
         let args = InitArgs {
             enroll: false,
+            suite: "post-lattice".to_owned(),
             config: config.clone(),
             name: None,
             addresses: vec!["10.7.0.1/24".to_owned()],
@@ -1316,6 +1333,7 @@ mod tests {
         let config = dir.join("vallum0.toml");
         let args = InitArgs {
             enroll: false,
+            suite: "post-lattice".to_owned(),
             config: config.clone(),
             name: Some("vallum9".to_owned()),
             addresses: vec!["10.7.0.1/24".to_owned(), "fd00:7::1/64".to_owned()],
@@ -1399,6 +1417,7 @@ mod tests {
     fn isolation_args(config: PathBuf, flag: bool) -> InitArgs {
         InitArgs {
             enroll: false,
+            suite: "post-lattice".to_owned(),
             config,
             name: Some("vallum0".to_owned()),
             addresses: vec!["10.7.0.1/24".to_owned()],
@@ -1481,5 +1500,45 @@ mod tests {
         args.dry_run = true;
         let error = self::init(&args).unwrap_err();
         assert!(error.to_string().contains("--no-nat"), "{error}");
+    }
+    #[test]
+    fn ensure_key_mints_post_lattice_and_expands_existing_keys_in_their_own_suite() {
+        let dir = std::env::temp_dir().join(format!("vallum-ek-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let key_path = dir.join("server.key");
+
+        // Fresh mint with the post-lattice default records suite 4 in the file.
+        let (_public, created) = ensure_key(&key_path, false, "post-lattice").unwrap();
+        assert!(created);
+        let file = keys::load_secret(&key_path).unwrap();
+        assert_eq!(file.suite, 0x0004, "new keys mint post-lattice");
+
+        // A second run must neither regenerate nor misexpand: the public line
+        // is stable and still names suite 4.
+        let (again, created) = ensure_key(&key_path, false, "post-lattice").unwrap();
+        assert!(!created, "an existing key is never regenerated");
+        assert_eq!(again, _public, "same key, same public line");
+
+        // The legacy path: a 0x0003 key on disk must be expanded under ITS OWN
+        // suite even when the mint default differs — the pre-patch bug expanded
+        // every loaded key with from_id(3), which only coincided with reality
+        // because nothing but 0x0003 keys existed.
+        let legacy = dir.join("legacy.key");
+        let legacy_file = keys::new_secret(3, false, [9u8; 32]);
+        keys::save_secret(&legacy, &legacy_file).unwrap();
+        let (legacy_public, created) = ensure_key(&legacy, false, "post-lattice").unwrap();
+        assert!(!created);
+        let (decoded_suite, _) = keys::decode_public(&legacy_public).unwrap();
+        assert_eq!(
+            decoded_suite, 0x0003,
+            "a 0x0003 key encodes its own suite in the public line: {legacy_public}"
+        );
+
+        // Mint honours an explicit suite name and id spellings alike.
+        let tri = dir.join("tri.key");
+        let _ = ensure_key(&tri, false, "tri-hybrid").unwrap();
+        assert_eq!(keys::load_secret(&tri).unwrap().suite, 0x0003);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

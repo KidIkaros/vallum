@@ -1,5 +1,24 @@
 # Changelog
 
+## Unreleased — suite 0x0004 alignment (ADR-0051)
+
+- **New keys mint post-lattice by default.** `vallum keygen`, `vallum server
+  init`, `vallum setup`, and `vallum join` now generate keys under Suite
+  `0x0004` (X25519 + sntrup761 + HQC-128 — no power-of-two cyclotomic leg)
+  unless `--suite` says otherwise. Suite names are accepted everywhere an id
+  was (`tri-hybrid`, `post-lattice`, `x25519-sntrup761`, `x25519-mlkem768`,
+  plus decimal/`0x` hex as before).
+- **Existing keys are expanded under their own suite.** A latent bug in
+  `server init` expanded every loaded key with `from_id(3)` regardless of the
+  suite the key file names — invisible while only 0x0003 keys existed, wrong
+  for anything else. Regression test included.
+- **Legacy interop is explicit, not accidental.** Joining a pre-0x0004 server
+  is `vallum join … --suite tri-hybrid`; the daemon's peer-table validation
+  refuses cross-suite keys with a legible error either way. The enrolment
+  ceremony channel stays tri-hybrid for this release (wire-versioned migration
+  is a follow-up); it protects the fifteen-minute invite exchange, not the
+  data plane.
+
 ## 1.12.0 — 2026-11-22
 
 - **The cockpit ships (ADR-0050).** The release tarball carries `vallum-gui`, its

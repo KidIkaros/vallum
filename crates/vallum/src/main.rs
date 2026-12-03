@@ -10,6 +10,7 @@ use vallum::commands::bench::BenchArgs;
 use vallum::commands::client::ClientArgs;
 use vallum::commands::control::{SetconfArgs, ShowArgs, ShowconfArgs, StopArgs};
 use vallum::commands::doctor::DoctorArgs;
+use vallum::commands::forward::ForwardArgs;
 use vallum::commands::identity::IdentityArgs;
 use vallum::commands::import::ImportArgs;
 use vallum::commands::keys::{KeygenArgs, OpenTicketArgs, PubkeyArgs};
@@ -26,8 +27,8 @@ use vallum::commands::support_bundle::SupportBundleArgs;
 use vallum::commands::tui::TuiArgs;
 use vallum::commands::uninstall::UninstallArgs;
 use vallum::commands::{
-    account, bench, client, control, doctor, identity, import, keys, metrics, peer, policy, run,
-    sandbox, server, setup, status, support_bundle, uninstall,
+    account, bench, client, control, doctor, forward, identity, import, keys, metrics, peer,
+    policy, run, sandbox, server, setup, status, support_bundle, uninstall,
 };
 use vallum::Error;
 
@@ -66,6 +67,8 @@ enum Command {
     Setup(SetupArgs),
     /// Run the tunnel described by a configuration file.
     Run(RunArgs),
+    /// Rootless Layer-4 port forwarding and SOCKS5 conduit (`ADR-0042`).
+    Forward(ForwardArgs),
     /// Generate a private key, and print the public line for a peer.
     Keygen(KeygenArgs),
     /// Print the public line for an existing private key.
@@ -146,6 +149,12 @@ struct JoinArgs {
     #[arg(long, value_name = "FILE")]
     key: Option<std::path::PathBuf>,
 
+    /// The suite a freshly generated key is minted under (id or name).
+    /// Must match the server's key suite. Defaults to `post-lattice`; use
+    /// `tri-hybrid` when joining a legacy 0x0003 server.
+    #[arg(long, default_value = "post-lattice", value_name = "ID")]
+    suite: String,
+
     /// Print every step and change nothing.
     #[arg(long)]
     dry_run: bool,
@@ -182,6 +191,7 @@ fn main() -> ExitCode {
         }
         Command::EnrollServe(args) => vallum::enroll::serve(&args.config),
         Command::Run(args) => run::run(&args, cli.allow_insecure_key_permissions),
+        Command::Forward(args) => forward::forward(&args, cli.allow_insecure_key_permissions),
         Command::Keygen(args) => keys::keygen(&args),
         Command::Pubkey(args) => keys::pubkey(&args, cli.allow_insecure_key_permissions),
         Command::OpenTicket(args) => keys::open_ticket(&args, cli.allow_insecure_key_permissions),
@@ -231,6 +241,7 @@ fn main() -> ExitCode {
             remote_config: None,
             join: Some(args.ticket.clone()),
             key: args.key.clone(),
+            suite: args.suite.clone(),
             allow_insecure_key_permissions: cli.allow_insecure_key_permissions,
             token: None,
             invite_id: None,

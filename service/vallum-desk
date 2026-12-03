@@ -58,7 +58,18 @@ SESSION_LIVE_SECONDS = 180
 # A request body is a small JSON or form document — the largest legitimate
 # one (a sealed-ticket add_device) is a few KB. Anything bigger is a memory
 # exhaustion attempt; refuse it before reading.
+# Maximum body length accepted on HTTP endpoints.
 MAX_BODY = 64 * 1024
+
+OIP1_RE = re.compile(r"^[0-9a-fA-F]{64}$")
+
+
+def validate_oip1_account(raw):
+    """Validate and normalize a 64-hex-character OIP-1 blind account service hash."""
+    text = (raw or "").strip()
+    if not OIP1_RE.match(text):
+        return None
+    return text.lower()
 
 
 class BodyTooLarge(Exception):
@@ -734,6 +745,14 @@ class Desk:
         daemon cannot stop signup. Anonymous signup is bounded per IP and by
         capacity."""
         code = (body.get("code") or "").strip()
+        oip1_raw = (body.get("oip1_account") or "").strip()
+        oip1_token = None
+        if oip1_raw:
+            oip1_token = validate_oip1_account(oip1_raw)
+            if oip1_token is None:
+                return 400, {
+                    "error": "oip1_account must be a 64-hex-character OIP-1 blind service hash (`origin account --json`)"
+                }
         if body.get("name"):
             # The old shape (code + device name) is refused, not silently
             # reinterpreted: the caller is told where the device name lives
@@ -748,6 +767,15 @@ class Desk:
             # sentence for a different mistake.
             return 403, {"error": "enter your invite code — this desk is invite-only"}
         with self.lock:
+            if oip1_token is not None:
+                existing = self.db.execute(
+                    "SELECT 1 FROM accounts WHERE token=?",
+                    (token_digest(oip1_token),),
+                ).fetchone()
+                if existing is not None:
+                    return 409, {
+                        "error": "this OIP-1 account is already registered on this desk"
+                    }
             if not code:
                 # Check-and-count must be one serialized step: two racing
                 # signups that both read the count outside the lock would
@@ -791,7 +819,12 @@ class Desk:
                 cap = (0 if pending else
                        self.config.trial_bytes if code else self.config.open_trial_bytes)
                 plan = "trial"
-            token = secrets.token_hex(16)
+            if oip1_token is not None:
+                token = oip1_token
+                token_source = "oip1"
+            else:
+                token = secrets.token_hex(16)
+                token_source = "desk"
             # A recovery code shown once alongside the number, stored hashed: the
             # operator verifies it before re-issuing a lost number (premortem mode
             # 7), so recovery proves ownership instead of trusting a claimed label.
@@ -830,7 +863,8 @@ class Desk:
             except BaseException:
                 self.db.execute("ROLLBACK")
                 raise
-        return 200, {"token": token, "recovery_code": recovery_code, "expires": expires,
+        return 200, {"token": token, "token_source": token_source,
+                     "recovery_code": recovery_code, "expires": expires,
                      "plan": plan, "bytes_cap": cap,
                      "status": "pending" if pending else "active",
                      "install": "curl -fsSL -o /tmp/vallum-install.sh "

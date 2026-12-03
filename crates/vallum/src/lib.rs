@@ -45,6 +45,7 @@
 pub mod bundle;
 pub mod clock;
 pub mod commands;
+pub mod conduit;
 pub mod config;
 pub mod config_edit;
 pub mod control;

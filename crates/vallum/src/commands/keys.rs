@@ -18,8 +18,11 @@ pub struct KeygenArgs {
     #[arg(long, short, alias = "key", value_name = "FILE")]
     output: PathBuf,
 
-    /// The suite id, decimal or `0x`-prefixed hex. Defaults to the tri-hybrid.
-    #[arg(long, default_value = "3", value_name = "ID")]
+    /// The suite: id (decimal or `0x` hex) or name (`x25519-sntrup761`,
+    /// `x25519-mlkem768`, `tri-hybrid`, `post-lattice`). Defaults to
+    /// `post-lattice` — X25519 + sntrup761 + HQC-128, the post-CIRG-incident
+    /// posture with no power-of-two cyclotomic leg.
+    #[arg(long, default_value = "post-lattice", value_name = "ID")]
     suite: String,
 
     /// Also derive a hybrid signing key pair, turning on P3 identity.
@@ -168,9 +171,17 @@ pub fn pubkey(args: &PubkeyArgs, allow_insecure_key: bool) -> Result<(), Error> 
     Ok(())
 }
 
-/// Parse a suite id, accepting `3` and `0x0003`.
+/// Parse a suite id, accepting `3`, `0x0003`, or a name: `x25519-sntrup761`,
+/// `x25519-mlkem768`, `tri-hybrid`, `post-lattice`.
 pub fn parse_suite(text: &str) -> Result<u16, Error> {
     let text = text.trim();
+    match text.to_ascii_lowercase().as_str() {
+        "x25519-sntrup761" => return Ok(0x0001),
+        "x25519-mlkem768" => return Ok(0x0002),
+        "tri-hybrid" => return Ok(0x0003),
+        "post-lattice" => return Ok(0x0004),
+        _ => {}
+    }
     let parsed = if let Some(hex) = text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")) {
         u16::from_str_radix(hex, 16)
     } else {
@@ -178,7 +189,8 @@ pub fn parse_suite(text: &str) -> Result<u16, Error> {
     };
     parsed.map_err(|e| {
         Error::Usage(format!(
-            "suite `{text}` is not an id (decimal, or hex with a 0x prefix): {e}"
+            "suite `{text}` is not an id or name (decimal, hex with a 0x prefix, or one of \
+             x25519-sntrup761 / x25519-mlkem768 / tri-hybrid / post-lattice): {e}"
         ))
     })
 }

@@ -36,6 +36,7 @@ fn init(dir: &Path) -> PathBuf {
     let (ok, _, stderr) = run(bin()
         .args(["server", "init", "--config"])
         .arg(&config)
+        .args(["--suite", "tri-hybrid"])
         .args(["--endpoint", "203.0.113.5", "--no-host", "--no-service"]));
     assert!(ok, "{stderr}");
     config

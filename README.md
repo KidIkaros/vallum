@@ -8,7 +8,7 @@
   <a href="https://github.com/KidIkaros/vallum/releases"><img src="https://img.shields.io/github/v/release/KidIkaros/vallum?color=39c5cf&style=flat-square" alt="Latest release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-3fb950.svg?style=flat-square" alt="License: Apache-2.0"></a>
   <a href="Cargo.toml"><img src="https://img.shields.io/badge/rust-1.95%2B-orange.svg?style=flat-square" alt="Rust 1.95+"></a>
-  <a href="https://github.com/KidIkaros/vallum"><img src="https://img.shields.io/badge/suite-0x0003%20Tri--Hybrid-bc8cff.svg?style=flat-square" alt="Tri-Hybrid Suite"></a>
+  <a href="https://github.com/KidIkaros/vallum"><img src="https://img.shields.io/badge/suite-0x0004%20Post--Lattice-bc8cff.svg?style=flat-square" alt="Post-Lattice Suite"></a>
   <a href="docs/gui.md"><img src="https://img.shields.io/badge/cockpit-desktop%20%2B%20web-39c5cf.svg?style=flat-square" alt="Cockpit"></a>
 </p>
 
@@ -16,7 +16,7 @@
   <a href="https://github.com/KidIkaros/vallum/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/KidIkaros/vallum/ci.yml?branch=main&style=flat-square&label=CI&logo=githubactions&logoColor=white" alt="CI"></a>
   <img src="https://img.shields.io/badge/platform-Linux-24292f.svg?style=flat-square&logo=linux&logoColor=white" alt="Linux">
   <img src="https://img.shields.io/badge/unsafe-forbidden-3fb950.svg?style=flat-square" alt="forbid(unsafe_code)">
-  <img src="https://img.shields.io/badge/post--quantum-ML--KEM%20%2B%20sntrup761-bc8cff.svg?style=flat-square" alt="Post-quantum">
+  <img src="https://img.shields.io/badge/post--quantum-HQC--128%20%2B%20sntrup761-bc8cff.svg?style=flat-square" alt="Post-quantum">
   <img src="https://img.shields.io/badge/status-alpha--experimental--pq-f0883e.svg?style=flat-square" alt="Status: alpha, experimental PQ">
 </p>
 
@@ -46,8 +46,8 @@ deb, and stays **beta** ([ADR-0050](docs/adr/0050-the-cockpit-ships-in-the-alpha
 
 **Why post-quantum?** Encrypted traffic can be recorded today and decrypted later, once a large
 quantum computer exists — "harvest now, decrypt later." Vallum's tri-hybrid handshake mixes a
-classical key with two post-quantum keys, so a future quantum break alone does not expose the
-session. That is the reason to prefer it over a classical-only tunnel for anything you want to
+classical key with two post-quantum keys drawn from independent mathematical families, so a
+future quantum break alone does not expose the session. That is the reason to prefer it over a classical-only tunnel for anything you want to
 stay private for years. A plain-language overview lives on [the project site](site/index.html).
 
 ---
@@ -56,7 +56,7 @@ stay private for years. A plain-language overview lives on [the project site](si
 
 | 🔐 Crypto | 🌐 Transport | 🖥️ Operations | 🛡️ Safety |
 |:---|:---|:---|:---|
-| X25519 + sntrup761 + ML-KEM-768 | `udp` · `lwo` · `auto` · `tcp` + HTTP `101` upgrade | Desktop/Web GUI + TUI + Prometheus | Fail-closed guard, leak doctor |
+| X25519 + sntrup761 + HQC-128 | `udp` · `lwo` · `auto` · `tcp` + HTTP `101` upgrade | Desktop/Web GUI + TUI + Prometheus | Fail-closed guard, leak doctor |
 | Hybrid signatures, timed identities | LWO v2 masking, jittered timers | Zero-downtime key rotation | Loopback DNS proxy, captive-portal spoof |
 | Epoch erasure & PCS | Happy-eyeballs UDP→TCP race | Adaptive MTU tuning | `#![forbid(unsafe_code)]` (one audited `mlockall`) |
 
@@ -64,8 +64,8 @@ stay private for years. A plain-language overview lives on [the project site](si
 
 ## Highlights
 
-- 🛡️ **Tri-Hybrid Post-Quantum Cryptography (`Suite 0x0003`)**  
-  Combines classical **X25519** with **sntrup761** and **ML-KEM-768** via HKDF-SHA3-256. Compromising session confidentiality requires breaking all three algorithms simultaneously.
+- 🛡️ **Post-Lattice Tri-Hybrid Cryptography (`Suite 0x0004`)**  
+  Combines classical **X25519** with **sntrup761** (a non-cyclotomic lattice) and **HQC-128** (code-based) via HKDF-SHA3-256 — no power-of-two cyclotomic leg, the family the Nov-2026 CIRG incident indicts. Compromising session confidentiality requires breaking all three algorithms simultaneously. Suite `0x0003` (ML-KEM-768 hybrid) remains supported for legacy deployments; see [ADR-0051](docs/adr/0051-post-lattice-suite-default.md).
 - ⚡ **Zero-Custody Enrolment & Key Rotation**  
   Clients generate their own private keys locally. Servers exchange short-lived, pinned join tickets or animated `VALLUM1` QR codes without private keys ever leaving the client device. Zero-downtime key rotation (`peer rotate` ➔ `peer finalize`) eliminates rekey outages.
 - 🖥️ **Dual Operations Cockpits (TUI + Cyberpunk GUI)**  
@@ -128,7 +128,7 @@ PQ-WireGuard (Hülsing–Ning–Weber–Schwabe–Zimmermann, 2023) proved a KEM
 
 | Vector | WireGuard / PQ-WireGuard | Vallum |
 |---|---|---|
-| **Hybrid KEM** | Classical only or single PQ leg | **Tri-hybrid**: `X25519 + sntrup761 + ML-KEM-768` + HKDF-SHA3-256 |
+| **Hybrid KEM** | Classical only or single PQ leg | **Post-lattice tri-hybrid**: `X25519 + sntrup761 + HQC-128` + HKDF-SHA3-256 |
 | **Hybrid Auth** | Static keys only, no expiry | Transcript signatures, CA-issued identity docs, timed validity ([ADR-0014](docs/adr/0014-wireguard-gaps.md)) |
 | **Key Independence** | Key reuse between KEM and signing | **Rejected by design**: master seed derives strictly separate KEM and signing keys |
 | **Epoch & PCS** | No epoch or erasure discipline | Re-key initiates fresh hybrid handshake; superseded epochs erased after `REJECT_AFTER_TIME` |
@@ -178,7 +178,8 @@ Both static operations are **MEX-bound** (`KDF1(σ, r)`) with mutual explicit ke
 |:---:|---|:---:|---|
 | `0x0001` | X25519 + sntrup761 | Supported | Non-NIST fallback |
 | `0x0002` | X25519 + ML-KEM-768 | Supported | Fast profile |
-| **`0x0003`** | **X25519 + sntrup761 + ML-KEM-768** | **Default** | **Tri-Hybrid (Standard)** |
+| `0x0003` | X25519 + sntrup761 + ML-KEM-768 | Supported | Legacy tri-hybrid (pre-ADR-0051 keys) |
+| **`0x0004`** | **X25519 + sntrup761 + HQC-128** | **Default** | **Post-Lattice (Standard)** |
 
 ---
 
@@ -304,7 +305,7 @@ Full detail in [`docs/roadmap.md`](docs/roadmap.md).
 
 ## Security & Cryptographic Posture
 
-- **Tri-Hybrid KEM**: Combines classical `X25519` with post-quantum `sntrup761` and `ML-KEM-768`. Breaking confidentiality requires compromising all three algorithms.
+- **Post-Lattice Tri-Hybrid KEM**: Combines classical `X25519` with post-quantum `sntrup761` (non-cyclotomic lattice) and `HQC-128` (code-based). Breaking confidentiality requires compromising all three algorithms — across three independent mathematical families.
 - **Reachability & Transport**: `udp` by default alongside zero-overhead LWO obfuscation + handshake length jitter (`carrier = "lwo"`), happy-eyeballs 500ms LWO-to-TCP racing (`carrier = "auto"`), and framed TCP fallback (`carrier = "tcp"`) supporting HTTP/1.1 `101 Switching Protocols` reverse-proxy upgrades (`/_vallum` behind Caddy/Nginx TLS `:443`), paired with AEAD padding and Maybenot-style traffic shaping ([ADR-0026](docs/adr/0026-censorship-resistance.md), [ADR-0042](docs/adr/0042-layer4-tls-and-adaptive-mtu.md)).
 - **Audit Status**: Post-quantum algorithms utilize `origin-crypto-sdk` (`EXPERIMENTAL — NOT FOR PRODUCTION USE`). No external audit has been performed; deployers should evaluate threat models accordingly ([security model](docs/security-model.md)).
 
