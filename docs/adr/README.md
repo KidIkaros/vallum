@@ -55,3 +55,4 @@
 | [0051](0051-post-lattice-suite-default.md) | Post-lattice suite 0x0004 becomes the default for new keys | superseded by [0053](0053-dual-kdf-suite-default.md) | 2026-12-03 |
 | [0052](0052-enrolment-wire-versioned-suite-negotiation.md) | Enrolment wire versioned suite negotiation | accepted | 2026-12-03 |
 | [0053](0053-dual-kdf-suite-default.md) | Dual-KDF suite 0x0006 becomes the default for new keys | accepted | 2026-12-04 |
+| [0054](0054-cryptographic-suite-freeze.md) | Cryptographic suite and enrolment-wire freeze for external audit | agent default — pending operator ratification | 2026-12-04 |
