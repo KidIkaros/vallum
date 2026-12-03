@@ -46,10 +46,42 @@ use crate::error::Error;
 use crate::keys::write_private;
 use crate::say;
 
-const MAGIC: &[u8; 4] = b"VEN2";
+const MAGIC_V2: &[u8; 4] = b"VEN2";
+const MAGIC_V3: &[u8; 4] = b"VEN3";
 const TYPE_HELLO: u8 = 0x01;
 const TYPE_COOKIE: u8 = 0x02;
 const TYPE_REPLY: u8 = 0x03;
+/// Server→client: none of the client's first-choice offers are usable; the
+/// body carries the server's supported ceremony suites. Token-authenticated —
+/// an unauthenticated rejection would be a downgrade vector (ADR-0052).
+const TYPE_SUITE_REJECT: u8 = 0x04;
+/// Most suites a client may offer in one HELLO. Four is generous for the
+/// foreseeable registry; the cap keeps parse bounded.
+const MAX_OFFERS: usize = 4;
+
+/// Ceremony suites this server speaks, in preference order (ADR-0052).
+/// Post-lattice first; tri-hybrid is the legacy-interop floor — VEN2 clients
+/// know nothing else, and new clients fall back to it only when the server
+/// cannot do better.
+const SERVER_CEREMONY_SUITES: &[u16] = &[
+    vallum_crypto_sdk::SUITE_POST_LATTICE,
+    vallum_crypto_sdk::SUITE_TRI_HYBRID,
+];
+
+/// The suite a ceremony will run: the client's first offer when usable (its
+/// ephemeral already matches — the zero-extra-round-trips case), otherwise the
+/// highest mutually supported suite for the client to retry with.
+fn negotiate_suite(offers: &[u16]) -> (bool, Option<u16>) {
+    let first = offers.first().copied().unwrap_or(0);
+    if SERVER_CEREMONY_SUITES.contains(&first) {
+        return (true, Some(first));
+    }
+    let mutual = offers
+        .iter()
+        .copied()
+        .find(|candidate| SERVER_CEREMONY_SUITES.contains(candidate));
+    (false, mutual)
+}
 
 const ID_LEN: usize = 16;
 const NONCE_LEN: usize = 24;
@@ -102,6 +134,13 @@ const INVITE_VERSION: u32 = 2;
 /// crypto failure rather than a legible error.
 fn suite() -> SdkSuite {
     SdkSuite::tri_hybrid()
+}
+
+/// Resolve the ceremony suite the negotiation settled on. Falls back to
+/// tri-hybrid primitives for suite-independent operations (cookie MACs) where
+/// the suite id only selects a KDF/MAC flavor.
+fn suite_by_id(id: u16) -> SdkSuite {
+    SdkSuite::from_id(id).unwrap_or_else(|_| SdkSuite::tri_hybrid())
 }
 
 fn unix_now() -> u64 {
@@ -174,6 +213,40 @@ impl Token {
 // under whatever name the invite was minted with. The fingerprint pins the
 // answer to the server the invite was minted on.
 pub const TICKET_PREFIX: &str = "vallum1-join:";
+/// Version-2 tickets carry the server's ceremony-suite capability as a sixth
+/// field (ADR-0052). Dispatch is by prefix: the version is in the string, not
+/// in a count of fields a parser has to guess at.
+pub const TICKET_PREFIX_V2: &str = "vallum2-join:";
+
+/// Whether a string is a join ticket of either version — the dispatch
+/// prefix is the version marker, so both must be recognized anywhere a
+/// ticket is detected (ADR-0052).
+pub fn is_join_ticket(text: &str) -> bool {
+    text.trim_start().starts_with(TICKET_PREFIX) || text.trim_start().starts_with(TICKET_PREFIX_V2)
+}
+
+/// Bitmask bit `i` ⇔ ceremony suite `i + 1` supported. The foreseeable
+/// registry fits a u16 rendered as four hex characters — four added
+/// characters on a ticket that already crosses QR-class channels.
+pub fn suite_bitmask(suites: &[u16]) -> u16 {
+    suites
+        .iter()
+        .filter(|id| (1..=16).contains(*id))
+        .fold(0u16, |mask, id| mask | (1 << (id - 1)))
+}
+
+/// The ceremony capability new servers declare in v2 tickets.
+pub fn server_ceremony_bitmask() -> u16 {
+    suite_bitmask(SERVER_CEREMONY_SUITES)
+}
+
+/// Inverse of [`suite_bitmask`]; unknown bits are preserved nowhere — a mask
+/// only ever names suites 1..=16.
+pub fn bitmask_suites(mask: u16) -> Vec<u16> {
+    (1u16..=16)
+        .filter(|id| mask & (1 << (id - 1)) != 0)
+        .collect()
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JoinTicket {
@@ -185,31 +258,56 @@ pub struct JoinTicket {
     pub token: Token,
     /// `keys::fingerprint` of the server's public line.
     pub fingerprint: String,
+    /// Ceremony suites the server declares, as a [`suite_bitmask`] — present
+    /// in `vallum2-join` tickets, absent in v1. Beyond saving a negotiation
+    /// round trip, the hint is the downgrade defense: a server that declares
+    /// itself VEN3-capable entitles the client to *refuse* the legacy
+    /// fallback a middlebox would otherwise force by dropping VEN3 datagrams.
+    pub suites_hint: Option<u16>,
 }
 
 impl JoinTicket {
     pub fn encode(&self) -> String {
-        format!(
-            "{TICKET_PREFIX}{}/{}/{}/{}/{}",
-            self.server,
-            self.name,
-            self.invite_id,
-            self.token.display(),
-            self.fingerprint
-        )
+        match self.suites_hint {
+            Some(mask) => format!(
+                "{TICKET_PREFIX_V2}{}/{}/{}/{}/{}/{mask:04x}",
+                self.server,
+                self.name,
+                self.invite_id,
+                self.token.display(),
+                self.fingerprint
+            ),
+            None => format!(
+                "{TICKET_PREFIX}{}/{}/{}/{}/{}",
+                self.server,
+                self.name,
+                self.invite_id,
+                self.token.display(),
+                self.fingerprint
+            ),
+        }
     }
 
     pub fn parse(text: &str) -> Result<Self, Error> {
-        let body = text
-            .trim()
-            .strip_prefix(TICKET_PREFIX)
-            .ok_or_else(|| Error::Usage("a join ticket starts with `vallum1-join:`".to_owned()))?;
-        let parts: Vec<&str> = body.split('/').collect();
-        if parts.len() != 5 {
+        let trimmed = text.trim();
+        let (body, expect_parts, v2) = if let Some(body) = trimmed.strip_prefix(TICKET_PREFIX_V2) {
+            (body, 6, true)
+        } else if let Some(body) = trimmed.strip_prefix(TICKET_PREFIX) {
+            (body, 5, false)
+        } else {
             return Err(Error::Usage(
-                "a join ticket is vallum1-join:<host>:<port>/<name>/<id>/<token>/<fingerprint>"
-                    .to_owned(),
+                "a join ticket starts with `vallum1-join:` or `vallum2-join:`".to_owned(),
             ));
+        };
+        let parts: Vec<&str> = body.split('/').collect();
+        if parts.len() != expect_parts {
+            return Err(Error::Usage(if v2 {
+                "a v2 join ticket is vallum2-join:<host>:<port>/<name>/<id>/<token>/<fingerprint>/<suites>"
+                    .to_owned()
+            } else {
+                "a join ticket is vallum1-join:<host>:<port>/<name>/<id>/<token>/<fingerprint>"
+                    .to_owned()
+            }));
         }
         let (server, name, invite_id, token, fingerprint) =
             (parts[0], parts[1], parts[2], parts[3], parts[4]);
@@ -241,12 +339,25 @@ impl JoinTicket {
                 "the fingerprint is the hex `vallum peer invite` printed".to_owned(),
             ));
         }
+        let suites_hint = if v2 {
+            let mask = u16::from_str_radix(parts[5], 16)
+                .map_err(|_| Error::Usage("the suites field is four hex characters".to_owned()))?;
+            if mask == 0 {
+                return Err(Error::Usage(
+                    "a server that speaks no ceremony suites cannot enrol".to_owned(),
+                ));
+            }
+            Some(mask)
+        } else {
+            None
+        };
         Ok(Self {
             server: server.to_owned(),
             name: name.to_owned(),
             invite_id: invite_id.to_owned(),
             token,
             fingerprint: fingerprint.to_owned(),
+            suites_hint,
         })
     }
 }
@@ -374,13 +485,75 @@ pub struct Hello {
     pub ephemeral_pk: Vec<u8>,
     pub public_line: String,
     pub cookie: Option<[u8; COOKIE_SIZE]>,
+    /// Offered ceremony suites in client preference order — VEN3 carries them
+    /// in the tagged region; VEN2 implies `[0x0003]` (ADR-0052). The ephemeral
+    /// key belongs to the first offer.
+    pub offers: Vec<u16>,
+    /// Whether the datagram arrived as `VEN3` — replies echo the hello's
+    /// version so a legacy client is never handed framing it cannot parse.
+    pub v3: bool,
     /// Everything before the tag — what the admission tag covers.
     tag_input: Vec<u8>,
     tag: [u8; TAG_LEN],
 }
 
-/// Build a `HELLO`. `cookie` is `None` on the first attempt.
+/// Build a legacy `VEN2` `HELLO` — the interop fallback path for enrolling
+/// against pre-VEN3 servers, which drop any other magic silently (ADR-0052).
+/// `cookie` is `None` on the first attempt.
 pub fn encode_hello(
+    invite_id: &str,
+    client_nonce: &[u8; NONCE_LEN],
+    ephemeral_pk: &[u8],
+    public_line: &str,
+    cookie: Option<&[u8; COOKIE_SIZE]>,
+    token: &Token,
+) -> Result<Vec<u8>, Error> {
+    encode_hello_versioned(
+        false,
+        &[],
+        invite_id,
+        client_nonce,
+        ephemeral_pk,
+        public_line,
+        cookie,
+        token,
+    )
+}
+
+/// Build a `VEN3` `HELLO` carrying the client's offered ceremony suites in
+/// preference order, inside the tagged region so a middlebox cannot strip the
+/// strong offers without breaking the admission tag (ADR-0052). The ephemeral
+/// key must belong to `offers[0]`.
+pub fn encode_hello_v3(
+    offers: &[u16],
+    invite_id: &str,
+    client_nonce: &[u8; NONCE_LEN],
+    ephemeral_pk: &[u8],
+    public_line: &str,
+    cookie: Option<&[u8; COOKIE_SIZE]>,
+    token: &Token,
+) -> Result<Vec<u8>, Error> {
+    if offers.is_empty() || offers.len() > MAX_OFFERS {
+        return Err(Error::Usage(format!(
+            "a VEN3 hello offers 1..={MAX_OFFERS} ceremony suites"
+        )));
+    }
+    encode_hello_versioned(
+        true,
+        offers,
+        invite_id,
+        client_nonce,
+        ephemeral_pk,
+        public_line,
+        cookie,
+        token,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn encode_hello_versioned(
+    v3: bool,
+    offers: &[u16],
     invite_id: &str,
     client_nonce: &[u8; NONCE_LEN],
     ephemeral_pk: &[u8],
@@ -395,9 +568,15 @@ pub fn encode_hello(
         return Err(Error::Usage("the public line is too long".to_owned()));
     }
     let mut out = Vec::with_capacity(4 + 1 + 1 + ID_LEN + NONCE_LEN + ephemeral_pk.len() + 64);
-    out.extend_from_slice(MAGIC);
+    out.extend_from_slice(if v3 { MAGIC_V3 } else { MAGIC_V2 });
     out.push(TYPE_HELLO);
     out.push(if cookie.is_some() { FLAG_COOKIE } else { 0 });
+    if v3 {
+        out.push(offers.len() as u8);
+        for suite in offers {
+            out.extend_from_slice(&suite.to_be_bytes());
+        }
+    }
     out.extend_from_slice(
         &crate::keys::hex_decode(invite_id)
             .map_err(|_| Error::Usage("that is not an invite id".to_owned()))?,
@@ -417,10 +596,21 @@ pub fn encode_hello(
 }
 
 /// Parse a datagram's framing. Cheap: no crypto, no allocation beyond copies.
+///
+/// Version-aware: `VEN2` parses as an implicit `[0x0003]` offer (ADR-0052 —
+/// legacy clients know exactly one ceremony suite), `VEN3` reads the offered
+/// suite list from the tagged region. Both versions must agree with their
+/// encoders byte for byte: unknown flag bits and trailing bytes are rejections,
+/// never things to ignore.
 pub fn parse_hello(datagram: &[u8]) -> Option<Hello> {
-    if datagram.len() < 4 + 2 + ID_LEN + NONCE_LEN + 2 || &datagram[..4] != MAGIC {
+    if datagram.len() < 4 + 2 + ID_LEN + NONCE_LEN + 2 {
         return None;
     }
+    let v3 = match &datagram[..4] {
+        m if m == MAGIC_V2 => false,
+        m if m == MAGIC_V3 => true,
+        _ => return None,
+    };
     if datagram[4] != TYPE_HELLO {
         return None;
     }
@@ -434,6 +624,23 @@ pub fn parse_hello(datagram: &[u8]) -> Option<Hello> {
     }
     let has_cookie = flags & FLAG_COOKIE != 0;
     let mut offset = 6;
+    let offers: Vec<u16> = if v3 {
+        let count = *datagram.get(offset)? as usize;
+        offset += 1;
+        if count == 0 || count > MAX_OFFERS {
+            return None;
+        }
+        let mut list = Vec::with_capacity(count);
+        for _ in 0..count {
+            let bytes = datagram.get(offset..offset + 2)?;
+            offset += 2;
+            list.push(u16::from_be_bytes(bytes.try_into().ok()?));
+        }
+        list
+    } else {
+        // VEN2 knows exactly one ceremony suite (ADR-0052).
+        vec![vallum_crypto_sdk::SUITE_TRI_HYBRID]
+    };
     let id = crate::keys::hex_encode(datagram.get(offset..offset + ID_LEN)?);
     offset += ID_LEN;
     let mut client_nonce = [0u8; NONCE_LEN];
@@ -469,6 +676,8 @@ pub fn parse_hello(datagram: &[u8]) -> Option<Hello> {
         ephemeral_pk,
         public_line,
         cookie,
+        offers,
+        v3,
         tag_input: datagram[..offset].to_vec(),
         tag,
     })
@@ -496,15 +705,24 @@ fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
 }
 
 pub fn encode_cookie(cookie: &[u8; COOKIE_SIZE]) -> Vec<u8> {
+    encode_cookie_versioned(cookie, false)
+}
+
+/// Cookie answers echo the hello's version: a VEN3 client is never handed
+/// framing it did not speak, and a legacy client never sees VEN3 (ADR-0052).
+pub fn encode_cookie_versioned(cookie: &[u8; COOKIE_SIZE], v3: bool) -> Vec<u8> {
     let mut out = Vec::with_capacity(4 + 1 + COOKIE_SIZE);
-    out.extend_from_slice(MAGIC);
+    out.extend_from_slice(if v3 { MAGIC_V3 } else { MAGIC_V2 });
     out.push(TYPE_COOKIE);
     out.extend_from_slice(cookie);
     out
 }
 
 pub fn parse_cookie(datagram: &[u8]) -> Option<[u8; COOKIE_SIZE]> {
-    if datagram.len() != 4 + 1 + COOKIE_SIZE || &datagram[..4] != MAGIC {
+    if datagram.len() != 4 + 1 + COOKIE_SIZE {
+        return None;
+    }
+    if &datagram[..4] != MAGIC_V2 && &datagram[..4] != MAGIC_V3 {
         return None;
     }
     if datagram[4] != TYPE_COOKIE {
@@ -537,7 +755,7 @@ pub fn encode_reply(
         .aead_seal(&key, server_nonce, &ad, payload.as_bytes())
         .map_err(|error| Error::Usage(format!("enroll seal: {error}")))?;
     let mut out = Vec::with_capacity(4 + 1 + NONCE_LEN + 2 + ciphertext.len() + sealed.len());
-    out.extend_from_slice(MAGIC);
+    out.extend_from_slice(if hello.v3 { MAGIC_V3 } else { MAGIC_V2 });
     out.push(TYPE_REPLY);
     out.extend_from_slice(server_nonce);
     out.extend_from_slice(&(ciphertext.len() as u16).to_be_bytes());
@@ -552,7 +770,10 @@ pub fn encode_reply(
 /// the framing to "never panic, and the three slices tile the datagram" without
 /// a KEM decapsulation per input.
 pub fn reply_framing(datagram: &[u8]) -> Option<([u8; NONCE_LEN], &[u8], &[u8])> {
-    if datagram.len() < 4 + 1 + NONCE_LEN + 2 || &datagram[..4] != MAGIC {
+    if datagram.len() < 4 + 1 + NONCE_LEN + 2 {
+        return None;
+    }
+    if &datagram[..4] != MAGIC_V2 && &datagram[..4] != MAGIC_V3 {
         return None;
     }
     if datagram[4] != TYPE_REPLY {
@@ -569,6 +790,58 @@ pub fn reply_framing(datagram: &[u8]) -> Option<([u8; NONCE_LEN], &[u8], &[u8])>
 }
 
 /// Open a reply against the token and the ephemeral secret the client kept.
+/// Build a `TYPE_SUITE_REJECT`: the server's supported ceremony suites,
+/// authenticated with the token-keyed admission MAC (ADR-0052 — the token is
+/// the only key that exists this early, and it suffices: a middlebox forging
+/// this message *is* the downgrade attack). Always `VEN3` — only VEN3 clients
+/// can act on it.
+pub fn encode_suite_reject(token: &Token, hello: &Hello, suites: &[u16]) -> Result<Vec<u8>, Error> {
+    let mut out = Vec::with_capacity(4 + 1 + 1 + suites.len() * 2 + TAG_LEN);
+    out.extend_from_slice(if hello.v3 { MAGIC_V3 } else { MAGIC_V2 });
+    out.push(TYPE_SUITE_REJECT);
+    out.push(suites.len() as u8);
+    for suite in suites {
+        out.extend_from_slice(&suite.to_be_bytes());
+    }
+    let key = admission_key(token)?;
+    let tag = admission_tag(&key, &out)?;
+    out.extend_from_slice(&tag);
+    Ok(out)
+}
+
+/// Parse and authenticate a `TYPE_SUITE_REJECT`. `None` covers malformed,
+/// unauthenticated, and not-a-rejection alike — the client treats them all as
+/// "not ours" and keeps waiting, same as a stray datagram.
+pub fn parse_suite_reject(token: &Token, datagram: &[u8]) -> Option<Vec<u16>> {
+    if datagram.len() < 4 + 1 + 1 + TAG_LEN {
+        return None;
+    }
+    if &datagram[..4] != MAGIC_V3 && &datagram[..4] != MAGIC_V2 {
+        return None;
+    }
+    if datagram[4] != TYPE_SUITE_REJECT {
+        return None;
+    }
+    let count = datagram[5] as usize;
+    if count == 0 || count > MAX_OFFERS || datagram.len() != 4 + 1 + 1 + count * 2 + TAG_LEN {
+        return None;
+    }
+    let body_end = datagram.len() - TAG_LEN;
+    let key = admission_key(token).ok()?;
+    let expected = admission_tag(&key, &datagram[..body_end]).ok()?;
+    if !constant_time_eq(&expected, &datagram[body_end..]) {
+        return None;
+    }
+    let mut suites = Vec::with_capacity(count);
+    for i in 0..count {
+        let start = 6 + i * 2;
+        suites.push(u16::from_be_bytes(
+            datagram[start..start + 2].try_into().ok()?,
+        ));
+    }
+    Some(suites)
+}
+
 pub fn open_reply(
     token: &Token,
     invite_id: &str,
@@ -576,14 +849,36 @@ pub fn open_reply(
     ephemeral_sk: &vallum_crypto::KemSecretKey,
     datagram: &[u8],
 ) -> Option<(String, String)> {
+    open_reply_suite(
+        token,
+        invite_id,
+        client_nonce,
+        ephemeral_sk,
+        datagram,
+        0x0003,
+    )
+}
+
+/// [`open_reply`] bound to the ceremony suite the negotiation settled on —
+/// decapsulation must read the ciphertext under the same suite the server
+/// encapsulated with, or the shared secrets diverge silently (ADR-0052).
+pub fn open_reply_suite(
+    token: &Token,
+    invite_id: &str,
+    client_nonce: &[u8; NONCE_LEN],
+    ephemeral_sk: &vallum_crypto::KemSecretKey,
+    datagram: &[u8],
+    ceremony_suite: u16,
+) -> Option<(String, String)> {
+    let suite = suite_by_id(ceremony_suite);
     let (server_nonce, ciphertext, sealed) = reply_framing(datagram)?;
-    let legs = suite().kem_decaps(ephemeral_sk, ciphertext).ok()?;
+    let legs = suite.kem_decaps(ephemeral_sk, ciphertext).ok()?;
     let shared = combine_legs(&legs);
     let key = reply_key(token, &shared, client_nonce, &server_nonce).ok()?;
     let mut ad = Vec::with_capacity(ID_LEN + NONCE_LEN);
     ad.extend_from_slice(&crate::keys::hex_decode(invite_id).ok()?);
     ad.extend_from_slice(client_nonce);
-    let open = suite().aead_open(&key, &server_nonce, &ad, sealed).ok()?;
+    let open = suite.aead_open(&key, &server_nonce, &ad, sealed).ok()?;
     let text = String::from_utf8(open).ok()?;
     let (status, body) = text.split_once('\n')?;
     Some((status.to_owned(), body.to_owned()))
@@ -947,7 +1242,7 @@ impl EnrollResponderState {
                 .cookies
                 .cookie(&suite(), &client_addr)
                 .ok()
-                .map(|fresh| encode_cookie(&fresh));
+                .map(|fresh| encode_cookie_versioned(&fresh, hello.v3));
         }
         if !self.limit.admit_source(source_ip) {
             return None;
@@ -958,7 +1253,22 @@ impl EnrollResponderState {
             return None;
         }
 
-        let (ciphertext, shared) = ephemeral_answer(&hello).ok()?;
+        // Suite negotiation (ADR-0052): the first offer is usable as-is — its
+        // ephemeral already matches. Anything else means the client must retry
+        // with the highest mutual suite, which the rejection tells it — token
+        // -authenticated, because an unauthenticated "we only speak weak
+        // suites" is the downgrade attack this negotiation exists to refuse.
+        let (usable, mutual) = negotiate_suite(&hello.offers);
+        if !usable {
+            // The rejection carries this server's full supported set in
+            // preference order (ADR-0052) — the client intersects it with its
+            // own offers, so a partial-overlap mismatch resolves in one retry
+            // rather than a cascade.
+            return encode_suite_reject(&token, &hello, SERVER_CEREMONY_SUITES).ok();
+        }
+        let ceremony_suite = mutual?;
+
+        let (ciphertext, shared) = ephemeral_answer(&hello, ceremony_suite).ok()?;
         let seal = |status: &str, body: &str| -> Option<Vec<u8>> {
             encode_reply(
                 &token,
@@ -1231,8 +1541,8 @@ fn server_nonce() -> [u8; NONCE_LEN] {
 }
 
 /// Encapsulate to the client's ephemeral key, returning `(ciphertext, shared)`.
-fn ephemeral_answer(hello: &Hello) -> Result<(Vec<u8>, Vec<u8>), Error> {
-    let suite = suite();
+fn ephemeral_answer(hello: &Hello, suite_id: u16) -> Result<(Vec<u8>, Vec<u8>), Error> {
+    let suite = suite_by_id(suite_id);
     let pk = KemPublicKey::new(hello.ephemeral_pk.clone());
     let encapsulation = suite
         .kem_encaps(&pk, &crate::entropy::seed())
@@ -1280,6 +1590,7 @@ pub fn join(
     invite_id: &str,
     name: &str,
     public_line: &str,
+    suites_hint: Option<u16>,
 ) -> Result<String, Error> {
     if !valid_id(invite_id) {
         return Err(Error::Usage(
@@ -1287,6 +1598,67 @@ pub fn join(
         ));
     }
     let invite_id = invite_id.to_owned();
+
+    // Ceremony suite negotiation (ADR-0052): offer post-lattice first with a
+    // tri-hybrid floor. The ephemeral key belongs to the first offer; a
+    // token-authenticated rejection moves the ephemeral to the negotiated
+    // suite. If VEN3 draws silence the server may predate negotiation
+    // entirely, and the legacy VEN2 path takes over — see the fallback note
+    // below for what that costs and what defends it.
+    let offers: &[u16] = &[
+        vallum_crypto_sdk::SUITE_POST_LATTICE,
+        vallum_crypto_sdk::SUITE_TRI_HYBRID,
+    ];
+    match join_exchange(server, token, &invite_id, public_line, offers, true)? {
+        JoinOutcome::Enrolled(report) => Ok(report),
+        JoinOutcome::Refused(reason) => Err(Error::Usage(format!("the server refused: {reason}"))),
+        JoinOutcome::NoAnswer(detail) => {
+            // VEN2 fallback: a pre-VEN3 server drops unknown-magic datagrams
+            // silently, so no-answer is how its presence looks. Falling back
+            // is also what a middlebox dropping VEN3 datagrams would simulate.
+            // The ticket capability hint is what separates the two: a server
+            // that declared itself VEN3-capable cannot be legacy, so silence
+            // after VEN3 is interference, and refusing the fallback costs the
+            // attacker their downgrade (ADR-0052). Without a hint the fallback
+            // is unavoidable interop — tri-hybrid is the floor, not a weakness.
+            let server_declared_v3 = suites_hint
+                .map(bitmask_suites)
+                .map(|suites| suites.contains(&vallum_crypto_sdk::SUITE_POST_LATTICE))
+                .unwrap_or(false);
+            if server_declared_v3 {
+                return Err(Error::Usage(format!(
+                    "no answer from {server}, and the ticket says this server speaks VEN3 —                      refusing the legacy fallback because silence here means interference,                      not an old server. Check the port is reachable and the responder is                      running; if it is, something between you and it is dropping datagrams."
+                )));
+            }
+            if let JoinOutcome::Enrolled(report) =
+                join_exchange(server, token, &invite_id, public_line, offers, false)?
+            {
+                return Ok(report);
+            }
+            Err(Error::Usage(no_answer_diagnostic(server, name, &detail)))
+        }
+    }
+}
+
+enum JoinOutcome {
+    Enrolled(String),
+    Refused(String),
+    NoAnswer(String),
+}
+
+/// One enrolment exchange: VEN3 with negotiation when `v3` is set, the exact
+/// legacy wire otherwise. Retries bound the cookie round trip and loss;
+/// a `SUITE_REJECT` re-keys the ephemeral onto the negotiated suite and
+/// re-enters the loop within the same attempt budget.
+#[allow(clippy::too_many_arguments)]
+fn join_exchange(
+    server: &str,
+    token: &Token,
+    invite_id: &str,
+    public_line: &str,
+    offers: &[u16],
+    v3: bool,
+) -> Result<JoinOutcome, Error> {
     let socket = UdpSocket::bind("0.0.0.0:0").map_err(|source| Error::IoPath {
         action: "bind",
         path: PathBuf::from("0.0.0.0:0"),
@@ -1297,22 +1669,46 @@ pub fn join(
         .map_err(|error| Error::Usage(format!("socket: {error}")))?;
 
     let client_nonce = server_nonce();
-    let (ephemeral_pk, ephemeral_sk) = suite()
+    let mut ceremony_suite = if v3 {
+        offers[0]
+    } else {
+        vallum_crypto_sdk::SUITE_TRI_HYBRID
+    };
+    let mut ephemeral = suite_by_id(ceremony_suite)
         .kem_keygen(&crate::entropy::seed(), KemRole::Ephemeral)
         .map_err(|error| Error::Usage(format!("enroll keygen: {error}")))?;
 
     let mut buf = vec![0u8; MAX_DATAGRAM];
     let mut cookie: Option<[u8; COOKIE_SIZE]> = None;
     let mut last_error = None;
+    // The offer list narrows as negotiation converges: the ephemeral always
+    // belongs to the first offer, so once the server names the suite, the
+    // retried hello offers exactly that suite — re-sending the original list
+    // with a re-keyed ephemeral would lie about which suite the key belongs
+    // to (ADR-0052: the ephemeral key must belong to offers[0]).
+    let mut current_offers: Vec<u16> = offers.to_vec();
+    let mut rekeys_left = MAX_OFFERS;
     for _attempt in 0..4 {
-        let hello = encode_hello(
-            &invite_id,
-            &client_nonce,
-            ephemeral_pk.as_bytes(),
-            public_line,
-            cookie.as_ref(),
-            token,
-        )?;
+        let hello = if v3 {
+            encode_hello_v3(
+                &current_offers,
+                invite_id,
+                &client_nonce,
+                ephemeral.0.as_bytes(),
+                public_line,
+                cookie.as_ref(),
+                token,
+            )?
+        } else {
+            encode_hello(
+                invite_id,
+                &client_nonce,
+                ephemeral.0.as_bytes(),
+                public_line,
+                cookie.as_ref(),
+                token,
+            )?
+        };
         if socket.send_to(&hello, server).is_err() {
             last_error = Some("could not reach the server".to_owned());
             continue;
@@ -1324,18 +1720,46 @@ pub fn join(
                         cookie = Some(fresh);
                         break; // resend with the cookie
                     }
-                    if let Some((status, body)) = open_reply(
+                    if v3 {
+                        if let Some(server_suites) = parse_suite_reject(token, &buf[..size]) {
+                            // The server's first mutually supported suite is
+                            // the negotiation's answer; re-key the ephemeral
+                            // onto it and re-enter, bounded so a hostile or
+                            // confused peer cannot spin the client.
+                            let Some(&next) = server_suites.iter().find(|id| offers.contains(id))
+                            else {
+                                return Ok(JoinOutcome::Refused(
+                                    "the server speaks none of the suites this client offers"
+                                        .to_owned(),
+                                ));
+                            };
+                            if rekeys_left == 0 {
+                                return Ok(JoinOutcome::Refused(
+                                    "suite negotiation did not converge".to_owned(),
+                                ));
+                            }
+                            rekeys_left -= 1;
+                            ceremony_suite = next;
+                            current_offers = vec![next];
+                            ephemeral = suite_by_id(ceremony_suite)
+                                .kem_keygen(&crate::entropy::seed(), KemRole::Ephemeral)
+                                .map_err(|error| Error::Usage(format!("enroll keygen: {error}")))?;
+                            break; // resend with the negotiated ephemeral
+                        }
+                    }
+                    if let Some((status, body)) = open_reply_suite(
                         token,
-                        &invite_id,
+                        invite_id,
                         &client_nonce,
-                        &ephemeral_sk,
+                        &ephemeral.1,
                         &buf[..size],
+                        ceremony_suite,
                     ) {
-                        return if status == "ok" {
-                            Ok(body)
+                        return Ok(if status == "ok" {
+                            JoinOutcome::Enrolled(body)
                         } else {
-                            Err(Error::Usage(format!("the server refused: {body}")))
-                        };
+                            JoinOutcome::Refused(body)
+                        });
                     }
                     // Not ours: keep waiting.
                 }
@@ -1346,11 +1770,9 @@ pub fn join(
             }
         }
     }
-    Err(Error::Usage(no_answer_diagnostic(
-        server,
-        name,
-        &last_error.unwrap_or_else(|| "no response".to_owned()),
-    )))
+    Ok(JoinOutcome::NoAnswer(
+        last_error.unwrap_or_else(|| "no response".to_owned()),
+    ))
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -1512,17 +1934,29 @@ pub fn join_via_front(
         None
     };
 
+    // The front is served by the same daemon as the UDP responder, so the
+    // negotiation mirrors `join` minus the legacy fallback: a VEN3-speaking
+    // server always fronts VEN3, and an operator advanced enough to front the
+    // ceremony controls both ends (ADR-0052).
+    let offers: &[u16] = &[
+        vallum_crypto_sdk::SUITE_POST_LATTICE,
+        vallum_crypto_sdk::SUITE_TRI_HYBRID,
+    ];
     let client_nonce = server_nonce();
-    let (ephemeral_pk, ephemeral_sk) = suite()
+    let mut ceremony_suite = offers[0];
+    let mut current_offers: Vec<u16> = offers.to_vec();
+    let mut ephemeral = suite_by_id(ceremony_suite)
         .kem_keygen(&crate::entropy::seed(), KemRole::Ephemeral)
         .map_err(|error| Error::Usage(format!("enroll keygen: {error}")))?;
 
     let mut cookie: Option<[u8; COOKIE_SIZE]> = None;
+    let mut rekeys_left = MAX_OFFERS;
     for _attempt in 0..4 {
-        let hello = encode_hello(
+        let hello = encode_hello_v3(
+            &current_offers,
             invite_id,
             &client_nonce,
-            ephemeral_pk.as_bytes(),
+            ephemeral.0.as_bytes(),
             public_line,
             cookie.as_ref(),
             token,
@@ -1532,9 +1966,33 @@ pub fn join_via_front(
             cookie = Some(fresh);
             continue;
         }
-        if let Some((status, body)) =
-            open_reply(token, invite_id, &client_nonce, &ephemeral_sk, &resp)
-        {
+        if let Some(server_suites) = parse_suite_reject(token, &resp) {
+            let Some(&next) = server_suites.iter().find(|id| offers.contains(id)) else {
+                return Err(Error::Usage(
+                    "the server speaks none of the suites this client offers".to_owned(),
+                ));
+            };
+            if rekeys_left == 0 {
+                return Err(Error::Usage(
+                    "suite negotiation did not converge".to_owned(),
+                ));
+            }
+            rekeys_left -= 1;
+            ceremony_suite = next;
+            current_offers = vec![next];
+            ephemeral = suite_by_id(ceremony_suite)
+                .kem_keygen(&crate::entropy::seed(), KemRole::Ephemeral)
+                .map_err(|error| Error::Usage(format!("enroll keygen: {error}")))?;
+            continue;
+        }
+        if let Some((status, body)) = open_reply_suite(
+            token,
+            invite_id,
+            &client_nonce,
+            &ephemeral.1,
+            &resp,
+            ceremony_suite,
+        ) {
             return if status == "ok" {
                 Ok(body)
             } else {
@@ -1573,6 +2031,192 @@ mod tests {
 
     fn nonce(byte: u8) -> [u8; NONCE_LEN] {
         [byte; NONCE_LEN]
+    }
+
+    // ── VEN3 suite negotiation (ADR-0052) ───────────────────────────────────
+
+    /// Encode a v3 hello with the offer list, then corrupt nothing — the
+    /// baseline the tamper tests compare against.
+    fn v3_hello(token: &Token, offers: &[u16]) -> Vec<u8> {
+        encode_hello_v3(
+            offers,
+            &crate::keys::hex_encode(&[7u8; ID_LEN]),
+            &nonce(1),
+            &[9u8; 32],
+            "pub-line",
+            None,
+            token,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn ven3_roundtrip_recovers_the_offer_list() {
+        let token = Token::generate();
+        let offers = [
+            vallum_crypto_sdk::SUITE_POST_LATTICE,
+            vallum_crypto_sdk::SUITE_TRI_HYBRID,
+        ];
+        let datagram = v3_hello(&token, &offers);
+        let hello = parse_hello(&datagram).expect("a v3 hello parses");
+        assert!(hello.v3);
+        assert_eq!(hello.offers, offers);
+        assert!(verify_hello(&token, &hello), "untampered v3 verifies");
+    }
+
+    #[test]
+    fn ven2_parses_as_an_implicit_tri_hybrid_offer() {
+        let token = Token::generate();
+        let datagram = encode_hello(
+            &crate::keys::hex_encode(&[7u8; ID_LEN]),
+            &nonce(1),
+            &[9u8; 32],
+            "pub-line",
+            None,
+            &token,
+        )
+        .unwrap();
+        let hello = parse_hello(&datagram).expect("a v2 hello parses");
+        assert!(!hello.v3);
+        assert_eq!(hello.offers, vec![vallum_crypto_sdk::SUITE_TRI_HYBRID]);
+    }
+
+    #[test]
+    fn stripping_an_offer_breaks_the_admission_tag() {
+        // The downgrade-resistance property the whole design rests on: the
+        // offer list sits inside the tagged region, so a middlebox that
+        // rewrites it — deleting the strong suite, say — produces a hello the
+        // server drops instead of negotiating down.
+        let token = Token::generate();
+        let offers = [
+            vallum_crypto_sdk::SUITE_POST_LATTICE,
+            vallum_crypto_sdk::SUITE_TRI_HYBRID,
+        ];
+        let mut datagram = v3_hello(&token, &offers);
+        // The first offer's high byte sits at offset 6 (magic+type+flags) + 1
+        // (count). Flipping it changes which suite is preferred.
+        datagram[7] ^= 0xff;
+        let hello = parse_hello(&datagram).expect("framing still parses");
+        assert!(
+            !verify_hello(&token, &hello),
+            "a rewritten offer list must fail verification"
+        );
+    }
+
+    #[test]
+    fn negotiate_suite_prefers_the_clients_first_usable_offer() {
+        let post = vallum_crypto_sdk::SUITE_POST_LATTICE;
+        let tri = vallum_crypto_sdk::SUITE_TRI_HYBRID;
+        // First offer supported: zero-extra-round-trips case.
+        assert_eq!(negotiate_suite(&[post, tri]), (true, Some(post)));
+        assert_eq!(negotiate_suite(&[tri]), (true, Some(tri)));
+        // First unsupported, mutual exists: client retries with the mutual.
+        assert_eq!(negotiate_suite(&[0x0099, tri]), (false, Some(tri)));
+        // No mutual at all: rejection carries the empty answer.
+        assert_eq!(negotiate_suite(&[0x0099]), (false, None));
+    }
+
+    #[test]
+    fn suite_reject_roundtrips_and_authenticates() {
+        let token = Token::generate();
+        let offers = [vallum_crypto_sdk::SUITE_POST_LATTICE];
+        let datagram = v3_hello(&token, &offers);
+        let hello = parse_hello(&datagram).unwrap();
+        let suites = [vallum_crypto_sdk::SUITE_TRI_HYBRID];
+        let reject = encode_suite_reject(&token, &hello, &suites).unwrap();
+        assert_eq!(parse_suite_reject(&token, &reject), Some(suites.to_vec()));
+
+        // Wrong token: authentication failure, not a parse failure.
+        let wrong = Token::generate();
+        assert_eq!(parse_suite_reject(&wrong, &reject), None);
+
+        // Tampered suite byte: same verdict.
+        let mut tampered = reject.clone();
+        tampered[8] ^= 1;
+        assert_eq!(parse_suite_reject(&token, &tampered), None);
+
+        // A forged reject cannot redirect negotiation: this is the downgrade
+        // the authentication exists to refuse.
+    }
+
+    #[test]
+    fn ticket_v2_roundtrips_with_capability_and_v1_still_parses() {
+        let token = Token::generate();
+        let base = JoinTicket {
+            server: "vpn.example.com:51821".to_owned(),
+            name: "laptop".to_owned(),
+            invite_id: "0123456789abcdef0123456789abcdef".to_owned(),
+            token: token.clone(),
+            fingerprint: "a1b2c3d4e5f6".to_owned(),
+            suites_hint: None,
+        };
+        // v1 encoding: exactly five fields, no hint.
+        let v1 = base.encode();
+        assert!(v1.starts_with(TICKET_PREFIX));
+        assert!(!v1.starts_with(TICKET_PREFIX_V2));
+        let parsed = JoinTicket::parse(&v1).unwrap();
+        assert_eq!(parsed.suites_hint, None);
+        assert_eq!(parsed.invite_id, base.invite_id);
+
+        // v2 encoding: the bitmask rides as a sixth field and survives.
+        let v2ticket = JoinTicket {
+            suites_hint: Some(server_ceremony_bitmask()),
+            ..base.clone()
+        };
+        let v2 = v2ticket.encode();
+        assert!(v2.starts_with(TICKET_PREFIX_V2), "{v2}");
+        let parsed = JoinTicket::parse(&v2).unwrap();
+        assert_eq!(parsed.suites_hint, Some(server_ceremony_bitmask()));
+        // The server's declared capability includes post-lattice — the bit the
+        // fallback defense reads.
+        assert!(bitmask_suites(server_ceremony_bitmask())
+            .contains(&vallum_crypto_sdk::SUITE_POST_LATTICE));
+
+        // A v2 ticket with a zero mask is nonsense, not a parse error shaped
+        // like one.
+        let broken = v2
+            .trim_end_matches(|c: char| c.is_ascii_hexdigit())
+            .to_owned()
+            + "0000";
+        assert!(JoinTicket::parse(&broken).is_err());
+    }
+
+    #[test]
+    fn suite_bitmask_roundtrips_the_registry_low_bits() {
+        let suites = [
+            vallum_crypto_sdk::SUITE_TRI_HYBRID,
+            vallum_crypto_sdk::SUITE_POST_LATTICE,
+        ];
+        let mask = suite_bitmask(&suites);
+        assert_eq!(mask, 0b1100);
+        assert_eq!(bitmask_suites(mask), suites);
+        // Suite ids above 16 cannot be represented; they are excluded rather
+        // than mis-encoded.
+        assert_eq!(suite_bitmask(&[0x0100]), 0);
+    }
+
+    #[test]
+    fn ven3_rejects_empty_and_oversized_offer_lists() {
+        assert!(encode_hello_v3(
+            &[],
+            &crate::keys::hex_encode(&[7u8; ID_LEN]),
+            &nonce(1),
+            &[9u8; 32],
+            "pub-line",
+            None,
+            &Token::generate(),
+        )
+        .is_err());
+        assert!(encode_hello_v3(
+            &[1, 2, 3, 4, 5],
+            &crate::keys::hex_encode(&[7u8; ID_LEN]),
+            &nonce(1),
+            &[9u8; 32],
+            "pub-line",
+            None,
+            &Token::generate(),
+        )
+        .is_err());
     }
 
     fn invite() -> (Invite, Token) {
@@ -1671,6 +2315,7 @@ mod tests {
             invite_id: "0123456789abcdef0123456789abcdef".to_owned(),
             token,
             fingerprint: "a1b2c3d4e5f6".to_owned(),
+            suites_hint: None,
         };
         let encoded = ticket.encode();
         assert!(encoded.starts_with(TICKET_PREFIX));
@@ -1763,7 +2408,7 @@ mod tests {
         let hello =
             encode_hello(&invite.id, &nonce(3), pk.as_bytes(), "line", None, &token).unwrap();
         let parsed = parse_hello(&hello).unwrap();
-        let (ct, shared) = ephemeral_answer(&parsed).unwrap();
+        let (ct, shared) = ephemeral_answer(&parsed, vallum_crypto_sdk::SUITE_TRI_HYBRID).unwrap();
         let reply = encode_reply(&token, &parsed, &ct, &shared, &nonce(4), "ok", "{}").unwrap();
 
         // The same reply under a different invite id must not open: the id is
@@ -1784,7 +2429,7 @@ mod tests {
         let hello =
             encode_hello(&invite.id, &nonce(5), pk.as_bytes(), "line", None, &token).unwrap();
         let parsed = parse_hello(&hello).unwrap();
-        let (ct, shared) = ephemeral_answer(&parsed).unwrap();
+        let (ct, shared) = ephemeral_answer(&parsed, vallum_crypto_sdk::SUITE_TRI_HYBRID).unwrap();
         let reply = encode_reply(&token, &parsed, &ct, &shared, &nonce(6), "ok", "secret").unwrap();
         assert!(open_reply(&token, &invite.id, &nonce(5), &sk, &reply).is_some());
 

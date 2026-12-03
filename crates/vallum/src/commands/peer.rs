@@ -936,6 +936,7 @@ fn invite(args: &InviteArgs) -> Result<(), Error> {
         invite_id: id.clone(),
         token: token.clone(),
         fingerprint: server_fingerprint.clone(),
+        suites_hint: Some(crate::enroll::server_ceremony_bitmask()),
     }
     .encode();
 

@@ -14,7 +14,9 @@
 //! means the parser accepts something the builder would never emit.
 
 use libfuzzer_sys::fuzz_target;
-use vallum::enroll::{encode_hello, parse_cookie, parse_hello, reply_framing, Token};
+use vallum::enroll::{
+    encode_hello, encode_hello_v3, parse_cookie, parse_hello, reply_framing, Token,
+};
 
 fuzz_target!(|data: &[u8]| {
     let _ = parse_cookie(data);
@@ -37,14 +39,30 @@ fuzz_target!(|data: &[u8]| {
     let Ok(token) = Token::parse("00000000000000000000000000000000") else {
         return;
     };
-    if let Ok(rebuilt) = encode_hello(
-        &hello.id,
-        &hello.client_nonce,
-        &hello.ephemeral_pk,
-        &hello.public_line,
-        hello.cookie.as_ref(),
-        &token,
-    ) {
+    // Re-encode with the encoder matching the parsed version: VEN3 carries
+    // the offer list VEN2 does not, so a v3 hello re-encoded by the v2
+    /// builder would differ in framing the parser never got wrong (ADR-0052).
+    let rebuilt = if hello.v3 {
+        encode_hello_v3(
+            &hello.offers,
+            &hello.id,
+            &hello.client_nonce,
+            &hello.ephemeral_pk,
+            &hello.public_line,
+            hello.cookie.as_ref(),
+            &token,
+        )
+    } else {
+        encode_hello(
+            &hello.id,
+            &hello.client_nonce,
+            &hello.ephemeral_pk,
+            &hello.public_line,
+            hello.cookie.as_ref(),
+            &token,
+        )
+    };
+    if let Ok(rebuilt) = rebuilt {
         // The tag is recomputed, so compare everything before it.
         let body = &data[..data.len().saturating_sub(32)];
         assert_eq!(

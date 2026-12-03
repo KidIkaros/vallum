@@ -116,9 +116,12 @@ pub fn parse_join_uri(uri: &str) -> Result<JoinUriIntent, String> {
         return Err("the desk endpoint is not an https:// origin".to_owned());
     }
     // vallum1-join:<host>:<port>/<name>/<32-hex id>/<token>/<fp>
+    // vallum2-join:<same>/<suite-bitmask> — the v2 mask is validated for shape
+    // here and consumed by the join itself (ADR-0052).
     let body = ticket
         .strip_prefix("vallum1-join:")
-        .ok_or("the ticket is not a vallum1-join: ticket")?;
+        .or_else(|| ticket.strip_prefix("vallum2-join:"))
+        .ok_or("the ticket is not a vallum1-join: or vallum2-join: ticket")?;
     let (endpoint, fields) = body
         .split_once('/')
         .ok_or("the ticket is not a vallum1-join: ticket")?;
@@ -130,9 +133,18 @@ pub fn parse_join_uri(uri: &str) -> Result<JoinUriIntent, String> {
         return Err("the ticket is not a vallum1-join: ticket".to_owned());
     }
     let fields: Vec<&str> = fields.split('/').collect();
-    let [name, id, token, fp] = fields[..] else {
-        return Err("the ticket is not a vallum1-join: ticket".to_owned());
+    let (name, id, token, fp, mask) = match fields[..] {
+        [name, id, token, fp] => (name, id, token, fp, None),
+        [name, id, token, fp, mask] => (name, id, token, fp, Some(mask)),
+        _ => return Err("the ticket is not a vallum1-join: or vallum2-join: ticket".to_owned()),
     };
+    if let Some(mask) = mask {
+        let mask_ok =
+            mask.len() == 4 && mask.chars().all(|c| c.is_ascii_hexdigit()) && mask != "0000";
+        if !mask_ok {
+            return Err("the ticket's suite bitmask is not four nonzero hex characters".to_owned());
+        }
+    }
     let endpoint = endpoint.to_owned();
     let name_ok = !name.is_empty()
         && name.len() <= 32
@@ -872,6 +884,7 @@ pub fn invite(
         invite_id: id,
         token,
         fingerprint: keys::fingerprint(public_line),
+        suites_hint: Some(enroll::server_ceremony_bitmask()),
     }
     .encode();
     Ok(Done {

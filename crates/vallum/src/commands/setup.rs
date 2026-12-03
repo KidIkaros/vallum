@@ -1240,7 +1240,7 @@ fn read_ticket_arg(arg: &str, stdin: impl std::io::BufRead) -> Result<String, Er
     if arg != "-" {
         // Only a ticket carries the secret. The legacy `host:port` argument
         // does not, so warning about it would be noise about nothing.
-        if arg.starts_with(crate::enroll::TICKET_PREFIX) {
+        if crate::enroll::is_join_ticket(arg) {
             say!("note: a ticket passed as an argument is visible in `ps` and stays in");
             say!("      shell history; `--join -` reads it from stdin instead");
         }
@@ -1399,7 +1399,7 @@ fn join_identity(
 /// invites printed before tickets existed — kept working).
 fn as_join(server: &str, args: &SetupArgs) -> Result<(), Error> {
     let ticket;
-    let server = if server.starts_with(crate::enroll::TICKET_PREFIX) {
+    let server = if crate::enroll::is_join_ticket(server) {
         if args.token.is_some() || args.invite_id.is_some() || args.expect.is_some() {
             return Err(Error::Usage(
                 "a join ticket already carries the id, token, and fingerprint — \
@@ -1424,6 +1424,7 @@ fn as_join(server: &str, args: &SetupArgs) -> Result<(), Error> {
                 std::io::stdin().lock(),
             )?)?,
             fingerprint: args.expect.clone().unwrap_or_default(),
+            suites_hint: None,
         };
         server.to_owned()
     };
@@ -1490,6 +1491,7 @@ fn as_join(server: &str, args: &SetupArgs) -> Result<(), Error> {
             &ticket.invite_id,
             &name,
             &public_line,
+            ticket.suites_hint,
         )?
     };
     let report: serde_json::Value = serde_json::from_str(&answer)

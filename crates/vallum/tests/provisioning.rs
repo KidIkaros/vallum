@@ -448,10 +448,12 @@ fn a_token_enrolment_round_trips_and_refuses_a_second_key() {
         .expect("the invite carries a join ticket")
         .to_owned();
     assert!(
-        ticket.starts_with("vallum1-join:127.0.0.1:"),
+        ticket.starts_with("vallum2-join:127.0.0.1:"),
         "the ticket names the responder, not the listen port: {ticket}"
     );
-    assert!(ticket.ends_with(&fingerprint), "{ticket}");
+    // v2 tickets end fingerprint/suite-bitmask: the server declares its
+    // ceremony suites 0x0004+0x0003 as bits 3,2 — 0x000c (ADR-0052).
+    assert!(ticket.ends_with(&format!("{fingerprint}/000c")), "{ticket}");
 
     let serve = bin()
         .arg("enroll-serve")
@@ -557,10 +559,16 @@ fn a_token_enrolment_round_trips_and_refuses_a_second_key() {
     assert!(ok, "{stderr}");
     let probe: serde_json::Value = serde_json::from_str(&stdout).unwrap();
     let probe_ticket = probe["ticket"].as_str().unwrap();
-    let forged = format!(
-        "{}ffffee001122",
-        probe_ticket.trim_end_matches(|c: char| c.is_ascii_hexdigit())
-    );
+    // Forge by substitution, not by trimming: v2 tickets end with the suite
+    // bitmask, so the fingerprint is no longer the trailing hex run. Flip
+    // every hex digit of the real one — a same-length forgery that keeps the
+    // rest of the ticket, mask included, intact.
+    let real_fp = probe["fingerprint"].as_str().unwrap();
+    let forged_fp: String = real_fp
+        .chars()
+        .map(|c| if c == '0' { '1' } else { '0' })
+        .collect();
+    let forged = probe_ticket.replace(real_fp, &forged_fp);
     let (ok, _, stderr) = join_ticket(&forged);
     assert!(!ok, "a ticket with a forged fingerprint enrolled");
     assert!(

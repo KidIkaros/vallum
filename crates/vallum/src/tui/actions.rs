@@ -203,6 +203,7 @@ fn invite_peer(app: &mut App, form: &super::app::Form) -> FormResult {
         invite_id: id,
         token,
         fingerprint: fp,
+        suites_hint: Some(crate::enroll::server_ceremony_bitmask()),
     }
     .encode();
     let join_cmd = format!("sudo vallum join {ticket}");
