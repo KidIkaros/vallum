@@ -78,6 +78,7 @@ pub fn describe_suite(suite_id: u16) -> &'static str {
         0x0001 => "x25519+sntrup761",
         0x0002 => "x25519+ml-kem-768",
         0x0003 => "x25519+sntrup761+ml-kem-768",
+        0x0004 => "x25519+sntrup761+hqc-128",
         _ => "unknown",
     }
 }
