@@ -7,6 +7,7 @@ pub mod bench;
 pub mod client;
 pub mod control;
 pub mod doctor;
+pub mod forward;
 pub mod identity;
 pub mod import;
 pub mod keys;
