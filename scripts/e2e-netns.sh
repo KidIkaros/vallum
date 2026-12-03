@@ -1534,7 +1534,9 @@ ok "the provisioned daemons exited on SIGTERM"
 say "rotating A's key with no outage"
 
 cp "$PROV/a/vallum0.key" "$PROV/a-old.key"
-"$BIN" keygen --output "$PROV/a-new.key" --suite 3 > "$PROV/a-new.pub" 2>/dev/null
+# No --suite pin: the rotation key must match the provisioned server, which
+# mints the default suite — cross-suite rotation is refused by design.
+"$BIN" keygen --output "$PROV/a-new.key" > "$PROV/a-new.pub" 2>/dev/null
 "$BIN" peer rotate a --config "$PROV/b/vallum0.toml" \
     --public-key-file "$PROV/a-new.pub" --no-apply > "$WORK/prov-rotate.log" 2>&1 \
     || bad "peer rotate failed; see $WORK/prov-rotate.log"
