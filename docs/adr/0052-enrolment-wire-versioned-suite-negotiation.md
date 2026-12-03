@@ -1,8 +1,8 @@
 # ADR-0052: Enrolment wire versioned suite negotiation
 
 **Date**: 2026-12-03
-**Status**: agent default — pending operator ratification
-**Deciders**: agent (pending operator ratification)
+**Status**: accepted — operator ratified in-session 2026-12-04, including the four implementation deltas recorded below
+**Deciders**: operator (design proposed by agent; implementation deltas ratified knowingly)
 
 ## Context
 
@@ -96,6 +96,27 @@ New servers answer ceremony in both `0x0004` and `0x0003` indefinitely —
 tri-hybrid is the legacy-interop floor, not the posture. `enroll-serve`
 prefers the client's first mutually supported offer. Removal of the 0x0003
 ceremony floor is a future posture decision, explicitly out of scope.
+
+### Implementation deltas ratified with this ADR (2026-12-04)
+
+The implementation (`4fcf514`) refined four points beyond the original text;
+the operator ratified the ADR with these deltas stated explicitly:
+
+1. **The narrowing invariant.** The retried HELLO after a `TYPE_SUITE_REJECT`
+   offers *exactly* the negotiated suite, not the original list — the
+   ephemeral must belong to `offers[0]`, and re-sending the full list with a
+   re-keyed ephemeral would violate that wire invariant.
+2. **Front-channel parity.** The TLS/HTTP front enrolment path negotiates
+   identically to the UDP ceremony — a scope addition the original text did
+   not mention, required for the post-cyclotomic claim to hold for
+   front-enrolled peers.
+3. **Client-side intersection.** The client intersects the server's
+   supported set with its own offers rather than blindly taking the first —
+   converges in one retry even under partial-overlap mismatch.
+4. **Sharpened fallback defense.** A client holding a v2 ticket (which
+   declares the server VEN3-capable) that meets silence on VEN3 refuses the
+   VEN2 fallback as a downgrade symptom; the legacy fallback survives only
+   for v1 tickets, where server capability is genuinely unknown.
 
 ## Alternatives considered
 
