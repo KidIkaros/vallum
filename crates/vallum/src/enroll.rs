@@ -59,11 +59,12 @@ const TYPE_SUITE_REJECT: u8 = 0x04;
 /// foreseeable registry; the cap keeps parse bounded.
 const MAX_OFFERS: usize = 4;
 
-/// Ceremony suites this server speaks, in preference order (ADR-0052).
-/// Post-lattice first; tri-hybrid is the legacy-interop floor — VEN2 clients
-/// know nothing else, and new clients fall back to it only when the server
-/// cannot do better.
+/// Ceremony suites this server speaks, in preference order (ADR-0052 and the
+/// operator's 2026-12-04 adoption of SDK suite `0x0006`). Dual-KDF post-lattice
+/// first; SHA3-only post-lattice remains the compatibility posture; tri-hybrid
+/// is the legacy-interop floor — VEN2 clients know nothing else.
 const SERVER_CEREMONY_SUITES: &[u16] = &[
+    vallum_crypto_sdk::SUITE_POST_LATTICE_DUAL,
     vallum_crypto_sdk::SUITE_POST_LATTICE,
     vallum_crypto_sdk::SUITE_TRI_HYBRID,
 ];
@@ -1599,13 +1600,14 @@ pub fn join(
     }
     let invite_id = invite_id.to_owned();
 
-    // Ceremony suite negotiation (ADR-0052): offer post-lattice first with a
-    // tri-hybrid floor. The ephemeral key belongs to the first offer; a
-    // token-authenticated rejection moves the ephemeral to the negotiated
+    // Ceremony suite negotiation: offer dual-KDF post-lattice first, then
+    // SHA3-only post-lattice, with a tri-hybrid floor. The ephemeral key
+    // belongs to the first offer; a token-authenticated rejection moves the ephemeral to the negotiated
     // suite. If VEN3 draws silence the server may predate negotiation
     // entirely, and the legacy VEN2 path takes over — see the fallback note
     // below for what that costs and what defends it.
     let offers: &[u16] = &[
+        vallum_crypto_sdk::SUITE_POST_LATTICE_DUAL,
         vallum_crypto_sdk::SUITE_POST_LATTICE,
         vallum_crypto_sdk::SUITE_TRI_HYBRID,
     ];
@@ -1623,7 +1625,10 @@ pub fn join(
             // is unavoidable interop — tri-hybrid is the floor, not a weakness.
             let server_declared_v3 = suites_hint
                 .map(bitmask_suites)
-                .map(|suites| suites.contains(&vallum_crypto_sdk::SUITE_POST_LATTICE))
+                .map(|suites| {
+                    suites.contains(&vallum_crypto_sdk::SUITE_POST_LATTICE_DUAL)
+                        || suites.contains(&vallum_crypto_sdk::SUITE_POST_LATTICE)
+                })
                 .unwrap_or(false);
             if server_declared_v3 {
                 return Err(Error::Usage(format!(
@@ -1939,6 +1944,7 @@ pub fn join_via_front(
     // server always fronts VEN3, and an operator advanced enough to front the
     // ceremony controls both ends (ADR-0052).
     let offers: &[u16] = &[
+        vallum_crypto_sdk::SUITE_POST_LATTICE_DUAL,
         vallum_crypto_sdk::SUITE_POST_LATTICE,
         vallum_crypto_sdk::SUITE_TRI_HYBRID,
     ];
@@ -2054,6 +2060,7 @@ mod tests {
     fn ven3_roundtrip_recovers_the_offer_list() {
         let token = Token::generate();
         let offers = [
+            vallum_crypto_sdk::SUITE_POST_LATTICE_DUAL,
             vallum_crypto_sdk::SUITE_POST_LATTICE,
             vallum_crypto_sdk::SUITE_TRI_HYBRID,
         ];
@@ -2089,6 +2096,7 @@ mod tests {
         // server drops instead of negotiating down.
         let token = Token::generate();
         let offers = [
+            vallum_crypto_sdk::SUITE_POST_LATTICE_DUAL,
             vallum_crypto_sdk::SUITE_POST_LATTICE,
             vallum_crypto_sdk::SUITE_TRI_HYBRID,
         ];
@@ -2105,9 +2113,11 @@ mod tests {
 
     #[test]
     fn negotiate_suite_prefers_the_clients_first_usable_offer() {
+        let dual = vallum_crypto_sdk::SUITE_POST_LATTICE_DUAL;
         let post = vallum_crypto_sdk::SUITE_POST_LATTICE;
         let tri = vallum_crypto_sdk::SUITE_TRI_HYBRID;
         // First offer supported: zero-extra-round-trips case.
+        assert_eq!(negotiate_suite(&[dual, post, tri]), (true, Some(dual)));
         assert_eq!(negotiate_suite(&[post, tri]), (true, Some(post)));
         assert_eq!(negotiate_suite(&[tri]), (true, Some(tri)));
         // First unsupported, mutual exists: client retries with the mutual.
@@ -2167,10 +2177,10 @@ mod tests {
         assert!(v2.starts_with(TICKET_PREFIX_V2), "{v2}");
         let parsed = JoinTicket::parse(&v2).unwrap();
         assert_eq!(parsed.suites_hint, Some(server_ceremony_bitmask()));
-        // The server's declared capability includes post-lattice — the bit the
+        // The server's declared capability includes dual post-lattice — the bit the
         // fallback defense reads.
         assert!(bitmask_suites(server_ceremony_bitmask())
-            .contains(&vallum_crypto_sdk::SUITE_POST_LATTICE));
+            .contains(&vallum_crypto_sdk::SUITE_POST_LATTICE_DUAL));
 
         // A v2 ticket with a zero mask is nonsense, not a parse error shaped
         // like one.
@@ -2186,9 +2196,10 @@ mod tests {
         let suites = [
             vallum_crypto_sdk::SUITE_TRI_HYBRID,
             vallum_crypto_sdk::SUITE_POST_LATTICE,
+            vallum_crypto_sdk::SUITE_POST_LATTICE_DUAL,
         ];
         let mask = suite_bitmask(&suites);
-        assert_eq!(mask, 0b1100);
+        assert_eq!(mask, 0b101100);
         assert_eq!(bitmask_suites(mask), suites);
         // Suite ids above 16 cannot be represented; they are excluded rather
         // than mis-encoded.

@@ -172,7 +172,7 @@ pub fn pubkey(args: &PubkeyArgs, allow_insecure_key: bool) -> Result<(), Error> 
 }
 
 /// Parse a suite id, accepting `3`, `0x0003`, or a name: `x25519-sntrup761`,
-/// `x25519-mlkem768`, `tri-hybrid`, `post-lattice`.
+/// `x25519-mlkem768`, `tri-hybrid`, `post-lattice`, `post-lattice-dual`.
 pub fn parse_suite(text: &str) -> Result<u16, Error> {
     let text = text.trim();
     match text.to_ascii_lowercase().as_str() {
@@ -180,6 +180,7 @@ pub fn parse_suite(text: &str) -> Result<u16, Error> {
         "x25519-mlkem768" => return Ok(0x0002),
         "tri-hybrid" => return Ok(0x0003),
         "post-lattice" => return Ok(0x0004),
+        "post-lattice-dual" | "dual" => return Ok(0x0006),
         _ => {}
     }
     let parsed = if let Some(hex) = text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")) {
@@ -190,7 +191,7 @@ pub fn parse_suite(text: &str) -> Result<u16, Error> {
     parsed.map_err(|e| {
         Error::Usage(format!(
             "suite `{text}` is not an id or name (decimal, hex with a 0x prefix, or one of \
-             x25519-sntrup761 / x25519-mlkem768 / tri-hybrid / post-lattice): {e}"
+             x25519-sntrup761 / x25519-mlkem768 / tri-hybrid / post-lattice / post-lattice-dual): {e}"
         ))
     })
 }

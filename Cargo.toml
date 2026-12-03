@@ -36,7 +36,7 @@ ipnet = "2.12"
 # The SDK is pinned to an exact git tag (never a floating version), so a bare
 # `git clone` of this repository builds without a sibling checkout. See the
 # plan's disruption playbook: an SDK bump only recompiles the adapter.
-origin-crypto-sdk = { git = "https://github.com/KidIkaros/OriginSDK.git", tag = "v0.9.0" }
+origin-crypto-sdk = { git = "https://github.com/KidIkaros/OriginSDK.git", tag = "v0.10.1" }
 
 [workspace.lints.rust]
 missing_debug_implementations = "warn"
