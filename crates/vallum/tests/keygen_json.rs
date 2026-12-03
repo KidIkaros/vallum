@@ -53,11 +53,14 @@ fn keygen_answers_in_json_when_asked() {
 
     assert_eq!(report["action"], "keygen");
     assert_eq!(report["output"], key.to_str().unwrap());
-    assert_eq!(report["suite"], 3, "the default is the tri-hybrid");
+    assert_eq!(
+        report["suite"], 4,
+        "the default is the post-lattice suite (ADR-0051)"
+    );
     assert_eq!(report["signing"], false);
     let public = report["public"].as_str().unwrap();
     assert!(
-        public.starts_with("vallum1:0003:"),
+        public.starts_with("vallum1:0004:"),
         "the line names the suite it was made with: {public}"
     );
     assert!(public.ends_with(":-"), "KEM-only ends in `-`: {public}");

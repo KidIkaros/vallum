@@ -27,7 +27,7 @@ meaning depends on the first being true.
 
 | Suite | Derived handshakes/s per core | Derived peers per core |
 |---|---|---|
-| `0x0003` tri-hybrid (default) | 18.4 | 2,211 |
+| `0x0003` tri-hybrid (default until ADR-0051; `0x0004` numbers pending measurement) | 18.4 | 2,211 |
 | `0x0002` X25519+ML-KEM-768 | 552.5 | 66,298 |
 
 **Stated target:** 2,000 peers per daemon on the default suite, 50,000 on

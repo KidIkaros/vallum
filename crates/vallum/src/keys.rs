@@ -547,7 +547,10 @@ pub fn default_secret_path(interface: &str) -> PathBuf {
 /// `setup --join --expect` possible, by giving the invite line a value the
 /// client can check the answer against.
 pub fn fingerprint(public_line: &str) -> String {
-    let suite = vallum_crypto_sdk::SdkSuite::tri_hybrid();
+    // Any suite object would do — every suite hashes with SHA3-256 — but the
+    // always-compiled, feature-gate-free one is the honest choice for a
+    // fingerprint that must not depend on build flags.
+    let suite = vallum_crypto_sdk::SdkSuite::x25519_sntrup761();
     let hash = suite.hash(b"vallum/peer/fingerprint/v1", public_line.as_bytes());
     hex_encode(&hash[..6])
 }

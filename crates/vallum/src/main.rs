@@ -149,6 +149,12 @@ struct JoinArgs {
     #[arg(long, value_name = "FILE")]
     key: Option<std::path::PathBuf>,
 
+    /// The suite a freshly generated key is minted under (id or name).
+    /// Must match the server's key suite. Defaults to `post-lattice`; use
+    /// `tri-hybrid` when joining a legacy 0x0003 server.
+    #[arg(long, default_value = "post-lattice", value_name = "ID")]
+    suite: String,
+
     /// Print every step and change nothing.
     #[arg(long)]
     dry_run: bool,
@@ -235,6 +241,7 @@ fn main() -> ExitCode {
             remote_config: None,
             join: Some(args.ticket.clone()),
             key: args.key.clone(),
+            suite: args.suite.clone(),
             allow_insecure_key_permissions: cli.allow_insecure_key_permissions,
             token: None,
             invite_id: None,

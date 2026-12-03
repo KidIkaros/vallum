@@ -1,7 +1,7 @@
 # ADR-0010: Keep the tri-hybrid default and document a fast profile
 
 **Date**: 2026-10-19
-**Status**: accepted
+**Status**: superseded by [ADR-0051](0051-post-lattice-suite-default.md) — the post-lattice suite `0x0004` is the default since 2026-12-03
 **Deciders**: Vallum maintainers
 
 ## Context

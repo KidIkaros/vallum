@@ -11,7 +11,7 @@
 | [0007](0007-psk-init-tag.md) | Authenticate InitHello with a configured-PSK admission tag | accepted | 2026-10-19 |
 | [0008](0008-tui.md) | A feature-gated `vallum tui` operations console | accepted | 2026-10-19 |
 | [0009](0009-client-bundle-qr.md) | A versioned client bundle and animated multi-frame QR | accepted | 2026-10-19 |
-| [0010](0010-default-suite.md) | Keep the tri-hybrid default and document a fast profile | accepted | 2026-10-19 |
+| [0010](0010-default-suite.md) | Keep the tri-hybrid default and document a fast profile | superseded by [0051](0051-post-lattice-suite-default.md) | 2026-10-19 |
 | [0011](0011-macos-out-of-scope.md) | macOS is out of scope for v0.1 | accepted | 2026-10-19 |
 | [0012](0012-code-based-kem-roadmap.md) | Defer a code-based KEM; prefer HQC or provisioned McEliece later | accepted | 2026-10-19 |
 | [0013](0013-server-provisioning.md) | Server provisioning is a CLI, not a control plane | accepted | 2026-10-20 |
@@ -43,3 +43,13 @@
 | [0039](0039-alpha-distribution-surface.md) | The alpha ships the CLI, TUI and UTCP manual — the console stays a dev surface | accepted | 2026-11-13 |
 | [0040](0040-the-guidance-engine.md) | One facts-driven guidance engine, rendered by both consoles | accepted | 2026-11-13 |
 | [0041](0041-the-host-boundary.md) | OS knowledge lives under `host/` — the portability seam, named | accepted | 2026-11-13 |
+| [0042](0042-layer4-tls-and-adaptive-mtu.md) | Layer-4 stream conduit, TLS 1.3 outer carrier, JA4T normalization, and adaptive MTU optimization | proposed | 2026-11-13 |
+| [0043](0043-operator-library-split.md) | Split the operator-facing library from the Linux daemon | steps 1-3 deferred; step 4 is the Android prerequisite | 2026-11-14 |
+| [0044](0044-service-layer-is-a-third-party.md) | The service layer is a third party that calls the CLI | accepted | 2026-11-16 |
+| [0045](0045-the-desk-is-the-account-layer-keys-only.md) | The desk is the account layer — keys-only, Mullvad-shaped | accepted | 2026-11-16 |
+| [0046](0046-the-client-reads-its-account-from-the-desk.md) | The client reads its account from the desk | accepted | 2026-11-18 |
+| [0047](0047-the-account-is-not-the-device.md) | The account is not the device; the daemon owns the physical truth | accepted | 2026-11-19 |
+| [0048](0048-the-console-reads-via-the-control-group.md) | The desktop console reads the daemon through a dedicated control group | accepted | 2026-11-20 |
+| [0049](0049-seamless-device-enrolment.md) | Seamless device enrolment — the device pulls its ticket, the human carries nothing | accepted | 2026-11-20 |
+| [0050](0050-the-cockpit-ships-in-the-alpha-tarball.md) | The cockpit ships in the alpha tarball | accepted | 2026-11-21 |
+| [0051](0051-post-lattice-suite-default.md) | Post-lattice suite 0x0004 becomes the default for new keys | accepted | 2026-12-03 |
