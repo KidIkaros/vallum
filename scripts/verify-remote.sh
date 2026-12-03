@@ -1417,7 +1417,7 @@ PY
     if [ "$kind" = "bundle" ]; then
         say "rotation live across the network"
         local new_key="$dir/new.key" new_pub="$dir/new.pub"
-        as_owner "$dir" "$VALLUM keygen --output '$new_key' --suite 3 > '$new_pub'" || bad "$name: keygen for rotation"
+        as_owner "$dir" "$VALLUM keygen --output '$new_key' > '$new_pub'" || bad "$name: keygen for rotation"
         # The CLI reads a public-line file, not a `-` alias for stdin — see the
         # note in prove_client_host.
         rsh "$SERVER_CMD peer rotate $name --config $CONFIG --public-key-file /dev/stdin" < "$new_pub" \
@@ -1775,7 +1775,7 @@ PY
     if [ "$kind" = "bundle" ]; then
         say "rotation live across the network"
         local new_key="$dir/new.key" new_pub="$dir/new.pub"
-        as_owner "$dir" "$VALLUM keygen --output '$new_key' --suite 3 > '$new_pub'" || bad "$name: keygen for rotation"
+        as_owner "$dir" "$VALLUM keygen --output '$new_key' > '$new_pub'" || bad "$name: keygen for rotation"
         # The CLI reads a public-line file, not a `-` alias for stdin: `-` is
         # stdin for --token only (`setup.rs read_token_arg`), and the product's
         # own convention for piped keys is the literal /dev/stdin — the same
