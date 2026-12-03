@@ -2,7 +2,8 @@
 
 **Status:** discharges the benchmark item of the plan's §8. The correctness
 gates came first, as the house rule requires; this is the first place the cost is
-written down.
+written down. Sections 2A/3A are the 2026-12-04 post-lattice addendum for the
+`0x0006` default; the original rows are retained as the historical baseline.
 **Depends on:** P1 (the handshake measured), P2/P5 (the data plane and the padded
 seal), P6.8 (the wire the numbers describe).
 **Code change:** none. Benches only.
@@ -59,9 +60,51 @@ verification (~0.3 ms) against a ~9.5 ms decapsulation; the signature's real cos
 is the wire (+1649 B per field) and the one-time keygen, both in
 `hybrid-identity.md`.
 
+
 ---
 
-## 3. Data plane (tri-hybrid)
+## 2A. Post-lattice handshake measurement (2026-12-04)
+
+Same reference host, now Linux `7.0.0-44-generic`, rustc `1.100.0`, Criterion
+0.8.2, `powersave` governor. The benchmark matrix was extended to Suites
+`0x0004` and `0x0006`; the wire and seeds remain fixed. These numbers are still
+both sides in one process, single-threaded, with no network or daemon.
+
+The first full sweep produced these stage medians:
+
+| Suite | initiator_hello | responder_identify | responder_accept | initiator_process_resp | full in that sweep |
+|---|---|---|---|---|---|
+| 0x0004 post-lattice | 19.56 ms | 11.64 ms | 10.17 ms | 24.68 ms | 59.53 ms |
+| 0x0006 post-lattice-dual | 20.66 ms | 10.54 ms | 8.91 ms | 23.63 ms | 72.75 ms |
+
+The `0x0006` full-exchange result did **not** reproduce under repeated targeted
+measurement. Running only `full_exchange` with 1 s warm-up and 4 s measurement,
+alternating the two post-lattice suites, produced:
+
+| Suite | repeated medians |
+|---|---|
+| 0x0004 post-lattice | 61.01 ms, then 58.18 ms |
+| 0x0006 post-lattice-dual | 57.54 ms, then 57.34 ms |
+
+The honest interpretation is therefore not "the dual combiner is faster" or
+"the first sweep's 72.75 ms never happened". It is:
+
+1. the handshake is dominated by sntrup761/HQC work, not by the small dual-KDF
+   combiner difference;
+2. run-to-run noise on this powersave laptop is material at the 10–20% scale;
+3. `0x0006` belongs in the same sntrup761-class cost band as `0x0004`, with a
+   repeated point estimate around **57.4 ms**;
+4. capacity planning should treat the thin margin over 2,000 devices/core as
+   unproven headroom, not as slack.
+
+Using the repeated 57.4 ms point estimate gives **17.4 handshakes/s per core**
+and **2,090 derived peers per core** at the 120 s rekey interval (`1 / 0.0574 ×
+120`, rounded). This is a derived single-core number with nothing else running;
+it is not a sustained daemon measurement.
+
+---
+
+## 3. Data plane (historical tri-hybrid baseline)
 
 | Payload | seal | open | seal throughput | open throughput |
 |---|---|---|---|---|
@@ -75,6 +118,31 @@ crypto is not the bottleneck at any realistic packet rate; the padded seal costs
 the same as an unpadded 1380-byte packet because the work is the AEAD, not the
 payload's contents. Throughput here is per-operation on one core and does **not**
 include the daemon's loop, sockets, or TUN — those are not measured (see §5).
+
+
+---
+
+## 3A. Post-lattice data plane (2026-12-04)
+
+The data-plane benchmark now measures the same operation under the legacy
+tri-hybrid, `0x0004`, and `0x0006` labels. The per-packet numbers are expected
+to be close: the suite id changes key establishment and combiner semantics, not
+the AEAD payload algorithm. That expectation is now measured rather than
+assumed.
+
+For default `0x0006`:
+
+| Payload | seal | open | seal throughput | open throughput |
+|---|---|---|---|---|
+| 64 B | 902 ns | 715 ns | 67.6 MiB/s | 85.4 MiB/s |
+| 512 B | 1.81 µs | 1.57 µs | 269.1 MiB/s | 311.5 MiB/s |
+| 1380 B | 3.85 µs | 3.53 µs | 341.5 MiB/s | 372.9 MiB/s |
+| padded to 1400 | 4.01 µs | — | 332.9 MiB/s | — |
+
+`vallum bench` on the same host, release binary, default `0x0006`, 1380 B and
+2,000 iterations reported median **4.4 µs seal** and **3.7 µs open** (298/341
+MiB/s). The small difference from Criterion is the instrument, not a second
+cryptographic result: the CLI batches operations and reports batch statistics.
 
 ---
 

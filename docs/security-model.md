@@ -80,13 +80,14 @@ operator must guarantee. The proofs behind the claims live in
   completed one. Weight your deployment accordingly.
 - **Experimental post-quantum primitives** — the underlying
   `origin-crypto-sdk` dependency states `EXPERIMENTAL — NOT FOR PRODUCTION USE`.
-  Vallum composes classical X25519 alongside sntrup761 and ML-KEM-768 in a tri-hybrid
-  design, so breaking session confidentiality requires compromising all three
-  *algorithms*. That diversifies algorithm risk, not implementation risk: X25519, the
-  combiner KDF, the AEAD and the RNG all come from the same unaudited SDK, so a single
-  implementation bug can defeat all three legs at once. The post-quantum
-  implementations have not undergone independent third-party audit. Weight your
-  deployment accordingly.
+  Vallum's preferred `0x0006` posture composes classical X25519 alongside
+  sntrup761 and HQC-128, so breaking the KEM combination requires compromising
+  all three *algorithms*; legacy `0x0003` uses ML-KEM-768 as its third leg.
+  That diversifies algorithm risk, not implementation risk: X25519 and much of
+  the KDF/AEAD/RNG composition come from the same unaudited SDK, so a single
+  implementation bug can defeat the composition at once. The
+  post-quantum implementations have not undergone independent third-party audit.
+  Weight your deployment accordingly.
 - **Compromised-key revocation at scale** — removing a peer revokes it;
   there is no CRL broadcast. Key rotation is per-peer (`peer rotate` →
   `peer finalize`), not fleet-wide.

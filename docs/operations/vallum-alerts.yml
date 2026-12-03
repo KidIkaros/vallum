@@ -71,8 +71,8 @@ groups:
             this fires continuously, discovery is not keeping up.
 
       # The stated capacity target from docs/requirements.md: 2,000 peers per
-      # daemon on the default suite, against the measured 0x0003 legacy-floor
-      # ceiling of 2,211 until 0x0006 measurement lands. Past the target the data plane starts competing with rekey.
+      # daemon on the default 0x0006 suite, against a derived single-core
+      # ceiling of about 2,090 devices. Past the target the data plane starts competing with rekey.
       - alert: VallumAtCapacity
         expr: vallum_peers_total > 2000
         for: 10m

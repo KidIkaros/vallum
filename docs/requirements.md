@@ -14,10 +14,13 @@ exists to stop wishes being quoted as facts.
 
 ## Capacity
 
-**Measured:** the handshake cost of one exchange, `docs/proof/performance.md`:
-tri-hybrid `0x0003` **54.27 ms**, fast profile `0x0002` **1.81 ms**. That is a
-Criterion median of *both sides in one process* - single-threaded, no network,
-no fragmentation, no daemon.
+**Measured:** the handshake cost of one exchange, `docs/proof/benchmarks.md`:
+legacy tri-hybrid `0x0003` **54.27 ms** in the original baseline, fast profile
+`0x0002` **1.81 ms**, and default dual post-lattice `0x0006` **57.3–57.5 ms**
+in repeated targeted runs on the same reference laptop. These are Criterion
+medians of *both sides in one process* — single-threaded, no network, no
+fragmentation, no daemon. The `0x0006` figure is noisy enough that the capacity
+margin below must not be read as proven headroom.
 
 **Derived, not measured:** everything in the next table. "Handshakes/s per
 core" is `1 / latency`, which assumes one handshake per core at a time with
@@ -27,17 +30,21 @@ meaning depends on the first being true.
 
 | Suite | Derived handshakes/s per core | Derived peers per core |
 |---|---|---|
-| `0x0003` tri-hybrid (measured legacy floor; `0x0006` default numbers pending measurement) | 18.4 | 2,211 |
+| `0x0006` dual post-lattice (**default**; 57.4 ms point estimate) | 17.4 | 2,090 |
+| `0x0003` tri-hybrid (measured legacy floor) | 18.4 | 2,211 |
 | `0x0002` X25519+ML-KEM-768 | 552.5 | 66,298 |
 
 **Stated target:** 2,000 peers per daemon on the default suite, 50,000 on
-`0x0002`. The gap between target and ceiling is headroom for the data plane,
-which shares the core.
+`0x0002`. The gap between target and ceiling is supposed to be headroom for the
+data plane, which shares the core; the measured `0x0006` gap is very small.
 
-**This is a product decision, not an accident.** The default suite makes Vallum
-a team-scale VPN. Anyone who needs more runs `0x0002` or more cores. It must be
-said in the README, because a customer discovering it during rollout is a
-support incident.
+**This is a product decision, not an accident — and the margin is now thin.**
+The default suite keeps Vallum team-scale, but the derived `0x0006` ceiling is
+only about 4% above the 2,000-device target before the data plane, herd effects,
+or daemon loop are accounted for. Treat 2,000 as an engineering target at the
+edge of the measured single-core envelope, not as proven sustained capacity.
+Anyone who needs more runs `0x0002` or more cores. It must be said in the
+README, because a customer discovering it during rollout is a support incident.
 
 **The first ceiling is not on that table: it is the address plan (measured).**
 Until this release `vallum server init` wrote `10.7.0.1/24`, and `vallum peer add` allocates each
@@ -67,13 +74,14 @@ figures disagree).** One handshake costs the same whatever the peer table holds
 both sides in one process) — so recovery is `N × one handshake` with no cliff.
 
 Those four measured latencies give **2,000 peers in ~159 s** (2,000 × 79.6 ms).
-The **~109 s** figure published earlier came from the *other* measurement on
-this page — 18.4 handshakes/s, i.e. 54.27 ms — so the two published numbers
-describe different instruments and the smaller one was the one quoted. The
-honest statement is a range: **roughly 110–160 s**, from a per-handshake
-latency measured with both sides in one process and no network. Quote the range
-or neither; do not quote 109 s as if it were the outcome of the other
-measurement.
+The lower end of the range comes from the *other* measurement on this page —
+the original baseline implied about 109 s at 54.27 ms/handshake, while the
+current `0x0006` point estimate implies about 115 s at 57.4 ms — so the two
+published numbers describe different instruments and the smaller one was the
+one quoted. The honest statement is a range: **roughly 110–160 s**, from a
+per-handshake latency measured with both sides in one process and no network.
+Quote the range or neither; do not quote 109 s as if it were the outcome of the
+other measurement.
 
 For that window the single-threaded loop is spending its core on handshakes
 rather than on traffic. Size the restart window from this number, not from the
@@ -115,8 +123,8 @@ address plan and in roughly 25 MB of RAM, and the handshake path cannot carry
 implied:
 
 - **at most 16 concurrent inbound initiations** (the reassembly table), and
-- **~18 handshakes/s sustained** (the loop thread's CPU, which is what the
-  18.4 figure above actually measures).
+- **~17 handshakes/s sustained** (the loop thread's CPU, which is what the
+  17.4 figure above actually measures).
 
 A server absorbing a *fleet* re-establishing at once is outside both. What
 that means in practice, for an operator: size the restart window for the
@@ -129,8 +137,9 @@ point 3.
 
 **Unmeasured:** packets per second and throughput. The queue bounds are known
 (`MAX_QUEUED_PACKETS` 256, `MAX_QUEUED_BYTES` 4 MiB per peer), and per-packet
-crypto is measured (`vallum bench`: 8.3 µs seal, 5.2 µs open on the reference
-server — about 0.82 Gbps of crypto per core), but no load test has produced an
+crypto is measured (`vallum bench` on the reference laptop with default
+`0x0006`: 4.4 µs median seal, 3.7 µs median open for a 1380 B payload —
+roughly 298/341 MiB/s of crypto per core), but no load test has produced an
 end-to-end pps or bitrate figure. **Do not quote a throughput number until one
 exists**: the crypto figure is not one, because it excludes syscalls, the
 interface and the loop.
@@ -149,7 +158,7 @@ sustained-rekey-herd measurement.
 
 | Path | Budget | Basis |
 |---|---|---|
-| Handshake, default suite | **< 100 ms** | target inherited from the measured 54.27 ms 0x0003 baseline; `0x0006` measurement pending |
+| Handshake, default suite | **< 100 ms** | measured `0x0006` repeated medians 57.3–57.5 ms; run-to-run variance is documented in `docs/proof/benchmarks.md` |
 | Handshake, `0x0002` | **< 10 ms** | measured 1.81 ms |
 | Data plane added latency | **< 1 ms** | userspace seal/segment, no queueing under normal load |
 
@@ -208,7 +217,7 @@ notes until the build moves to an older base.
 
 | Property | State |
 |---|---|
-| Crypto | tri-hybrid X25519 + sntrup761 + ML-KEM-768, handshake fragmentation managed |
+| Crypto | default dual post-lattice X25519 + sntrup761 + HQC-128 with SHA3-512/BLAKE3 combining, handshake fragmentation managed |
 | Crypto dependency | `origin-crypto-sdk` (`EXPERIMENTAL — NOT FOR PRODUCTION USE`); classical X25519 mitigates single-point PQ failure |
 | Addressing | dual-stack by default — `10.7.0.1/20` (4,094 peer addresses) and `fd00:7::1/64`; a peer gets one address per family |
 | Independent audit | **None.** Stated plainly in the README |

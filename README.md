@@ -128,7 +128,7 @@ PQ-WireGuard (Hülsing–Ning–Weber–Schwabe–Zimmermann, 2023) proved a KEM
 
 | Vector | WireGuard / PQ-WireGuard | Vallum |
 |---|---|---|
-| **Hybrid KEM** | Classical only or single PQ leg | **Post-lattice tri-hybrid**: `X25519 + sntrup761 + HQC-128` + HKDF-SHA3-256 |
+| **Hybrid KEM** | Classical only or single PQ leg | **Post-lattice tri-hybrid**: `X25519 + sntrup761 + HQC-128` with dual HKDF-SHA3-512/HKDF-BLAKE3 combining |
 | **Hybrid Auth** | Static keys only, no expiry | Transcript signatures, CA-issued identity docs, timed validity ([ADR-0014](docs/adr/0014-wireguard-gaps.md)) |
 | **Key Independence** | Key reuse between KEM and signing | **Rejected by design**: master seed derives strictly separate KEM and signing keys |
 | **Epoch & PCS** | No epoch or erasure discipline | Re-key initiates fresh hybrid handshake; superseded epochs erased after `REJECT_AFTER_TIME` |

@@ -10,8 +10,10 @@ the blocker and the patch path recorded. No unsafe code was added.
 
 From `benchmarks.md`, on the reference host:
 
-- data plane at 1 380 B: seal ~4.07 µs, open ~3.93 µs (~323/335 MiB/s);
-- tri-hybrid handshake: ~54 ms, dominated by the SDK's sntrup761;
+- default `0x0006` data plane at 1 380 B: seal ~3.85 µs, open ~3.53 µs
+  (~341/373 MiB/s) in the Criterion data-plane bench;
+- default `0x0006` handshake: ~57.4 ms repeated median, dominated by the SDK's
+  post-quantum KEM work rather than the dual-combiner KDF;
 - the loop does one `read`/`write` per packet on one thread.
 
 The crypto is not the bottleneck at realistic packet rates; syscalls and
@@ -61,9 +63,11 @@ measurement. `vallum show` reports `vallum_offload=false` and
 `vallum_batching=false`, so the state is visible rather than inferred.
 
 ```text
-suite 3 (x25519+sntrup761+ml-kem-768), 1380 B payload, 2000 iterations
-  seal: 4.9µs/packet, 267 MiB/s
-  open: 4.1µs/packet, 318 MiB/s
+suite 6 (x25519+sntrup761+hqc-128+dual-kdf), 1380 B payload, 2000 iterations in 63 batches
+  seal: median 4.4 µs · IQR 4.3–4.5 · p95 4.7 · p99 5.0
+       mean 4.4 ± 0.0 µs (95% CI, n=63) · 298.4 MiB/s
+  open: median 3.7 µs · IQR 3.7–3.8 · p95 4.0 · p99 6.1
+       mean 3.9 ± 0.2 µs (95% CI, n=63) · 341.4 MiB/s
   crypto only; the loop adds one read/write syscall per packet
 ```
 

@@ -4,6 +4,13 @@
 25 September 2023. This artefact records what Vallum shares with the paper, what
 it deliberately does differently, and what it does **not** claim.
 
+**Currency note (2026-12-04):** the Vallum rows below are the original
+tri-hybrid (`0x0003`) comparison baseline. The preferred suite is now `0x0006`
+— X25519 + sntrup761 + HQC-128 with the dual combiner — so read "default" below
+as "default at the time of this proof artefact". Current post-lattice
+measurements are in [`benchmarks.md`](benchmarks.md) §2A/§3A. The family-diversity
+limitation discussed below is exactly what the HQC suite later changed.
+
 ---
 
 ## 1. The paper's numbers
