@@ -1,8 +1,11 @@
 # ADR-0054: Cryptographic suite and enrolment-wire freeze for external audit
 
 **Date**: 2026-12-04
-**Status**: agent default — pending operator ratification
-**Deciders**: agent (drafted at the operator's direction in-session; operator ratification pending)
+**Status**: accepted — operator ratified in-session
+**Deciders**: operator (ratified in-session 2026-12-04, after the registry-role
+review that retained `0x0001`/`0x0002` as documented legacy/fast-profile support
+and the bench-measured rejection of the single-funnel combiner question); agent
+(drafting, freeze mechanics)
 
 ## Context
 
