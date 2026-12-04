@@ -1972,7 +1972,10 @@ public_key = "{old}"
             extract_join_ticket(&format!("sudo vallum join {valid_v2}")).unwrap(),
             valid_v2
         );
-        assert!(extract_join_ticket("vallum3-join:203.0.113.5:51821/alice/id123/tok456/fp789/002c").is_err());
+        assert!(extract_join_ticket(
+            "vallum3-join:203.0.113.5:51821/alice/id123/tok456/fp789/002c"
+        )
+        .is_err());
 
         // vallum:// deep links — the same grammar service/vallum-uri enforces.
         let ticket = "vallum1-join:vpn.example.com:51821/lap-top/0123456789abcdef0123456789abcdef\
