@@ -1,23 +1,64 @@
 # Changelog
 
-## Unreleased — suite 0x0004 alignment (ADR-0051)
+## 1.13.0 — 2026-12-03 — dual post-lattice default, wire-versioned enrolment, L4 conduit
 
-- **New keys mint post-lattice by default.** `vallum keygen`, `vallum server
-  init`, `vallum setup`, and `vallum join` now generate keys under Suite
-  `0x0004` (X25519 + sntrup761 + HQC-128 — no power-of-two cyclotomic leg)
-  unless `--suite` says otherwise. Suite names are accepted everywhere an id
-  was (`tri-hybrid`, `post-lattice`, `x25519-sntrup761`, `x25519-mlkem768`,
-  plus decimal/`0x` hex as before).
-- **Existing keys are expanded under their own suite.** A latent bug in
-  `server init` expanded every loaded key with `from_id(3)` regardless of the
-  suite the key file names — invisible while only 0x0003 keys existed, wrong
-  for anything else. Regression test included.
-- **Legacy interop is explicit, not accidental.** Joining a pre-0x0004 server
-  is `vallum join … --suite tri-hybrid`; the daemon's peer-table validation
-  refuses cross-suite keys with a legible error either way. The enrolment
-  ceremony channel stays tri-hybrid for this release (wire-versioned migration
-  is a follow-up); it protects the fifteen-minute invite exchange, not the
-  data plane.
+- **New keys mint dual post-lattice by default.** `vallum keygen`,
+  `vallum server init`, `vallum setup`, and `vallum join` now generate Suite
+  `0x0006` keys — X25519 + sntrup761 + HQC-128, with the leg secrets combined
+  through independent HKDF-SHA3-512 and HKDF-BLAKE3 channels, XOR-combined.
+  Neither hash construction is a single point of failure for the composition,
+  which completes the multi-family doctrine through the funnel itself. Existing
+  keys are never rewritten or reinterpreted: the key file's suite remains
+  authoritative, mixed-suite peers are configuration errors, and moving a
+  deployment to `0x0006` is an explicit rekey, never a reinterpretation.
+- **Enrolment negotiates its ceremony suite (ADR-0052).** VEN3 clients offer
+  `[0x0006, 0x0004, 0x0003]` inside the token-authenticated region; servers
+  answer with an authenticated rejection carrying their supported set when the
+  first offer is unusable, and the client rekeys and retries on the negotiated
+  suite. v2 tickets carry the capability bitmask, so a ticket is evidence the
+  server speaks VEN3 — silent fallback to the legacy ceremony reads as a
+  downgrade symptom, not compatibility. VEN2 datagrams still parse as implicit
+  `[0x0003]` offers, so pre-VEN3 clients enrol unchanged. The ceremony suite
+  protects the fifteen-minute invite exchange only; the data-plane suite is
+  key-bound and is never negotiated.
+- **Suite `0x0004` joins the registry as the post-lattice compatibility
+  posture.** Same legs as `0x0006` — no power-of-two cyclotomic leg anywhere —
+  with the SHA-3-only combiner for operators who want the post-lattice legs
+  without the dual funnel. `post-lattice` and `post-lattice-dual` are accepted
+  as suite names everywhere an id was, and the TUI/GUI name every suite the
+  registry admits.
+- **Rootless Layer-4 port forwarding and a SOCKS5 conduit (ADR-0042).**
+  `vallum forward` streams TCP over the suite-agnostic core handshake with TLS
+  1.3 outer-carrier mimicry by default — no root, no TUN. The listener binds
+  localhost unless told otherwise, the peer is pinned and mutually
+  authenticated with a hard suite-mismatch refusal, and the target list is a
+  required fail-closed `--allow-target` with exact matching.
+- **The desk accepts blind account hashes as signup bearer tokens (OIP-1,
+  ADR-0045).** Signup can present a client-derived OIP-1 blind service hash as
+  the account token; the desk stores a digest of the token, never the token.
+  Duplicate registration is refused with 409 *without* burning the invite code.
+- **`vallum-ops` is honest about what it can drive.** `update --check` is the
+  read-only drift probe — installed versus latest, nothing fetched. A
+  dispatcher newer than the binary it drives no longer fails mid-operation:
+  each verb is floored at the release its surface landed, and the error names
+  the fix. `remove` is idempotent, and `update` no longer claims success when
+  the install underneath it failed.
+- **Cryptographic suite surface frozen for external audit (ADR-0054).** The
+  suite registry, combiner constructions, strict data-plane suite matching,
+  VEN2/VEN3 wire behavior, and key-custody invariants are under ADR-level
+  change control; the Phase 1 audit scope is written down in the record.
+  Implementation hardening that preserves the wire is not a freeze violation.
+- **The performance evidence caught up with the posture.** `0x0006` measures
+  in the same cost band as `0x0004` — repeated full-exchange medians around
+  57.4 ms on the reference laptop, dominated by sntrup761/HQC work — and the
+  combiner-primitive experiment (`docs/proof/benchmarks.md` §2B) shows the
+  entire funnel is worth microseconds against it. Capacity guidance treats the
+  2,000-device target as an edge-of-envelope engineering target, not proven
+  sustained capacity.
+- **Security-relevant dependency movement.** `origin-crypto-sdk` is pinned at
+  `v0.10.1`: the downgrade-policy ordering fix, the hybrid wire H-1
+  remediation, the HQC-128 leg, and the dual-combiner construction, with the
+  curve25519-dalek 5.x line carrying the AVX-512 scalar fix.
 
 ## 1.12.0 — 2026-11-22
 
