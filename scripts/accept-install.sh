@@ -106,7 +106,7 @@ ssh "$VPS" "sudo -n /usr/bin/vallum peer invite $PEER --config "${CONFIG:-/etc/v
 # The ticket carries `:` (host:port) and `/` (fields); the usage string carries
 # `<`, so excluding `<` and space keeps the real token and drops the help text.
 # A length floor rejects the truncated fragment the help line still yields.
-grep -oE 'vallum1-join:[^ <]+' $TICKET_DIR/invite.txt | awk 'length($0) > 40' | head -1 > $TICKET_DIR/ticket
+grep -oE 'vallum[0-9]+-join:[^ <]+' $TICKET_DIR/invite.txt | awk 'length($0) > 40' | head -1 > $TICKET_DIR/ticket
 TICKET=$(cat $TICKET_DIR/ticket)
 if [ -z "$TICKET" ]; then tail -5 $TICKET_DIR/invite.txt; die "no ticket minted"; fi
 say "ticket minted for $PEER (${#TICKET} bytes)"

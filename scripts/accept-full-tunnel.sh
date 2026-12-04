@@ -81,7 +81,7 @@ ex 'chmod +x /usr/bin/vallum* /usr/local/sbin/vallum-*; mkdir -p /run/vallum; ch
 say "joining (the join config is split: on-link server, no default route)"
 ssh "$VPS" "sudo -n /usr/bin/vallum peer remove $PEER --config $CONFIG" >/dev/null 2>&1
 ssh "$VPS" "sudo -n /usr/bin/vallum peer invite $PEER --config $CONFIG" >"$RUNDIR/invite" 2>&1
-grep -oE 'vallum1-join:[^ <]+' "$RUNDIR/invite" | awk 'length($0) > 40' | head -1 >"$RUNDIR/ticket"
+grep -oE 'vallum[0-9]+-join:[^ <]+' "$RUNDIR/invite" | awk 'length($0) > 40' | head -1 >"$RUNDIR/ticket"
 [ -s "$RUNDIR/ticket" ] || { tail -5 "$RUNDIR/invite"; die "no ticket"; }
 printf '%s' "$(cat "$RUNDIR/ticket")" | base64 -w0 >"$RUNDIR/t.b64"
 docker cp "$RUNDIR/t.b64" "$NAME:/root/t.b64" >/dev/null

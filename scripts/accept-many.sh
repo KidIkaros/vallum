@@ -109,7 +109,7 @@ for name in $(names); do
     (
         ssh "$VPS" "sudo -n /usr/bin/vallum peer remove $name --config $CONFIG" >/dev/null 2>&1
         ssh "$VPS" "sudo -n /usr/bin/vallum peer invite $name --config $CONFIG" >"$RUNDIR/$name.invite" 2>&1
-        grep -oE 'vallum1-join:[^ <]+' "$RUNDIR/$name.invite" | awk 'length($0) > 40' | head -1 >"$RUNDIR/$name.ticket"
+        grep -oE 'vallum[0-9]+-join:[^ <]+' "$RUNDIR/$name.invite" | awk 'length($0) > 40' | head -1 >"$RUNDIR/$name.ticket"
         [ -s "$RUNDIR/$name.ticket" ] && {
             printf '%s' "$(cat "$RUNDIR/$name.ticket")" | base64 -w0 >"$RUNDIR/$name.b64"
             docker cp "$RUNDIR/$name.b64" "vm-$name:/root/t.b64" >/dev/null
