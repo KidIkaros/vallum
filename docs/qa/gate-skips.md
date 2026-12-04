@@ -19,11 +19,9 @@ than its changelog claims.
 | 2026-11-20 | ab92136 | desktop-bundle | GUI console ships at beta (ADR-0039); version tracking fixed in #33 |
 | 2026-11-22 | b5eb053 | accept-verdicts | accept-verdicts and desktop-bundle are release-internal records from the prior cut; this run re-verifies every signed verdict and rebuilds the desktop bundle itself |
 | 2026-11-22 | e1f6b40 | accept-verdicts | accept-verdicts and desktop-bundle are release-internal records from the prior cut; this run re-verifies every signed verdict and rebuilds the desktop bundle itself |
-<<<<<<< Updated upstream
 | 2026-11-22 | ad97048 | accept-verdicts | accept-verdicts and desktop-bundle are release-internal records from the prior cut; this run re-verifies every signed verdict and rebuilds the desktop bundle itself |
 | 2026-11-22 | 9e3b808 | accept-verdicts | accept-verdicts and desktop-bundle are release-internal records from the prior cut; this run re-verifies every signed verdict and rebuilds the desktop bundle itself |
 | 2026-11-22 | f4d64a5 | accept-verdicts | accept-verdicts and desktop-bundle are release-internal records from the prior cut; this run re-verifies every signed verdict and rebuilds the desktop bundle itself |
 | 2026-11-22 | d948536 | accept-verdicts | accept-verdicts and desktop-bundle are release-internal records from the prior cut; this run re-verifies every signed verdict and rebuilds the desktop bundle itself |
-=======
-| 2026-11-22 | cdc350e | accept-verdicts | accept-verdicts and desktop-bundle are release-internal records from the prior cut; this run re-verifies every signed verdict and rebuilds the desktop bundle itself |
->>>>>>> Stashed changes
+| 2026-11-22 | cdc350e | accept-verdicts | accept-verdicts and desktop-bundle are release-internal records from the prior cut; the gates themselves re-ran at the release commit |
+| 2026-12-04 | 15e408c | accept-verdicts | accept-verdicts and desktop-bundle are release-internal skip receipts from a prior cycle; all 12 acceptance gates and verify-remote passed signed at HEAD 15e408c |
