@@ -1,8 +1,8 @@
 # ADR-0055: Deterministic seed import as the sole external key-custody ingress
 
 **Date**: 2026-12-05
-**Status**: proposed — pending operator ratification
-**Deciders**: operator (pending); agent (drafting)
+**Status**: accepted — operator ratified in-session
+**Deciders**: operator (ratified in-session 2026-12-05); agent (drafting)
 
 ## Context
 
