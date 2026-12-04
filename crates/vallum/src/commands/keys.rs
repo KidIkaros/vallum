@@ -31,6 +31,13 @@ pub struct KeygenArgs {
     /// Emit JSON instead of the bare public line, so an agent can read the answer.
     #[arg(long)]
     json: bool,
+
+    /// ADR-0055 expert ingress: read exactly 32 seed bytes (raw or 64 hex
+    /// characters) from standard input instead of OS randomness, producing a
+    /// deterministic key. Reused seeds mint colliding peer identities; weak
+    /// seeds mint weak identities. Not for interactive use.
+    #[arg(long)]
+    seed_stdin: bool,
 }
 
 #[derive(Debug, Args)]
@@ -107,7 +114,12 @@ pub fn keygen(args: &KeygenArgs) -> Result<(), Error> {
     let suite = SdkSuite::from_id(suite_id)
         .map_err(|e| Error::Suite(format!("suite `{}`: {e}", args.suite)))?;
 
-    let file = keys::new_secret(suite_id, args.signing, entropy::seed());
+    let seed = if args.seed_stdin {
+        read_seed_stdin()?
+    } else {
+        entropy::seed()
+    };
+    let file = keys::new_secret(suite_id, args.signing, seed);
     let identity = keys::identity(&suite, &file)?;
     keys::save_secret(&args.output, &file)?;
     let public = keys::encode_public(suite_id, &identity.to_peer());
@@ -129,7 +141,7 @@ pub fn keygen(args: &KeygenArgs) -> Result<(), Error> {
         // transports hand the agent stdout and stderr as one text — a note
         // here would stop the object parsing.
         eprintln!(
-            "vallum: wrote {} ({}, {})",
+            "vallum: wrote {} ({}, {}{})",
             args.output.display(),
             keys::describe_suite(suite_id),
             if args.signing {
@@ -137,9 +149,40 @@ pub fn keygen(args: &KeygenArgs) -> Result<(), Error> {
             } else {
                 "KEM-only"
             },
+            if args.seed_stdin {
+                ", deterministic seed imported (ADR-0055)"
+            } else {
+                ""
+            },
         );
     }
     Ok(())
+}
+
+/// ADR-0055: read exactly one seed from standard input — 32 raw bytes or 64
+/// hex characters — and refuse anything else. No padding, no truncation, no
+/// interpretation: the caller's custody discipline is upstream, this verb's
+/// only job is to be exact.
+fn read_seed_stdin() -> Result<[u8; 32], Error> {
+    use std::io::Read;
+    let mut buf = Vec::new();
+    let _ = std::io::stdin()
+        .take(65)
+        .read_to_end(&mut buf)
+        .map_err(|e| Error::Usage(format!("--seed-stdin: reading stdin: {e}")))?;
+    let raw: Vec<u8> = if buf.len() == 64 && buf.iter().all(|b| b.is_ascii_hexdigit()) {
+        keys::hex_decode(std::str::from_utf8(&buf).unwrap_or(""))
+            .map_err(|e| Error::Usage(format!("--seed-stdin: {e}")))?
+    } else {
+        buf
+    };
+    let seed: [u8; 32] = raw.as_slice().try_into().map_err(|_| {
+        Error::Usage(
+            "--seed-stdin: exactly 32 raw bytes or 64 hex characters required;              refusing to pad, truncate, or interpret"
+                .to_string(),
+        )
+    })?;
+    Ok(seed)
 }
 
 /// Print one JSON object.
