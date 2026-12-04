@@ -104,6 +104,69 @@ it is not a sustained daemon measurement.
 
 ---
 
+## 2B. Combiner-primitive cost experiment (2026-12-04)
+
+Operator question, answered with measurements: would a BLAKE3 funnel — at
+256 bits or at a 512-bit XOF width — be meaningfully faster than the shipped
+`0x0006` dual combiner, over the same X25519 + sntrup761 + HQC-128 legs?
+
+**Method.** `crates/vallum-protocol-tests/benches/combiner_exp.rs` implements
+the candidate constructions bench-locally: HMAC-BLAKE3 inside the RFC 5869
+envelope, with the hash being plain BLAKE3-256 or BLAKE3's XOF squeezed to 64
+bytes ("BLAKE3-512"). A wrapper type delegates every `CryptoSuite` method to
+the production `0x0006` suite — legs, wire shapes, transcripts, and reported
+suite id byte-identical — overriding **only** the combiner hook, so the
+combiner primitive is the sole variable. Nothing here is wire-admitted: no
+suite id was assigned, retired `0x0005` stayed dead, and no production path
+was touched. Both handshake sides run the same experimental construction, so
+mutual key confirmation completing proves the derivation path is genuinely
+exercised.
+
+**The combiner itself, at production-shaped inputs** (32-byte transcript-hash
+salt, 96 bytes of concatenated leg secrets, 32-byte output):
+
+| construction | median |
+|---|---|
+| production `0x0004` single HKDF-SHA3-256 | 6.64 µs |
+| production `0x0006` dual SHA3-512 XOR BLAKE3-256 | 8.48 µs |
+| experimental BLAKE3-256-only funnel | 1.23 µs |
+| experimental BLAKE3-512-XOF-only funnel | 1.27 µs |
+
+BLAKE3 really is 5–7× faster than the SHA3 constructions at this size, and
+the 512-bit XOF width costs essentially nothing over 256 bits.
+
+**The full handshake, same binary, same run, only the combiner varying:**
+
+| variant | median full exchange |
+|---|---|
+| `0x0004` production | 89.96 ms |
+| `0x0006` production | 85.24 ms |
+| BLAKE3-256-only experimental | 79.21 ms |
+| BLAKE3-512-only experimental | 80.09 ms |
+
+**These millisecond differences are not the combiner, and the run itself
+proves it.** The combiner is invoked once per side — two calls per exchange —
+so replacing the dual with a BLAKE3-only funnel can save at most **~14.5 µs**,
+which is 0.025% of the exchange. The observed gaps are ~400× larger than the
+maximum possible combiner effect. The medians decrease monotonically in bench
+execution order — the signature of frequency/thermal drift on this powersave
+laptop — and the production `0x0006` median measured 57.3 ms in §2A against
+85.2 ms in this run, a 28 ms environmental swing on identical wire semantics.
+
+**Verdict.** Combiner primitive choice is worth at most ~14.5 µs per
+handshake either way; it is unmeasurable end-to-end on this class of machine.
+The 512-bit XOF width additionally buys nothing cryptographically — HKDF
+output width is independent of internal PRF width, and BLAKE3's design
+security level does not scale with squeeze length. There is therefore no
+performance case for a single-funnel combiner at any width, and a BLAKE3-only
+funnel remains what it was when the `0x0005` experiment rejected it: the
+single-hash point of failure relocated, not removed. The dual combiner's
+entire cost is ~1.9 µs per call over the legacy single funnel — about 4 µs
+per handshake for the insurance that either hash family alone can carry the
+composition.
+
+---
+
 ## 3. Data plane (historical tri-hybrid baseline)
 
 | Payload | seal | open | seal throughput | open throughput |

@@ -6376,6 +6376,7 @@ dependencies = [
 name = "vallum-protocol-tests"
 version = "1.12.0"
 dependencies = [
+ "blake3",
  "criterion",
  "vallum-core",
  "vallum-crypto",
