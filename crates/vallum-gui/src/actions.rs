@@ -508,18 +508,20 @@ pub(crate) fn validate_ssh_target(raw: &str) -> Result<&str, String> {
     Ok(target)
 }
 
-/// Extract and validate a `vallum1-join:...` ticket from raw user input
-/// (tolerating a pasted `sudo vallum join vallum1-join:...` command).
+/// Extract and validate a `vallum1-join:`/`vallum2-join:` ticket from raw
+/// user input (tolerating a pasted `sudo vallum join vallum2-join:...`
+/// command). The join itself is the authoritative parser (enroll.rs
+/// JoinTicket::parse); this pre-check only shapes the paste.
 pub(crate) fn extract_join_ticket(raw: &str) -> Result<&str, String> {
     let ticket = raw
         .split_whitespace()
-        .find(|token| token.starts_with("vallum1-join:"))
+        .find(|token| token.starts_with("vallum1-join:") || token.starts_with("vallum2-join:"))
         .unwrap_or_else(|| raw.trim());
     if ticket.is_empty() {
-        return Err("paste a `vallum1-join:...` invite ticket".to_owned());
+        return Err("paste a `vallum1-join:`/`vallum2-join:` invite ticket".to_owned());
     }
-    if !ticket.starts_with("vallum1-join:") {
-        return Err("ticket must start with `vallum1-join:`".to_owned());
+    if !ticket.starts_with("vallum1-join:") && !ticket.starts_with("vallum2-join:") {
+        return Err("ticket must start with `vallum1-join:` or `vallum2-join:`".to_owned());
     }
     if ticket
         .chars()
@@ -527,7 +529,10 @@ pub(crate) fn extract_join_ticket(raw: &str) -> Result<&str, String> {
     {
         return Err("ticket must not contain spaces or control characters".to_owned());
     }
-    let body = &ticket["vallum1-join:".len()..];
+    let body = ticket
+        .strip_prefix("vallum1-join:")
+        .or_else(|| ticket.strip_prefix("vallum2-join:"))
+        .unwrap_or(ticket);
     if body.split('/').count() < 5 {
         return Err(
             "incomplete invite ticket — expected `vallum1-join:<host>:<port>/<name>/<id>/<token>/<fp>`"
@@ -1960,6 +1965,14 @@ public_key = "{old}"
             extract_join_ticket(&format!("sudo vallum join {valid_ticket}")).unwrap(),
             valid_ticket
         );
+
+        // v2 tickets (VEN3, ADR-0052) paste the same way — the bitmask rides along.
+        let valid_v2 = "vallum2-join:203.0.113.5:51821/alice/id123/tok456/fp789/002c";
+        assert_eq!(
+            extract_join_ticket(&format!("sudo vallum join {valid_v2}")).unwrap(),
+            valid_v2
+        );
+        assert!(extract_join_ticket("vallum3-join:203.0.113.5:51821/alice/id123/tok456/fp789/002c").is_err());
 
         // vallum:// deep links — the same grammar service/vallum-uri enforces.
         let ticket = "vallum1-join:vpn.example.com:51821/lap-top/0123456789abcdef0123456789abcdef\

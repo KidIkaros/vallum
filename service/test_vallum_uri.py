@@ -79,6 +79,24 @@ class ParseTests(unittest.TestCase):
             "aaaabbbbccccddddeeeeffff00001111")))
         self.assertIn("aaaabbbb", ticket)
 
+    def test_a_v2_ticket_with_a_suite_bitmask_is_accepted(self):
+        v2 = TICKET.replace("vallum1-join:", "vallum2-join:") + "/002c"
+        ticket, account, _ = parse_uri(uri(ticket=v2))
+        self.assertEqual(ticket, v2)
+        self.assertEqual(account, TOKEN32)
+
+    def test_a_v2_ticket_without_a_mask_is_refused(self):
+        with self.assertRaises(ValueError):
+            parse_uri(uri(ticket=TICKET.replace("vallum1-join:", "vallum2-join:")))
+
+    def test_a_v1_ticket_with_a_mask_is_refused(self):
+        with self.assertRaises(ValueError):
+            parse_uri(uri(ticket=TICKET + "/002c"))
+
+    def test_an_unknown_ticket_version_is_refused(self):
+        with self.assertRaises(ValueError):
+            parse_uri(uri(ticket=TICKET.replace("vallum1-join:", "vallum3-join:") + "/002c"))
+
     def test_the_desk_origin_parses(self):
         _, _, desk = parse_uri(uri(desk="https://desk.wingman.gold"))
         self.assertEqual(desk, "https://desk.wingman.gold")

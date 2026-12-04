@@ -49,14 +49,20 @@ import subprocess
 import sys
 import urllib.parse
 
-# The `vallum1-join:` grammar, byte-strict (enroll.rs JoinTicket::parse):
-#   <host>:<port>/<name>/<32-hex invite id>/<32-hex token>/<even hex fp>
-TICKET = re.compile(
-    r"vallum1-join:[^\s/:]+:\d{1,5}"      # host:port
+# The ticket grammar, byte-strict (enroll.rs JoinTicket::parse):
+#   v1: vallum1-join:<host>:<port>/<name>/<32-hex invite id>/<token>/<even hex fp>
+#   v2: vallum2-join:<same>/<4-hex suite bitmask> — the mask is VEN3 evidence
+#       (ADR-0052); the join itself is the authoritative parser, this is the
+#       drive-by pre-check.
+_FIELDS = (
+    r"[^\s/:]+:\d{1,5}"                 # host:port
     r"/[A-Za-z0-9._-]{1,32}"              # name
     r"/[0-9a-fA-F]{32}"                   # invite id
     r"/(?:[0-9a-fA-F]{32}|[0-9a-fA-F]{4}(?:-[0-9a-fA-F]{4}){7})"  # token, bare or dashed
-    r"/(?:[0-9a-fA-F]{2}){4,}$")          # fingerprint, >=8 hex chars
+    r"/(?:[0-9a-fA-F]{2}){4,}"            # fingerprint, >=8 hex chars
+)
+TICKET = re.compile(
+    r"(?:vallum1-join:" + _FIELDS + r"|vallum2-join:" + _FIELDS + r"/[0-9a-fA-F]{4})")
 ACCOUNT = re.compile(r"[0-9a-f]{32}$")    # the desk's token_hex(16)
 # The desk origin (ADR-0046): https + host[:port], nothing else — no userinfo,
 # path, query or fragment. The endpoint is where the account token will be

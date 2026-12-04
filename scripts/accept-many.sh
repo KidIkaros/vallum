@@ -57,7 +57,9 @@ say "server RSS before: ${BEFORE_RSS} kB"
 # The daemon already tracks peers that are not ours, so the assertion has to be
 # a DELTA: the count before the joins plus the number we added.
 peer_count() {
-    ssh "$VPS" "sudo -n /usr/bin/vallum show --control /run/vallum/vallum0.sock 2>/dev/null | grep -c '^peer'" 2>/dev/null || echo 0
+    ssh "$VPS" "sudo -n /usr/bin/vallum show --control /run/vallum/vallum0.sock --json 2>/dev/null" 2>/dev/null \
+        | python3 -c 'import json,sys; print(len(json.load(sys.stdin).get("peers", [])))' 2>/dev/null \
+        || echo 0
 }
 PEERS_BEFORE=$(peer_count)
 say "server peers before: $PEERS_BEFORE"

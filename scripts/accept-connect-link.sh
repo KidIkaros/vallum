@@ -146,6 +146,7 @@ note "COLLEAGUE step 3: click the link — vallum-uri enrols (ns2, headless)"
 # machine takes.
 ns_client vallum-uri "$CONNECT" > "$LAB/uri-join.log" 2>&1; RC=$?
 [ "$RC" = 0 ]; check $? "vallum-uri enrolled through the link (rc=$RC)"
+if [ "$RC" != 0 ]; then sed 's/^/    uri-join: /' "$LAB/uri-join.log" | tail -8; fi
 grep -q 'enrolled' "$LAB/uri-join.log"; check $? "the join enrolled (log)"
 CFG=$(ls /etc/vallum/*.toml 2>/dev/null | grep -v srv.toml | head -1)
 [ -n "$CFG" ]; check $? "the join wrote a client config"
