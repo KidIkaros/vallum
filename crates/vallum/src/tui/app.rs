@@ -757,7 +757,7 @@ impl Form {
                     label: "account token (optional)",
                     value: String::new(),
                     masked: true,
-                    placeholder: "32-hex desk account number — rides with a ticket only",
+                    placeholder: "desk account number (32 or 64 hex) — rides with a ticket only",
                 },
                 Field {
                     label: "desk endpoint (optional)",

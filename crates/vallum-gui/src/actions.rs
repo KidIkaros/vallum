@@ -53,7 +53,8 @@ pub struct JoinFields {
     pub ticket: String,
     pub ssh_target: String,
     pub name: String,
-    /// A `vallum://join` deep link's desk account token — 32 lowercase hex.
+    /// A `vallum://join` deep link's desk account token — 32 or 64 lowercase hex
+    /// (native account number or OIP-1 blind service hash, #50).
     /// Empty on a plain ticket join; carried to `vallum join` over the same
     /// stdin channel as the ticket (env dies at the pkexec boundary).
     pub account: String,
@@ -101,8 +102,8 @@ pub fn parse_join_uri(uri: &str) -> Result<JoinUriIntent, String> {
     let ticket = url_decode(ticket);
     let account = url_decode(account);
     let desk = url_decode(desk);
-    if account.len() != 32 || !account.chars().all(|c| c.is_ascii_hexdigit()) {
-        return Err("the account number is 32 hex characters".to_owned());
+    if !vallum_config::valid_account_token(&account) {
+        return Err("the account number is 32 or 64 lowercase hex characters".to_owned());
     }
     // The desk's own grammar: `_desk_origin` emits `https://` + Host. The
     // charset bound is `vallum-ops`'s — the value crosses pkexec into a
@@ -222,8 +223,8 @@ pub fn parse_account_uri(uri: &str) -> Result<AccountUriIntent, String> {
     }
     let token = url_decode(token);
     let desk = url_decode(desk);
-    if token.len() != 32 || !token.chars().all(|c| c.is_ascii_hexdigit()) {
-        return Err("the account number is 32 hex characters".to_owned());
+    if !vallum_config::valid_account_token(&token) {
+        return Err("the account number is 32 or 64 lowercase hex characters".to_owned());
     }
     if !desk.is_empty() && !valid_desk_origin(&desk) {
         return Err("the desk endpoint is not an https:// origin".to_owned());
@@ -283,7 +284,7 @@ fn recorded_account_token(path: &std::path::Path) -> Option<String> {
                 continue;
             };
             let value = value.trim().trim_matches('"');
-            if value.len() == 32 && value.chars().all(|c| c.is_ascii_hexdigit()) {
+            if vallum_config::valid_account_token(value) {
                 return Some(value.to_owned());
             }
             return None;
@@ -324,15 +325,15 @@ fn record_account_at(
     desk: &str,
     replace: bool,
 ) -> serde_json::Value {
-    if token.len() != 32 || !token.chars().all(|c| c.is_ascii_hexdigit()) {
-        return serde_json::json!({ "error": "the account number is 32 hex characters" });
+    if !vallum_config::valid_account_token(token) {
+        return serde_json::json!({ "error": "the account number is 32 or 64 lowercase hex characters" });
     }
     if !desk.is_empty() && !valid_desk_origin(desk) {
         return serde_json::json!({ "error": "the desk endpoint is not an https:// origin" });
     }
     if let Some(existing) = recorded_account_token(path) {
         if existing != token && !replace {
-            return serde_json::json!({ "conflict": format!("…{}", &existing[24..]) });
+            return serde_json::json!({ "conflict": format!("…{}", &existing[existing.len() - 8..]) });
         }
     }
     if let Some(dir) = path.parent() {

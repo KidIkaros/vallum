@@ -25,6 +25,7 @@ _spec.loader.exec_module(uri_module)
 parse_uri = uri_module.parse_uri
 
 TOKEN32 = "0123456789abcdef0123456789abcdef"
+TOKEN64 = "0123456789abcdef" * 4  # an OIP-1 blind account service hash (#50)
 TICKET = ("vallum1-join:203.0.113.9:51922/laptop/"
           f"{TOKEN32}/aaaa-bbbb-cccc-dddd-eeee-ffff-0000-1111/aabbccdd")
 
@@ -72,6 +73,19 @@ class ParseTests(unittest.TestCase):
             parse_uri(f"vallum://join?ticket={urllib.parse.quote(TICKET)}")
         with self.assertRaises(ValueError):
             parse_uri(uri(account="not-hex"))
+
+    def test_an_oip1_account_parses(self):
+        # The desk accepts a 64-hex OIP-1 blind service hash at signup; the
+        # handoff must carry it or the account can never reach a client (#50).
+        _, account, _ = parse_uri(uri(account=TOKEN64))
+        self.assertEqual(account, TOKEN64)
+
+    def test_in_between_account_lengths_are_refused(self):
+        # Exactly 32 or 64 — the two shapes things mint. Anything between is
+        # a transcription error, not a credential.
+        for bad in ("a" * 33, "a" * 63, "a" * 65, "A" * 32):
+            with self.assertRaises(ValueError, msg=f"length/case {len(bad)}"):
+                parse_uri(uri(account=bad))
 
     def test_a_bare_hex_token_ticket_is_accepted(self):
         ticket, _, _ = parse_uri(uri(ticket=TICKET.replace(
@@ -274,6 +288,14 @@ class AccountHandoffTests(unittest.TestCase):
             text = f.read()
         self.assertIn(f'token = "{TOKEN32}"', text)
         self.assertIn('endpoint = "https://desk.wingman.gold"', text)
+
+    def test_an_oip1_token_records(self):
+        code = uri_module.main(
+            [f"vallum://account?token={TOKEN64}&desk=https://desk.wingman.gold"])
+        self.assertEqual(code, 0)
+        with open(self._config()) as f:
+            text = f.read()
+        self.assertIn(f'token = "{TOKEN64}"', text)
 
     def test_desk_less_account_records_no_endpoint(self):
         code = uri_module.main([f"vallum://account?token={TOKEN32}"])

@@ -59,8 +59,10 @@ POST /account {token}              (plan, shared pool, devices, voucher box)
 
 ## Concepts
 
-An **account number** is the user's only credential: 32 hex chars, issued at
-signup, treated like a password. It authenticates `/api/status`,
+An **account number** is the user's only credential: 32 hex chars issued at
+signup (or a 64-hex OIP-1 blind service hash the user brings from
+`origin account --json` — the desk then mints nothing, the hash *is* the
+number), treated like a password. It authenticates `/api/status`,
 `/api/account`, `/api/devices`, `/api/voucher` and the `/account` page.
 There is no email and no self-service reset — but signup also shows a
 **recovery code** once, stored hashed. A user who loses the number quotes

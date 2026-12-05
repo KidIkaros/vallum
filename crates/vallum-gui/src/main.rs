@@ -380,8 +380,8 @@ fn join_network_at(console: &Arc<Console>, fields: &JoinFields) -> Result<Done, 
         let stdin_payload = if account.is_empty() {
             ticket.to_owned()
         } else {
-            if account.len() != 32 || !account.chars().all(|c| c.is_ascii_hexdigit()) {
-                return Err("the account number is 32 hex characters".to_owned());
+            if !vallum_config::valid_account_token(account) {
+                return Err("the account number is 32 or 64 lowercase hex characters".to_owned());
             }
             // Line 3 is the desk origin — `vallum-ops join` re-validates the
             // charset before re-exporting it, so it is bounded here the same

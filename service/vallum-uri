@@ -33,6 +33,7 @@ through the named, audited `vallum-ops join` verb, never a wildcard.
 
 Usage: vallum-uri 'vallum://join?ticket=<urlencoded>&account=<hex>[&desk=<origin>]'
        vallum-uri 'vallum://account?token=<hex>[&desk=<origin>]'
+       (<hex> is the 32-char native account number or the 64-char OIP-1 hash)
 
 vallum://account (ADR-0047 Q4) records the account number client-side so
 `vallum account` can manage it without re-pasting the shown-once number; it
@@ -63,7 +64,10 @@ _FIELDS = (
 )
 TICKET = re.compile(
     r"(?:vallum1-join:" + _FIELDS + r"|vallum2-join:" + _FIELDS + r"/[0-9a-fA-F]{4})")
-ACCOUNT = re.compile(r"[0-9a-f]{32}$")    # the desk's token_hex(16)
+# The account credential: the desk's native token_hex(16) is 32 lowercase hex;
+# an OIP-1 blind account's service hash is 64 (normalized lowercase at signup).
+# Both are first-class across the whole client boundary (#50).
+ACCOUNT = re.compile(r"[0-9a-f]{32}(?:[0-9a-f]{32})?$")
 # The desk origin (ADR-0046): https + host[:port], nothing else — no userinfo,
 # path, query or fragment. The endpoint is where the account token will be
 # sent, so a malformed origin is a refusal, not a shrug.
@@ -87,14 +91,14 @@ def parse_uri(uri):
     if not TICKET.fullmatch(ticket):
         raise ValueError("the ticket is not a vallum1-join: ticket")
     if not ACCOUNT.fullmatch(account):
-        raise ValueError("the account number is 32 hex characters")
+        raise ValueError("the account number is 32 or 64 lowercase hex characters")
     if desk and not DESK.fullmatch(desk):
         raise ValueError("the desk origin is not an https://host[:port] origin")
     return ticket, account, desk or None
 
 
 def parse_account_uri(uri):
-    """vallum://account?token=<32hex>[&desk=<origin>] — the account-number
+    """vallum://account?token=<32-or-64-hex>[&desk=<origin>] — the account-number
     handoff (ADR-0047 Q4). No ticket: this records the account client-side;
     enrolment is a separate join. Strict shape, same boundary as join."""
     parsed = urllib.parse.urlparse(uri)
@@ -104,7 +108,7 @@ def parse_account_uri(uri):
     token = fields.get("token", [""])[0]
     desk = fields.get("desk", [""])[0]
     if not ACCOUNT.fullmatch(token):
-        raise ValueError("the account number is 32 hex characters")
+        raise ValueError("the account number is 32 or 64 lowercase hex characters")
     if desk and not DESK.fullmatch(desk):
         raise ValueError("the desk origin is not an https://host[:port] origin")
     return token, desk or None
@@ -121,7 +125,7 @@ def _recorded_token(path):
     try:
         with open(path) as f:
             for line in f:
-                match = re.match(r'\s*token\s*=\s*"([0-9a-f]{32})"', line)
+                match = re.match(r'\s*token\s*=\s*"([0-9a-f]{32}(?:[0-9a-f]{32})?)"', line)
                 if match:
                     return match.group(1)
     except OSError:

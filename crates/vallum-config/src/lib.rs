@@ -780,6 +780,27 @@ impl ShapingSpec {
     }
 }
 
+/// One valid desk account credential: exactly 32 or 64 lowercase hex
+/// characters.
+///
+/// Two shapes exist because two things mint them: the desk's native account
+/// number is `token_hex(16)` (32), and an OIP-1 blind account's service hash
+/// is 64 (`origin account --json`, normalized lowercase at signup). Both are
+/// only ever minted lowercase, so the grammar is strict lowercase — a
+/// mixed-case paste is a transcription error, and failing closed here beats
+/// sealing a credential the desk will never match.
+///
+/// This is the one rule every boundary enforces — `vallum join`, the GUI's
+/// URI intents, the account recording — so a credential the desk accepts can
+/// never be rejected by a client-side shape check (#50).
+#[must_use]
+pub fn valid_account_token(token: &str) -> bool {
+    matches!(token.len(), 32 | 64)
+        && token
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
 /// The `[account]` table: the desk's bearer credential, recorded at join.
 ///
 /// `vallum join` writes this when the enrolment carried a desk account
@@ -791,7 +812,9 @@ impl ShapingSpec {
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Account {
-    /// The account number — the desk's 32-hex bearer token.
+    /// The account number — the desk's bearer token: a 32-hex native
+    /// account number, or a 64-hex OIP-1 blind service hash. See
+    /// [`valid_account_token`].
     pub token: Option<String>,
     /// The desk origin (`https://host[:port]`) the account lives on,
     /// recorded at join from the URI's `desk=` param (ADR-0046). `vallum
@@ -1324,6 +1347,20 @@ pub fn with_outer_mtu(config_text: &str, outer_mtu: u16) -> String {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn account_token_accepts_native_and_oip1_shapes() {
+        assert!(valid_account_token(&"a".repeat(32)));
+        assert!(valid_account_token(&"0123456789abcdef".repeat(4)));
+        // 33, 63, empty, uppercase and non-hex are all refused: the grammar
+        // is exactly 32 or 64 lowercase hex, because both minters only ever
+        // emit lowercase and anything else is a transcription error (#50).
+        assert!(!valid_account_token(&"a".repeat(33)));
+        assert!(!valid_account_token(&"a".repeat(63)));
+        assert!(!valid_account_token(""));
+        assert!(!valid_account_token(&"A".repeat(32)));
+        assert!(!valid_account_token(&"g".repeat(32)));
+    }
 
     #[test]
     fn client_isolation_is_opt_in_and_absent_means_flat() {

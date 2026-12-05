@@ -60,7 +60,7 @@ export interface JoinFields {
   ticket: string
   ssh_target: string
   name: string
-  /** Desk account token from a vallum://join deep link (32 hex, optional). */
+  /** Desk account token from a vallum://join deep link (32 or 64 hex — native or OIP-1, optional). */
   account?: string
   /** Issuing desk's https:// origin — recorded as the account endpoint. */
   desk?: string

@@ -1697,12 +1697,10 @@ pub(crate) fn join_request(form: &super::app::Form) -> Result<JoinRequest, FormE
         .split_whitespace()
         .find(|token| token.starts_with("vallum1-join:"))
     {
-        if !account.is_empty()
-            && (account.len() != 32 || !account.chars().all(|c| c.is_ascii_hexdigit()))
-        {
+        if !account.is_empty() && !vallum_config::valid_account_token(account) {
             return Err(field_error(
                 "account token (optional)",
-                "the account number is 32 hex characters",
+                "the account number is 32 or 64 lowercase hex characters",
             ));
         }
         if !desk.is_empty() {

@@ -1092,10 +1092,9 @@ fn place_config_in(
     // It lands in the sealed config under [account], in the key's custody.
     if let Some(account) = std::env::var_os("VALLUM_ACCOUNT") {
         let account = account.to_string_lossy();
-        let hex_ok = account.len() == 32 && account.chars().all(|c| c.is_ascii_hexdigit());
-        if !hex_ok {
+        if !vallum_config::valid_account_token(&account) {
             return Err(Error::Usage(
-                "VALLUM_ACCOUNT is the desk's 32-hex account number".to_owned(),
+                "VALLUM_ACCOUNT is the desk's account number — 32 or 64 lowercase hex".to_owned(),
             ));
         }
         config_text = vallum_config::with_account_token(&config_text, &account);
@@ -1281,13 +1280,9 @@ fn unwrap_join_uri(text: &str) -> Result<String, Error> {
         match key {
             "ticket" => ticket = value,
             "account" => {
-                let hex_ok = value.len() == 32
-                    && value
-                        .bytes()
-                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
-                if !hex_ok {
+                if !vallum_config::valid_account_token(&value) {
                     return Err(Error::Usage(
-                        "the account number is 32 lowercase hex characters".to_owned(),
+                        "the account number is 32 or 64 lowercase hex characters".to_owned(),
                     ));
                 }
                 std::env::set_var("VALLUM_ACCOUNT", &value);

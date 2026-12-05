@@ -2310,6 +2310,10 @@ code on your account page skips any wait.</li>
 {install_blurb(install_source, repo_url)}
 <form method="post" action="/signup">
 {code_field}
+<details class="oip1"><summary>advanced: bring an Origin account</summary>
+<label>OIP-1 blind service hash (<code>origin account --json</code>) — optional,
+replaces the generated number<br><input name="oip1_account" pattern="[0-9a-fA-F]{{64}}"
+title="64 hex characters" autocomplete="off"></label><br><br></details>
 <button>Create my account</button>
 </form>
 {invite_request}

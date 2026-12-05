@@ -159,7 +159,8 @@ plain (the glyph stays in CSS, not in the HTML the tests read).
   are `no-store`/`noindex`; the admin token lives in a 0600 file.
 - The join ticket's **15-minute** life — `INVITE_TTL_SECS` in
   `crates/vallum/src/enroll.rs`, a protocol constant, not a desk knob.
-- The account number format (32 hex), the device-state vocabulary
+- The account number format (32 hex native, or 64 hex for an OIP-1 blind
+  service hash the user brings), the device-state vocabulary
   (`live`/`offline`/`never`/`unredeemed`/`unknown`), and the API contract.
 
 ## 4. Invite codes, modes, caps
