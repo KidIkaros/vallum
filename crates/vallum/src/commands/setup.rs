@@ -929,11 +929,18 @@ fn as_remote(remote: &str, args: &SetupArgs) -> Result<(), Error> {
     // arguments, never through a shell. `vallum-ops` sets it so the enrolment
     // it runs cannot prompt or hang; sudo/pkexec reset the caller's
     // environment, so a user cannot inject flags into the privileged run.
-    let ssh_opts: Vec<String> = std::env::var("VALLUM_SSH_OPTS")
-        .unwrap_or_default()
-        .split_whitespace()
-        .map(String::from)
-        .collect();
+    // Without these, a direct `vallum setup --remote` — no vallum-ops in the
+    // middle — runs ssh with no options at all, and a host that does not
+    // resolve or a key that needs a passphrase hangs the enrolment on a
+    // prompt nobody is watching. vallum-ops sets the variable itself, so the
+    // defaults only fill the gap the environment leaves.
+    let ssh_opts: Vec<String> = match std::env::var("VALLUM_SSH_OPTS") {
+        Ok(opts) if !opts.trim().is_empty() => opts.split_whitespace().map(String::from).collect(),
+        _ => [
+            "-o", "BatchMode=yes",
+            "-o", "ConnectTimeout=10",
+        ].iter().map(|flag| flag.to_string()).collect(),
+    };
     let mut child = std::process::Command::new("ssh")
         .args(&ssh_opts)
         // `--` ends ssh's options: a remote that starts with a dash is a
