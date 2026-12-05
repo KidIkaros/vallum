@@ -56,7 +56,7 @@ stay private for years. A plain-language overview lives on [the project site](si
 
 | 🔐 Crypto | 🌐 Transport | 🖥️ Operations | 🛡️ Safety |
 |:---|:---|:---|:---|
-| X25519 + sntrup761 + HQC-128 | `udp` · `lwo` · `auto` · `tcp` + HTTP `101` upgrade | Desktop/Web GUI + TUI + Prometheus | Fail-closed guard, leak doctor |
+| X25519 + sntrup761 + HQC-128 | `udp` · `lwo` · `auto` · `tcp` · `ss` · `tls` · `quic` + HTTP `101` upgrade | Desktop/Web GUI + TUI + Prometheus | Fail-closed guard, leak doctor |
 | Hybrid signatures, timed identities | LWO v2 masking, jittered timers | Zero-downtime key rotation | Loopback DNS proxy, captive-portal spoof |
 | Epoch erasure & PCS | Happy-eyeballs UDP→TCP race | Adaptive MTU tuning | `#![forbid(unsafe_code)]` (one audited `mlockall`) |
 
@@ -72,8 +72,8 @@ stay private for years. A plain-language overview lives on [the project site](si
   Real-time telemetry, spline throughput charts, animated packet-pipeline tracking, live topology flow lanes, scannable QR generation, inline TOML configuration editor with diffs, and structured `VAL-E*` diagnostics.
 - 🔒 **Fail-Closed Guard & CVE-2019-14899 Hardening**  
   Automatic detection and mitigation of IPv6, routing, and DNS egress leaks (`vallum doctor`), raw input-chain anti-spoofing + `src_valid_mark=1` / `arp_ignore=2`, systemd deadman switch, and full-tunnel rollback trials.
-- 🌐 **Adaptive Carriers (`udp`, `lwo`, `auto`, `tcp`) & Proxy Upgrade**  
-  Zero-overhead SplitMix64 UDP header masking with handshake length jitter (`carrier = "lwo"`), happy-eyeballs 500ms LWO-to-TCP racing (`carrier = "auto"`), framed TCP fallback (`carrier = "tcp"`) with HTTP/1.1 `101 Switching Protocols` reverse-proxy upgrade (`/_vallum` for Caddy/Nginx TLS `:443`), and closed-loop adaptive MTU tuning (`vallum doctor --tune-mtu`). `auto` validates handshake TLV/index/`mac1` before locking a carrier and replays up to 100 initial packets onto TCP.
+- 🌐 **Adaptive Carriers (`udp`, `lwo`, `auto`, `tcp`, `ss`, `tls`, `quic`) & Proxy Upgrade**  
+  Zero-overhead SplitMix64 UDP header masking with handshake length jitter (`carrier = "lwo"`), happy-eyeballs 500ms LWO-to-TCP racing (`carrier = "auto"` — currently across lwo/tcp), framed TCP fallback (`carrier = "tcp"`) with HTTP/1.1 `101 Switching Protocols` reverse-proxy upgrade (`/_vallum` for Caddy/Nginx TLS `:443`), plus Shadowsocks-style (`ss`), TLS 1.3 (`tls`), and QUIC DATAGRAM (`quic`) carriers with per-carrier wire-overhead accounting in MTU derivation — proven end-to-end by a netns acceptance gate (ADR-0057) — and closed-loop adaptive MTU tuning (`vallum doctor --tune-mtu`). `auto` validates handshake TLV/index/`mac1` before locking a carrier and replays up to 100 initial packets onto TCP.
 - 🧭 **Loopback DNS Proxy (`vallum-quick dns-proxy`)**  
   Bounded-concurrency forwarder with RFC1918 LAN vs in-tunnel resolver split, `AAAA` suppression on IPv4-only tunnels, and `198.51.100.1` captive-portal spoofing while blocked.
 - 🔌 **Clean Decoupled Architecture**  
@@ -90,7 +90,7 @@ Runs either as a native desktop application (via Tauri) or as a secure, authenti
 
 - **Real-Time Animated Telemetry:** Spline RX/TX throughput charts with dynamic leading-edge beacons, 4-stage connection progress ladder (`Leak Guard` ➔ `Carrier Bind` ➔ `PQ Handshake` ➔ `Tunnel Verified`), live payload-vs-cover packet stream, streaming egress lanes (`FlowLane`), and live packet pipeline stage monitors.
 - **User Identity & Key Management:** Local operator profiles, scannable public key QR codes (`qrFrame`), offline ML-KEM keypair generation studio, and config backup downloads.
-- **Everyday QoL:** Next-available subnet IP suggestions (`10.7.0.x/32`), carrier transport chips (`udp`, `lwo`, `auto`, `tcp`), one-click DNS presets (Cloudflare `1.1.1.1`, Quad9 `9.9.9.9`, Mullvad), live **Probe Live Path** Adaptive MTU optimizer (`1280` / `1340` / `1380` / `1420`), and auto-clipboard invite tickets.
+- **Everyday QoL:** Next-available subnet IP suggestions (`10.7.0.x/32`), carrier transport chips (`udp`, `lwo`, `auto`, `tcp`, `ss`, `tls`, `quic`), one-click DNS presets (Cloudflare `1.1.1.1`, Quad9 `9.9.9.9`, Mullvad), live **Probe Live Path** Adaptive MTU optimizer (`1280` / `1340` / `1380` / `1420`), and auto-clipboard invite tickets.
 - **Doctor & Diagnostic Modal (`d`):** Integrated `VAL-E*` error codes, host preflight verification, and systemd service lifecycle controls.
 
 <p align="center">
@@ -307,7 +307,7 @@ Full detail in [`docs/roadmap.md`](docs/roadmap.md).
 ## Security & Cryptographic Posture
 
 - **Post-Lattice Tri-Hybrid KEM**: Combines classical `X25519` with post-quantum `sntrup761` (non-cyclotomic lattice) and `HQC-128` (code-based). Breaking confidentiality requires compromising all three algorithms — across three independent mathematical families.
-- **Reachability & Transport**: `udp` by default alongside zero-overhead LWO obfuscation + handshake length jitter (`carrier = "lwo"`), happy-eyeballs 500ms LWO-to-TCP racing (`carrier = "auto"`), and framed TCP fallback (`carrier = "tcp"`) supporting HTTP/1.1 `101 Switching Protocols` reverse-proxy upgrades (`/_vallum` behind Caddy/Nginx TLS `:443`), paired with AEAD padding and Maybenot-style traffic shaping ([ADR-0026](docs/adr/0026-censorship-resistance.md), [ADR-0042](docs/adr/0042-layer4-tls-and-adaptive-mtu.md)).
+- **Reachability & Transport**: `udp` by default alongside zero-overhead LWO obfuscation + handshake length jitter (`carrier = "lwo"`), happy-eyeballs 500ms LWO-to-TCP racing (`carrier = "auto"`), framed TCP fallback (`carrier = "tcp"`) supporting HTTP/1.1 `101 Switching Protocols` reverse-proxy upgrades (`/_vallum` behind Caddy/Nginx TLS `:443`), and Shadowsocks-style/TLS 1.3/QUIC-DATAGRAM carriers (`ss`/`tls`/`quic`) with per-carrier MTU accounting, paired with AEAD padding and Maybenot-style traffic shaping ([ADR-0026](docs/adr/0026-censorship-resistance.md), [ADR-0042](docs/adr/0042-layer4-tls-and-adaptive-mtu.md)).
 - **Audit Status**: Post-quantum algorithms utilize `origin-crypto-sdk` (`EXPERIMENTAL — NOT FOR PRODUCTION USE`). No external audit has been performed; deployers should evaluate threat models accordingly ([security model](docs/security-model.md)).
 
 ### Reverse-Proxy TLS `:443` Example (Caddy)

@@ -396,9 +396,12 @@ item can be picked up independently in order after any interruption:
 - **Track A (`[Next]`): Client-Side Web/TLS Upgrade Dial, QUIC `DATAGRAM` & Shadowsocks Carriers**
   - `[Built in Wave 5]` Emit HTTP/1.1 `Upgrade: vallum` (`/_vallum`) on client TCP dials via
     `[interface] tcp_upgrade` so clients traverse CDN/Caddy `:443` seamlessly.
-  - `[Next]` Add pure-Rust TLS/QUIC `DATAGRAM` (`carrier = "tls"`, `carrier = "quic"`, `carrier = "ss"`)
-    and extend `AutoTransport` fan-out across those transports with explicit per-packet overhead
-    accounting into `outer_mtu` derivation.
+  - `[Built]` Pure-Rust TLS/QUIC `DATAGRAM` carriers (`carrier = "tls"`, `carrier = "quic"`,
+    `carrier = "ss"`) with per-packet overhead accounting in `outer_mtu` derivation, proven by
+    the `accept-carriers` netns gate (ADR-0057; the gate also caught and fixed the QUIC
+    segmentation-offload and bootstrap-ceiling defects).
+  - `[Next]` Extend `AutoTransport` fan-out across tls/quic/ss per the ADR-0057 contract
+    (`auto` currently races lwo/tcp only).
 - **Track B (`[Built in Wave 6]`): Cryptographic `HandshakeFilter` Multiplexer & Jittered Timers**
   - `[Built in Wave 5–6]` `HandshakeFilter` (`is_authentic_handshake_packet`,
     `verify_handshake_mac1`, `extract_initiation_sender_index`) in `AutoTransport`, 100-packet
