@@ -14,8 +14,38 @@ vallum-tunnel = { path = "../crates/vallum-tunnel" }
 vallum = { path = "../crates/vallum" }
 
 [[bin]]
-name = "wire_message_parse"
-path = "fuzz_targets/wire_message_parse.rs"
+name = "message_parse"
+path = "fuzz_targets/message_parse.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "handshake_decode"
+path = "fuzz_targets/handshake_decode.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "replay"
+path = "fuzz_targets/replay.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "shaping"
+path = "fuzz_targets/shaping.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "enroll_parse"
+path = "fuzz_targets/enroll_parse.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "epoch_open"
+path = "fuzz_targets/epoch_open.rs"
 test = false
 doc = false
 
@@ -26,9 +56,17 @@ test = false
 doc = false
 
 [[bin]]
+name = "carrier_framing"
+path = "fuzz_targets/carrier_framing.rs"
+test = false
+doc = false
+
+
+[[bin]]
 name = "uapi_parse"
 path = "fuzz_targets/uapi_parse.rs"
 test = false
 doc = false
+
 
 [workspace]

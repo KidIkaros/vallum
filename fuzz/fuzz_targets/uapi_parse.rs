@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: Apache-2.0
-//
 // The control-plane text protocol: authenticated peers only, but the parser
 // is hand-rolled and the cost of a panic is the daemon's control socket.
 #![no_main]
