@@ -55,6 +55,7 @@ class AdminCliTests(unittest.TestCase):
             config="/etc/vallum/server.toml", bind="127.0.0.1", port=0)
         self.daemon = FakeDaemon()
         self.desk = Desk = desk_module.Desk(config, self.daemon)
+        self.addCleanup(self.desk.db.close)
         self.server = ThreadingHTTPServer(
             ("127.0.0.1", 0), desk_module.make_handler(Desk))
         self.addCleanup(self.server.shutdown)
