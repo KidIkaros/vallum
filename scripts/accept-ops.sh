@@ -161,5 +161,20 @@ docker exec "$NAME" vallum-ops status 'bad;name' >/dev/null 2>&1
 [ $? -eq 2 ] || die "status accepted a metacharacter name"
 ok "a metacharacter interface name exits 2 at the dispatcher"
 
+say "dispatcher: unprivileged status is honest about an unreadable config"
+# The configs are root-only in production. Without sudo the mode claim is
+# unreadable; the regression was grep noise in the output plus a "split"
+# answer nobody actually knew.
+docker exec "$NAME" chmod 600 /etc/vallum/vallum0.toml
+out=$(docker exec --user nobody "$NAME" vallum-ops status vallum0 2>&1)
+printf '%s' "$out" | grep -q 'grep: .*Permission denied' \
+    && die "unprivileged status leaked grep noise: $out"
+printf '%s' "$out" | grep -q 'mode:      split' \
+    && die "unprivileged status guessed split for an unreadable config: $out"
+printf '%s' "$out" | grep -q 'mode:      unknown' \
+    || die "unprivileged status did not report the mode as unknown: $out"
+docker exec "$NAME" chmod 644 /etc/vallum/vallum0.toml
+ok "unprivileged status says unknown for an unreadable config, without noise"
+
 say "cleanup"
 printf '== PASS - the dispatcher resolves names the way its comments claim\n'

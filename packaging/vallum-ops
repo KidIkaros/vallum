@@ -600,7 +600,12 @@ status)
     # The mode is what the config claims, not whether a .split.bak happens to
     # be lying around: a peer routing 0.0.0.0/0 is the full tunnel regardless
     # of how it got there. Servers carry [enroll]; mode is a client concept.
-    if grep -q '^\[enroll\]' "$target_conf"; then
+    # The config is root-only, so an unprivileged status cannot read the
+    # claim at all — say that, rather than leaking grep noise into the output
+    # and falling through to a "split" answer nobody knows.
+    if [ ! -r "$target_conf" ]; then
+        echo "mode:      unknown — $target_conf is not readable without sudo"
+    elif grep -q '^\[enroll\]' "$target_conf"; then
         echo "mode:      server"
     elif grep -q '"0\.0\.0\.0/0"' "$target_conf"; then
         echo "mode:      full-tunnel (0.0.0.0/0 routed)"
