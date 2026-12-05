@@ -1149,9 +1149,8 @@ pub fn serve(config_path: &Path) -> Result<(), Error> {
                 path: PathBuf::from(format!("0.0.0.0:{port}")),
                 source,
             })
-            .map(|socket| {
+            .inspect(|_| {
                 say!("ipv6 unavailable ({v6_error}); enrolment is ipv4-only");
-                socket
             })
     })?;
     // A timeout so the cookie secret can rotate on schedule.
