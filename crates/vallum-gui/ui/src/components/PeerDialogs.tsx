@@ -1529,7 +1529,21 @@ export function InterfaceFormDialog({
       .join(", ")
     set("content_blockers")(serialized)
   }
-  const outerWireMtu = effectiveMtu + (activeCarrier === "tcp" ? 66 : 64)
+  // Wire-size estimate: the tunnel's own expansion (~64 B) plus what the
+  // carrier adds per packet — the same model as `Carrier::wire_overhead` in
+  // vallum-config: udp/lwo 0, tcp/tls the 2-byte frame prefix, ss 56 (24 B
+  // nonce + 32 B committing AEAD tag), quic 32 (short header + AEAD tag +
+  // DATAGRAM frame varints), auto the worst of its raced set.
+  const carrierWireOverhead: Record<string, number> = {
+    udp: 0,
+    lwo: 0,
+    auto: 2,
+    tcp: 2,
+    ss: 56,
+    tls: 2,
+    quic: 32,
+  }
+  const outerWireMtu = effectiveMtu + 64 + (carrierWireOverhead[activeCarrier] ?? 0)
   const ipv4TcpMss = Math.max(536, effectiveMtu - 40)
   const ipv6TcpMss = Math.max(516, effectiveMtu - 60)
 

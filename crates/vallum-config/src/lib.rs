@@ -378,6 +378,67 @@ impl Carrier {
     pub fn is_probeable(self) -> bool {
         matches!(self, Carrier::Tcp | Carrier::Auto | Carrier::Tls)
     }
+
+    /// Bytes the carrier adds to every packet beyond the tunnel packet itself.
+    ///
+    /// The outer budget derivation subtracts this along with the outer IP/UDP
+    /// header: the kernel's path MTU applies to the whole wire datagram, so a
+    /// carrier that inflates packets must shrink what the tunnel may put in
+    /// one. The numbers here are the model; `vallum-tunnel` owns the codecs,
+    /// and consistency tests in the daemon crate tie them together.
+    ///
+    /// - `udp` / `lwo`: zero — LWO masks header bytes in place.
+    /// - `tcp` / `tls`: the 2-byte stream frame prefix. Stream carriers segment
+    ///   rather than drop, so the TLS record envelope is an efficiency concern,
+    ///   not a fit concern; the frame prefix is the honest accounting quantum.
+    /// - `ss`: 24-byte nonce + 32-byte committing AEAD tag = 56 per datagram.
+    /// - `quic`: short header (1-byte flags + up to 8-byte connection id +
+    ///   up-to-4-byte packet number) + 16-byte AEAD tag + DATAGRAM frame
+    ///   type/length varints (~3 bytes) ≈ 32, rounded conservatively.
+    /// - `auto`: the worst of its raced set (lwo 0, tcp 2), because the budget
+    ///   must hold for whichever path the race locks.
+    #[must_use]
+    pub fn wire_overhead(self) -> usize {
+        match self {
+            Carrier::Udp | Carrier::Lwo => 0,
+            Carrier::Tcp | Carrier::Tls => 2,
+            Carrier::Ss => 56,
+            Carrier::Quic => 32,
+            Carrier::Auto => 2,
+        }
+    }
+
+    /// A ceiling on the tunnel payload one outer datagram may carry, beyond
+    /// the `outer_mtu` arithmetic — for carriers whose transport cannot
+    /// present the whole path MTU to the layer above.
+    ///
+    /// QUIC is the one carrier with a ceiling: RFC 9000's bootstrap floor
+    /// holds datagrams to 1200 bytes on the wire until path-MTU discovery
+    /// proves more, and a datagram larger than the transport's current
+    /// ceiling is refused rather than fragmented — silently, from the
+    /// tunnel's point of view. Discovery is driven by traffic volume, and a
+    /// tunnel whose large packets are all refused never generates the volume
+    /// that would raise the ceiling, so the floor is the honest static
+    /// budget. 1200 on the wire less the 32-byte QUIC envelope leaves 1168.
+    ///
+    /// The cost is real — up to 300 bytes of inner MTU on a clean 1500 path —
+    /// and lifting it means feeding measured path MTU back into the QUIC
+    /// transport config, which is a transport-layer change, not arithmetic.
+    ///
+    /// The number is measured, not derived: quinn's acceptance ceiling is
+    /// `current_mtu - predicted overhead - frame bound`, and a loopback
+    /// sweep puts the boundary at 1160–1163 bytes of payload. 1152 keeps
+    /// margin for the parts of the envelope that vary per connection —
+    /// connection-id length and packet-number width both grow over a
+    /// connection's life, and a cap exact to the best case would drop
+    /// datagrams late in long-lived sessions.
+    #[must_use]
+    pub fn budget_cap(self) -> Option<usize> {
+        match self {
+            Carrier::Quic => Some(1152),
+            _ => None,
+        }
+    }
 }
 
 /// The `[interface]` table.

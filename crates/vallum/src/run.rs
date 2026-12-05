@@ -303,8 +303,21 @@ pub struct Attached {
     pub socket: Arc<SharedSocket>,
     /// The two clocks.
     pub clock: Arc<dyn TimeSource>,
-    /// The largest UDP payload the outer path can carry (`outer_mtu - 48`).
+    /// The largest tunnel payload one outer datagram can carry
+    /// (`outer_mtu - 48 - carrier overhead`).
     pub budget: usize,
+    /// Bytes the carrier adds to every packet beyond the tunnel packet itself.
+    ///
+    /// Runtime path-MTU narrowings subtract this beside the outer header, the
+    /// same arithmetic the config's budget derivation used, or a discovered
+    /// path would be credited with bytes the carrier then eats.
+    pub carrier_overhead: usize,
+    /// The carrier's own ceiling on one datagram, when it has one.
+    ///
+    /// QUIC refuses datagrams above its bootstrap floor rather than
+    /// fragmenting them, so the segmenter must never produce more than the
+    /// floor — not even with the IPv4 header slack it otherwise hands back.
+    pub carrier_budget_cap: Option<usize>,
     /// The control socket, if configured.
     pub control: Option<ControlServer>,
     /// The addresses this interface owns. A packet leaving it may only carry
@@ -611,6 +624,8 @@ pub fn run(
         socket,
         clock,
         budget,
+        carrier_overhead,
+        carrier_budget_cap,
         control,
         addresses,
         forward,
@@ -621,7 +636,10 @@ pub fn run(
     // not fit a datagram into fragments, inbound it puts them back together, so
     // the device below only ever sees whole messages and nothing depends on IP
     // fragmentation to get a handshake across.
-    let mut segments = Segments::with_budget(budget);
+    let mut segments = match carrier_budget_cap {
+        Some(cap) => Segments::with_budget_and_ceiling(budget, cap),
+        None => Segments::with_budget(budget),
+    };
     // The smallest budget that can still carry an envelope; a path narrower
     // than this cannot run the protocol at all, so narrowing stops here.
     let min_budget = usize::from(crate::tun::MIN_MTU) + crate::tun::DATA_OVERHEAD;
@@ -992,6 +1010,7 @@ pub fn run(
                             .map(|mtu| {
                                 usize::from(mtu)
                                     .saturating_sub(usize::from(crate::config::OUTER_HEADER_LEN))
+                                    .saturating_sub(carrier_overhead)
                             })
                             .filter(|fits| *fits >= min_budget)
                         {
@@ -1048,9 +1067,11 @@ pub fn run(
                             if let Some(fits) = crate::net::path_mtu(*destination)
                                 .ok()
                                 .map(|mtu| {
-                                    usize::from(mtu).saturating_sub(usize::from(
-                                        crate::config::OUTER_HEADER_LEN,
-                                    ))
+                                    usize::from(mtu)
+                                        .saturating_sub(usize::from(
+                                            crate::config::OUTER_HEADER_LEN,
+                                        ))
+                                        .saturating_sub(carrier_overhead)
                                 })
                                 .filter(|fits| *fits >= min_budget)
                             {

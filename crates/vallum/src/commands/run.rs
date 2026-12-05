@@ -116,8 +116,9 @@ pub fn run(args: &RunArgs, allow_insecure_key: bool) -> Result<(), Error> {
     // (with kernel route cache fallback) before opening the TUN interface, so both the TUN interface
     // MTU (governing TCP MSS) and the outer segmentation budget are sized correctly from the start.
     let explicit_outer_mtu = config.interface.outer_mtu.is_some();
+    let carrier_overhead = resolved.carrier.wire_overhead();
     let floor_budget = usize::from(crate::tun::MIN_MTU) + crate::tun::DATA_OVERHEAD;
-    let min_outer_mtu = floor_budget + usize::from(config::OUTER_HEADER_LEN);
+    let min_outer_mtu = floor_budget + usize::from(config::OUTER_HEADER_LEN) + carrier_overhead;
 
     let discovered_path_mtu = resolved
         .peers
@@ -141,7 +142,9 @@ pub fn run(args: &RunArgs, allow_insecure_key: bool) -> Result<(), Error> {
         }
         if !explicit_outer_mtu && discovered < config::DEFAULT_OUTER_MTU {
             let clamped_mtu = (discovered as usize).max(min_outer_mtu);
-            let derived_budget = clamped_mtu.saturating_sub(usize::from(config::OUTER_HEADER_LEN));
+            let derived_budget = clamped_mtu
+                .saturating_sub(usize::from(config::OUTER_HEADER_LEN))
+                .saturating_sub(carrier_overhead);
             outer_budget = outer_budget.min(derived_budget);
             let mut derived_inner =
                 u16::try_from(outer_budget.saturating_sub(crate::tun::DATA_OVERHEAD))
@@ -262,6 +265,8 @@ pub fn run(args: &RunArgs, allow_insecure_key: bool) -> Result<(), Error> {
             socket: Arc::clone(&shared),
             clock: Arc::clone(&clock) as Arc<dyn TimeSource>,
             budget,
+            carrier_overhead,
+            carrier_budget_cap: resolved.carrier.budget_cap(),
             addresses: resolved.addresses.clone(),
             forward: resolved.forward,
             control: resolved.control.clone().map(|path| control::ControlServer {

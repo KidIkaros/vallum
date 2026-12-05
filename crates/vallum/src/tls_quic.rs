@@ -786,8 +786,31 @@ impl QuicWorkerState {
             handle_to_addr: HashMap::new(),
             pending: HashMap::new(),
             recv_buf: vec![0u8; 65_535],
-            resp_buf: Vec::with_capacity(2048),
-            tx_buf: Vec::with_capacity(2048),
+            resp_buf: Vec::with_capacity(65_535),
+            tx_buf: Vec::with_capacity(65_535),
+        }
+    }
+}
+
+/// Send one [`Transmit`] as the datagrams it actually is.
+///
+/// A transmit may batch several QUIC packets for segmentation offload:
+/// `segment_size` is each one's length, and they are independent datagrams
+/// the kernel would have split apart. This socket is a plain `send_to`, so
+/// the split happens here — one datagram per segment. Sending the batch
+/// whole either dies on the path's MTU (it is far larger than one) or
+/// arrives as a blob the peer cannot parse, and the datagrams in it are
+/// gone either way: QUIC DATAGRAM is unreliable, so nothing retries.
+fn send_transmit(socket: &UdpSocket, wire: &[u8], transmit: &quinn_proto::Transmit) {
+    let wire = &wire[..transmit.size.min(wire.len())];
+    match transmit.segment_size {
+        Some(segment) if segment < wire.len() => {
+            for chunk in wire.chunks(segment) {
+                let _ = socket.send_to(chunk, transmit.destination);
+            }
+        }
+        _ => {
+            let _ = socket.send_to(wire, transmit.destination);
         }
     }
 }
@@ -857,7 +880,7 @@ fn drain_quic_udp(ctx: &mut QuicWorkerCtx, state: &mut QuicWorkerState, now: Ins
                         }
                     }
                     DatagramEvent::Response(transmit) => {
-                        let _ = ctx.socket.send_to(&state.resp_buf, transmit.destination);
+                        send_transmit(&ctx.socket, &state.resp_buf, &transmit);
                     }
                 }
             }
@@ -943,7 +966,7 @@ fn step_quic_connections(
             let Some(transmit) = conn.poll_transmit(now, 8, &mut state.tx_buf) else {
                 break;
             };
-            let _ = ctx.socket.send_to(&state.tx_buf, transmit.destination);
+            send_transmit(&ctx.socket, &state.tx_buf, &transmit);
         }
 
         if let Some(t) = conn.poll_timeout() {

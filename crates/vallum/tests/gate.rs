@@ -340,6 +340,8 @@ fn launch_over(
                     socket: shared,
                     clock: thread_clock as Arc<dyn TimeSource>,
                     budget: resolved.outer_budget,
+                    carrier_overhead: resolved.carrier.wire_overhead(),
+                    carrier_budget_cap: resolved.carrier.budget_cap(),
                     control,
                     addresses: resolved.addresses.clone(),
                     forward: resolved.forward,
@@ -528,6 +530,87 @@ fn two_daemons_carry_traffic_over_the_tcp_carrier() {
     );
     // Nothing was lost along the way: a stream queue overflow would show here.
     assert_eq!(transport_a.dropped() + transport_b.dropped(), 0);
+}
+
+#[test]
+fn two_daemons_carry_traffic_over_the_quic_carrier() {
+    // The QUIC counterpart of the TCP carrier test: same daemons, same config
+    // path, a real QUIC DATAGRAM transport on loopback. The config names the
+    // carrier so the resolved budget carries the bootstrap ceiling — fragments
+    // sized above it are refused by the transport, not fragmented, which is
+    // exactly the failure this test exists to keep visible.
+    let dir = TempDir::new("carrier-quic");
+    let a = prepare(dir.path(), "a", A_SEED);
+    let b = prepare(dir.path(), "b", B_SEED);
+
+    let transport_a = Arc::new(
+        vallum::tls_quic::QuicTransport::bind("127.0.0.1:0".parse().expect("a loopback address"))
+            .expect("bind A's quic carrier"),
+    );
+    let transport_b = Arc::new(
+        vallum::tls_quic::QuicTransport::bind("127.0.0.1:0".parse().expect("a loopback address"))
+            .expect("bind B's quic carrier"),
+    );
+    let address_a = DatagramSocket::local_addr(&*transport_a).expect("A's address");
+    let address_b = DatagramSocket::local_addr(&*transport_b).expect("B's address");
+
+    let peers_a = peer_entry("b", &b.public, Some(address_b), &["10.7.0.2/32"]);
+    let peers_b = peer_entry("a", &a.public, None, &["10.7.0.1/32"]);
+
+    let text_a = config_text(
+        "a",
+        &dir.path().join("a.key"),
+        &format!("{A_IP}/24"),
+        address_a,
+        Level::Warn,
+        &peers_a,
+    )
+    .replace("[interface]", "[interface]\ncarrier = \"quic\"");
+    let text_b = config_text(
+        "b",
+        &dir.path().join("b.key"),
+        &format!("{B_IP}/24"),
+        address_b,
+        Level::Warn,
+        &peers_b,
+    )
+    .replace("[interface]", "[interface]\ncarrier = \"quic\"");
+
+    let mut host_a = launch_over(
+        dir.path(),
+        Arc::clone(&transport_a) as Arc<dyn DatagramSocket>,
+        &a,
+        text_a,
+        address_a,
+    );
+    let mut host_b = launch_over(
+        dir.path(),
+        Arc::clone(&transport_b) as Arc<dyn DatagramSocket>,
+        &b,
+        text_b,
+        address_b,
+    );
+
+    let request = a_packet(A_IP, B_IP, b"request over quic");
+    host_a.send(request.clone());
+    let delivered = host_b
+        .receive(PATIENT)
+        .expect("B never received the request over the QUIC carrier");
+    assert_eq!(delivered, request);
+
+    let reply = a_packet(B_IP, A_IP, b"reply over quic");
+    host_b.send(reply.clone());
+    let delivered = host_a
+        .receive(PATIENT)
+        .expect("A never received the reply over the QUIC carrier");
+    assert_eq!(delivered, reply);
+
+    let stats_a = host_a.stop();
+    let stats_b = host_b.stop();
+    assert!(
+        stats_a.established >= 1 && stats_b.established >= 1,
+        "a handshake did not complete on both ends: A {stats_a:?}, B {stats_b:?}"
+    );
 }
 
 #[test]

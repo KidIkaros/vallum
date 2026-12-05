@@ -1708,9 +1708,12 @@ fn bisect_mtu(fits: impl FnMut(u16) -> bool) -> Option<u16> {
 
 /// Measure the outer path and say whether `outer_mtu` fits it.
 fn check_path_mtu(host: &str, resolved: &crate::config::Resolved) -> Check {
-    let configured = u16::try_from(resolved.outer_budget + 48).unwrap_or(u16::MAX);
+    let carrier_overhead = resolved.carrier.wire_overhead();
+    let configured =
+        u16::try_from(resolved.outer_budget + 48 + carrier_overhead).unwrap_or(u16::MAX);
     let floor_budget = usize::from(crate::tun::MIN_MTU) + crate::tun::DATA_OVERHEAD;
-    let min_outer_mtu = (floor_budget + usize::from(crate::config::OUTER_HEADER_LEN)) as u16;
+    let min_outer_mtu =
+        (floor_budget + usize::from(crate::config::OUTER_HEADER_LEN) + carrier_overhead) as u16;
 
     let Some(measured) = crate::net::probe_path_mtu_host(host) else {
         return Check::new(

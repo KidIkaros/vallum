@@ -356,16 +356,28 @@ impl ResolveConfig for Config {
 
         // The outer path's budget. 1500 is the assumption the product was built
         // on; a narrower path names its MTU here and every datagram is cut to
-        // fit, so the kernel is never asked to fragment one.
+        // fit, so the kernel is never asked to fragment one. The carrier's own
+        // per-packet expansion comes off the top beside the outer header: the
+        // path MTU applies to the whole wire datagram, and a `ss` datagram that
+        // fits the tunnel's arithmetic but not the wire is a drop, not a
+        // slowdown.
+        let carrier_overhead = carrier.wire_overhead();
         let outer_mtu = self.interface.outer_mtu.unwrap_or(DEFAULT_OUTER_MTU);
+        let total_overhead = usize::from(OUTER_HEADER_LEN) + carrier_overhead;
+        let overhead_note = if carrier_overhead == 0 {
+            format!("{OUTER_HEADER_LEN}-byte outer header")
+        } else {
+            format!(
+                "{OUTER_HEADER_LEN}-byte outer header plus the {}-byte {} carrier overhead",
+                carrier_overhead,
+                carrier.as_str()
+            )
+        };
         let budget = usize::from(outer_mtu)
-            .checked_sub(usize::from(OUTER_HEADER_LEN))
+            .checked_sub(total_overhead)
             .ok_or_else(|| Error::Invalid {
                 path: path.to_path_buf(),
-                what: format!(
-                    "interface.outer_mtu {outer_mtu} is below the {OUTER_HEADER_LEN}-byte \
-                     outer header"
-                ),
+                what: format!("interface.outer_mtu {outer_mtu} is below the {overhead_note}"),
             })?;
         // A budget must still hold the smallest legal inner packet plus the data
         // plane's overhead, or no configuration could work on this path.
@@ -377,7 +389,7 @@ impl ResolveConfig for Config {
                     "interface.outer_mtu {outer_mtu} leaves a {budget}-byte budget, but the \
                      smallest inner MTU ({MIN_MTU}) plus the {DATA_OVERHEAD}-byte data \
                      overhead needs {minimum_budget}; use an outer_mtu of at least {}",
-                    minimum_budget + usize::from(OUTER_HEADER_LEN)
+                    minimum_budget + total_overhead
                 ),
             });
         }
@@ -391,6 +403,21 @@ impl ResolveConfig for Config {
                 ),
             });
         }
+        // A carrier with its own transport ceiling caps the budget further:
+        // QUIC refuses datagrams above its bootstrap floor rather than
+        // fragmenting them, and the refusal is silent at this layer.
+        let budget = match carrier.budget_cap() {
+            Some(cap) if budget > cap => {
+                warnings.push(format!(
+                    "carrier = \"{}\" caps the outer budget at {cap} bytes \
+                     (its transport's bootstrap ceiling), below the {budget} this \
+                     path could otherwise carry",
+                    carrier.as_str()
+                ));
+                cap
+            }
+            _ => budget,
+        };
 
         // The inner MTU: explicit, or derived so a data packet still fits one
         // datagram on this path.
