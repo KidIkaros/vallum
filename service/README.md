@@ -61,7 +61,7 @@ POST /account {token}              (plan, shared pool, devices, voucher box)
 
 An **account number** is the user's only credential: 32 hex chars issued at
 signup (or a 64-hex OIP-1 blind service hash the user brings from
-`origin account --json` — the desk then mints nothing, the hash *is* the
+`origin account --blind-only` — the desk then mints nothing, the hash *is* the
 number), treated like a password. It authenticates `/api/status`,
 `/api/account`, `/api/devices`, `/api/voucher` and the `/account` page.
 There is no email and no self-service reset — but signup also shows a
@@ -330,8 +330,8 @@ and Referer would carry the credential. Two handlers can receive the
 scheme, and the desktop picks by which `.desktop` files exist:
 
 - **`vallum-uri` (baseline, ships everywhere).** Validates the URI
-  byte-strictly — the `vallum1-join:` grammar for the ticket, 32 hex for
-  the account, `https://host[:port]` for the desk origin — then runs
+  byte-strictly — the `vallum1-join:` grammar for the ticket, 32 or 64
+  lowercase hex for the account, `https://host[:port]` for the desk origin — then runs
   `vallum join -`: the ticket on stdin, the account in `VALLUM_ACCOUNT`,
   the desk origin in `VALLUM_DESK_ENDPOINT` (set only when the URI carries
   `desk=`; an inherited value never leaks into a desk-less join, and a

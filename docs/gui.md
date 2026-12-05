@@ -11,6 +11,41 @@ vallum-gui --serve 7317
 vallum-gui --serve 7317 --ui crates/vallum-gui/ui/dist
 ```
 
+## Runtime requirements
+
+The native desktop window links the system WebView. On Debian/Ubuntu install
+`libwebkit2gtk-4.1-0` (the installer warns when it is missing); on Fedora the
+package is `webkit2gtk4.1`. The loopback web console (`--serve`) avoids
+creating a WebView, but the current `vallum-gui` binary still dynamically links
+WebKitGTK, so those runtime libraries must be present even for `--serve`. The
+installed binary does carry the console assets it serves — a source checkout is
+not required at runtime. A WebKit-free console transport is tracked as
+follow-up issue #54.
+
+## Building from source
+
+The CLI-only quickstart build does not compile the cockpit. A full workspace
+build, `cargo test --workspace`, `scripts/verify.sh`, or
+`cargo build -p vallum-gui` needs Node/npm for the Vite UI plus the WebKitGTK
+development files. On Debian/Ubuntu:
+
+```sh
+sudo apt install -y --no-install-recommends \
+  libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev \
+  libjavascriptcoregtk-4.1-dev libxdo-dev librsvg2-dev \
+  libayatana-appindicator3-dev patchelf
+```
+
+Then:
+
+```sh
+cd crates/vallum-gui/ui
+npm ci --no-audit --no-fund
+npm run build
+cd ../../..
+cargo build --release -p vallum-gui
+```
+
 <p align="center">
   <img src="../assets/vallum-gui-cockpit.png" alt="Vallum GUI Operations Cockpit" width="100%">
 </p>

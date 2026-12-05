@@ -305,9 +305,9 @@ def _migrate_v6(conn):
     """v6 → v7: accounts.token becomes the sha256 digest of the account
     number. The number is a bearer credential; at rest it was the one
     plaintext secret in a file that also sits inside backups and admin
-    dumps. Plaintext numbers are 32 hex chars (token_hex(16)), digests are
-    64 — the length test makes the pass idempotent and per-row, so a crash
-    mid-update retries only what is left. One transaction, like _migrate_v2.
+    dumps. At the v6 schema this migration reads, plaintext numbers are 32 hex
+    chars (token_hex(16)); digests are 64 — the length test makes the pass
+    idempotent and per-row, so a crash mid-update retries only what is left. One transaction, like _migrate_v2.
     """
     rows = conn.execute(
         "SELECT id, token FROM accounts WHERE length(token) != 64").fetchall()
@@ -1066,7 +1066,7 @@ class Desk:
             oip1_token = validate_oip1_account(oip1_raw)
             if oip1_token is None:
                 return 400, {
-                    "error": "oip1_account must be a 64-hex-character OIP-1 blind service hash (`origin account --json`)"
+                    "error": "oip1_account must be a 64-hex-character OIP-1 blind service hash (`origin account --blind-only`)"
                 }
         if body.get("name"):
             # The old shape (code + device name) is refused, not silently
@@ -2639,7 +2639,7 @@ code on your account page skips any wait.</li>
 <form method="post" action="/signup">
 {code_field}
 <details class="oip1"><summary>advanced: bring an Origin account</summary>
-<label>OIP-1 blind service hash (<code>origin account --json</code>) — optional,
+<label>OIP-1 blind service hash (<code>origin account --blind-only</code>) — optional,
 replaces the generated number<br><input name="oip1_account" pattern="[0-9a-fA-F]{{64}}"
 title="64 hex characters" autocomplete="off"></label><br><br></details>
 <button>Create my account</button>

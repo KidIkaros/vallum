@@ -45,6 +45,13 @@ cargo build --release -p vallum -p vallum-quick
 sudo ./scripts/install.sh --local --install-only
 ```
 
+A source build needs `git` and a Rust toolchain; with rustup, the repository's
+`rust-toolchain.toml` selects the pinned toolchain automatically. The two
+packages above install the CLI, daemon and TUI. The desktop cockpit is optional
+on a source install: build it separately after installing the WebKitGTK
+development packages listed in [`gui.md`](gui.md#building-from-source), or use
+the release installer, which already carries the cockpit.
+
 `--install-only` puts the binaries, units, man pages and completions in place and
 stops. Without it the installer goes on to prepare the host as a server. Either
 way the release signature is verified before anything is installed; `--package
@@ -118,7 +125,7 @@ prints all four in this order:
 # that port must be open in the cloud security group as well as on the host -
 # for the enrolment only.
 sudo vallum peer invite laptop
-sudo vallum join vallum1-join:<host>:<port>/<name>/<id>/<token>/<fp>
+sudo vallum join -    # paste the ticket on stdin; do not put it in argv/history
 # The desk's `vallum://join?ticket=…&account=…&desk=…` URI unwraps the same
 # way — paste the whole link instead of extracting the ticket by hand.
 

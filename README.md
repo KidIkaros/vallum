@@ -280,7 +280,7 @@ crates/
   vallum/                   Daemon, CLI, enrolment responder, UAPI socket, TUI
   vallum-gui/               Tauri desktop app & localhost web console (React + Vite)
 docs/
-  adr/                      Architectural Decision Records (0001..0026)
+  adr/                      Architectural Decision Records
   deployment/               Server, client, site-to-site, automation, troubleshooting
   proof/                    Cryptographic proofs, DoS models, fuzzing reports
 scripts/
@@ -298,7 +298,7 @@ scripts/
 | 4 | ✅ | NDP firewall rules, `lockdown` policy, early-boot guard, content-blocker resolvers |
 | 5 | ✅ | Client `tcp_upgrade` dial, envelope `HandshakeFilter`, keepalive jitter |
 | 6 | ✅ | Handshake TLV/`mac1` filter, daemon-seeded timer jitter, 100-packet burst replay, loopback DNS proxy |
-| Next | 🚧 | TLS/QUIC `DATAGRAM` & Shadowsocks carriers, active leak traceroute, multihop |
+| Next | 🚧 | `auto` fanout across tls/quic/ss, active leak traceroute, multihop |
 
 Full detail in [`docs/roadmap.md`](docs/roadmap.md).
 
