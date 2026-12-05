@@ -1133,10 +1133,24 @@ pub fn serve(config_path: &Path) -> Result<(), Error> {
         .clone()
         .unwrap_or_else(|| "vallum0".to_owned());
 
-    let socket = UdpSocket::bind(("0.0.0.0", port)).map_err(|source| Error::IoPath {
-        action: "bind the enrolment port",
-        path: PathBuf::from(format!("0.0.0.0:{port}")),
-        source,
+    // Dual-stack first: a server whose public endpoint is v6 — which the
+    // join instructions faithfully advertise — otherwise runs an enrolment
+    // responder no v6 client can reach, and the failure is silent on both
+    // ends (redteam reconciliation, 2026-12-05). Linux delivers v4 datagrams
+    // to a v6 wildcard socket as v4-mapped sources, which the rate limiter
+    // keys consistently, so one socket serves both families. Where v6 is
+    // disabled the bind fails — fall back to v4 and say so, because an
+    // enrolment responder that cannot start is worse than one that cannot
+    // hear v6.
+    let socket = UdpSocket::bind(("::", port)).or_else(|v6_error| {
+        UdpSocket::bind(("0.0.0.0", port)).map_err(|source| Error::IoPath {
+            action: "bind the enrolment port",
+            path: PathBuf::from(format!("0.0.0.0:{port}")),
+            source,
+        }).map(|socket| {
+            say!("ipv6 unavailable ({v6_error}); enrolment is ipv4-only");
+            socket
+        })
     })?;
     // A timeout so the cookie secret can rotate on schedule.
     socket
