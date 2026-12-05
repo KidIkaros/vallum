@@ -539,7 +539,20 @@ struct Bucket {
 /// One full initiation is ~20 fragments; a peer's first contact must fit.
 const ADMISSION_BURST: f64 = 64.0;
 /// Per source, per second, once the burst is spent.
-const ADMISSION_PER_SECOND: f64 = 50.0;
+///
+/// This budget is derived from KEM cost, not datagram cost — that inversion
+/// was a redteam high (2026-11-12). A stranger has no established session, so
+/// every datagram they can get past admission is handshake work: a minimal
+/// initiation fits one datagram, and the decapsulation it triggers costs the
+/// loop thread ~17 ms. At the old 50 pps that is 850 ms/s of one core per
+/// attacking source. Six per second caps the same source at ~100 ms/s — a
+/// tenth of a core — and is still thirty-five times the honest requirement:
+/// a rekey is ~20 fragments every two minutes (0.17 pps sustained), and even
+/// a cookie round-trip doubling that changes nothing. The burst carries the
+/// legitimate first contact; the sustained rate is sized for what a stranger
+/// can make the responder *compute*. Under load the cookie gate takes over
+/// before KEM work regardless, so this budget is the not-yet-loaded window.
+const ADMISSION_PER_SECOND: f64 = 6.0;
 /// Distinct sources tracked per generation.
 const ADMISSION_SOURCES: usize = 4096;
 /// A configured peer's allowance. Not unlimited: the exemption is keyed on the
@@ -1320,9 +1333,11 @@ mod tests {
             !admission.allow(source, 1_000),
             "past the burst, at the same instant, it must refuse"
         );
-        // A second later the refill is 50 packets.
-        let refilled = (0..50).filter(|_| admission.allow(source, 2_000)).count();
-        assert_eq!(refilled, 50, "the bucket must refill at its stated rate");
+        // A second later the refill is 6 packets: the KEM-derived rate —
+        // ~17 ms of decapsulation per accepted initiation, so 6 pps caps one
+        // attacking source at a tenth of a core (see ADMISSION_PER_SECOND).
+        let refilled = (0..6).filter(|_| admission.allow(source, 2_000)).count();
+        assert_eq!(refilled, 6, "the bucket must refill at its stated rate");
         assert!(!admission.allow(source, 2_000), "and then refuse again");
     }
 
