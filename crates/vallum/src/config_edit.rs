@@ -527,6 +527,71 @@ pub fn next_host_addresses(networks: &[IpNet], taken: &[IpNet], own: &[IpAddr]) 
     allocated
 }
 
+/// The next free host in each family, constrained to operator-supplied
+/// inclusive ranges. A family with no matching range is simply absent; the
+/// caller decides whether that is acceptable for the interface it is serving.
+#[must_use]
+pub fn next_host_addresses_in_ranges(
+    ranges: &[crate::hostnet::HostRange],
+    taken: &[IpNet],
+    own: &[IpAddr],
+) -> Vec<IpNet> {
+    let mut allocated = Vec::new();
+    for want_v6 in [false, true] {
+        let found = ranges
+            .iter()
+            .filter(|range| range.is_v6() == want_v6)
+            .find_map(|range| next_in_range(range, taken, own));
+        if let Some(found) = found {
+            allocated.push(found);
+        }
+    }
+    allocated
+}
+
+fn ip_number(address: IpAddr) -> u128 {
+    match address {
+        IpAddr::V4(ip) => u128::from(u32::from(ip)),
+        IpAddr::V6(ip) => u128::from(ip),
+    }
+}
+
+fn numbered_ip(number: u128, v6: bool) -> IpAddr {
+    if v6 {
+        IpAddr::V6(std::net::Ipv6Addr::from(number))
+    } else {
+        IpAddr::V4(std::net::Ipv4Addr::from(number as u32))
+    }
+}
+
+/// The next free host in one inclusive range. Host ranges are small by design
+/// (one account's device allowance), but the scan is still bounded so a bad
+/// hand-written range cannot turn provisioning into a scan of a `/64`.
+fn next_in_range(
+    range: &crate::hostnet::HostRange,
+    taken: &[IpNet],
+    own: &[IpAddr],
+) -> Option<IpNet> {
+    let start = ip_number(range.start());
+    let end = ip_number(range.end());
+    for offset in 0..MAX_SCAN as u128 {
+        let number = start.checked_add(offset)?;
+        if number > end {
+            break;
+        }
+        let address = numbered_ip(number, range.is_v6());
+        if own.contains(&address) {
+            continue;
+        }
+        if taken.iter().any(|prefix| prefix.contains(&address)) {
+            continue;
+        }
+        let prefix = if range.is_v6() { 128 } else { 32 };
+        return IpNet::new(address, prefix).ok();
+    }
+    None
+}
+
 /// The next free host in one network.
 fn next_in_network(network: &IpNet, taken: &[IpNet], own: &[IpAddr]) -> Option<IpNet> {
     // `IpNet::hosts()` excludes the network and broadcast addresses for IPv4
@@ -747,5 +812,23 @@ allowed_ips = [\"10.7.0.2/32\"]
         assert!(b3.exists(), "newest backup b3 should be kept");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn ranged_allocation_skips_taken_hosts_and_never_leaves_the_pool() {
+        let ranges = vec![crate::hostnet::HostRange::parse("10.7.0.10-10.7.0.12").unwrap()];
+        let taken: Vec<IpNet> = vec!["10.7.0.10/32".parse().unwrap()];
+        let own = vec!["10.7.0.1".parse().unwrap()];
+        let allocated = next_host_addresses_in_ranges(&ranges, &taken, &own);
+        assert_eq!(allocated, vec!["10.7.0.11/32".parse().unwrap()]);
+        let exhausted = next_host_addresses_in_ranges(
+            &ranges,
+            &[
+                "10.7.0.10/32".parse().unwrap(),
+                "10.7.0.11/32".parse().unwrap(),
+                "10.7.0.12/32".parse().unwrap(),
+            ],
+            &own,
+        );
+        assert!(exhausted.is_empty());
     }
 }

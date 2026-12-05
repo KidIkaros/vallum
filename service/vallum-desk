@@ -32,6 +32,7 @@ SPDX-License-Identifier: Apache-2.0
 
 import argparse
 import datetime
+import ipaddress
 import hashlib
 import json
 import os
@@ -46,7 +47,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 # ---------------------------------------------------------------- database
 
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 
 # The protocol's own reject window in seconds (`REJECT_AFTER_TIME_MS` on the
 # daemon side). Past it the session is dead by construction: a handshake older
@@ -158,6 +159,15 @@ CREATE TABLE IF NOT EXISTS connection_days (
     account_id INTEGER NOT NULL,
     day        TEXT NOT NULL,           -- UTC date a device of this account handshaked
     PRIMARY KEY (account_id, day)
+);
+CREATE TABLE IF NOT EXISTS account_slices (
+    id         INTEGER PRIMARY KEY,
+    account_id INTEGER NOT NULL REFERENCES accounts(id),
+    family     INTEGER NOT NULL,          -- 4 or 6
+    first      TEXT NOT NULL,             -- inclusive first host address
+    last       TEXT NOT NULL,             -- inclusive last host address
+    created    TEXT NOT NULL,
+    status     TEXT NOT NULL DEFAULT 'active'   -- active|retired
 );
 CREATE TABLE IF NOT EXISTS codes (
     code     TEXT PRIMARY KEY,
@@ -326,6 +336,24 @@ def _migrate_v7(conn):
             conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} INTEGER")
 
 
+def _migrate_v8(conn):
+    """v8 → v9: account tenancy gains address-slice reservations. Rows are
+    written lazily by the desk when tenancy is enabled; the migration only
+    creates the relation, so a flat server upgrades without inventing network
+    state it cannot know offline."""
+    conn.executescript("""
+        CREATE TABLE IF NOT EXISTS account_slices (
+            id         INTEGER PRIMARY KEY,
+            account_id INTEGER NOT NULL REFERENCES accounts(id),
+            family     INTEGER NOT NULL,
+            first      TEXT NOT NULL,
+            last       TEXT NOT NULL,
+            created    TEXT NOT NULL,
+            status     TEXT NOT NULL DEFAULT 'active'
+        );
+    """)
+
+
 def open_database(path):
     # Autocommit (isolation_level=None): every statement commits on its own, so
     # a code minted on one request thread is visible to the next one. With the
@@ -368,6 +396,8 @@ def open_database(path):
         _migrate_v6(conn)
     if version < 8:
         _migrate_v7(conn)
+    if version < 9:
+        _migrate_v8(conn)
     if version != SCHEMA_VERSION:
         conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
     return conn
@@ -382,7 +412,7 @@ class Daemon:
     tests pass a fake, and the production wiring passes `DaemonCli`.
     """
 
-    def mint_ticket(self, peer, public_key=None):
+    def mint_ticket(self, peer, public_key=None, pools=None):
         """Return a join ticket for `peer`.
 
         With `public_key` (the device's own public line) the ticket is
@@ -393,7 +423,7 @@ class Daemon:
         """
         raise NotImplementedError
 
-    def mint_sealed_ticket(self, peer, public_key, seal_aad):
+    def mint_sealed_ticket(self, peer, public_key, seal_aad, pools=None):
         """Device-pull (ADR-0049): mint a ticket **sealed to the device's KEM
         key** and return the invite report dict (`sealed_ticket`, `seal_aad`,
         `join`, `fingerprint`, …). The plaintext ticket never leaves the daemon
@@ -437,6 +467,21 @@ class Daemon:
         """
         raise NotImplementedError
 
+    def tenancy(self):
+        """The server's static tenancy topology: enabled flag, interface
+        networks, configured peers and map path. Implementations may return
+        `{"account_tenancy": False}` when tenancy is off or unknown; the desk
+        then keeps its legacy flat behaviour."""
+        return {"account_tenancy": False}
+
+    def apply_tenancy(self, map_path):
+        """Converge host forwarding to the tenancy map at `map_path`."""
+        return None
+
+
+class TenancyCapacity(RuntimeError):
+    """The service networks have no contiguous slice left for this account."""
+
 
 class DaemonCli(Daemon):
     """The daemon, reached only through its own CLI."""
@@ -457,7 +502,7 @@ class DaemonCli(Daemon):
             raise RuntimeError(f"vallum {' '.join(args[:2])}: {out.stderr.strip()[:200]}")
         return out.stdout
 
-    def mint_ticket(self, peer, public_key=None):
+    def mint_ticket(self, peer, public_key=None, pools=None):
         """The ticket as a field, not a line to scrape.
 
         `peer invite --json` is the machine interface (ADR-0013/ADR-0044); a
@@ -469,6 +514,8 @@ class DaemonCli(Daemon):
         args = ["peer", "invite", peer, "--json"]
         if public_key:
             args += ["--public-key", public_key]
+        for pool in pools or []:
+            args += ["--pool", pool]
         out = self._run(*args)
         try:
             invite = json.loads(out)
@@ -481,12 +528,14 @@ class DaemonCli(Daemon):
             raise RuntimeError("invite produced no join ticket — refusing to hand out a placeholder")
         return ticket
 
-    def mint_sealed_ticket(self, peer, public_key, seal_aad):
+    def mint_sealed_ticket(self, peer, public_key, seal_aad, pools=None):
         """The sealed-ticket report (ADR-0049). `--seal-aad` makes the daemon seal
         the ticket to the device's public-line KEM key and emit `sealed_ticket`
         instead of the plaintext ticket; the desk relays only the ciphertext."""
         args = ["peer", "invite", peer, "--json",
                 "--public-key", public_key, "--seal-aad", seal_aad]
+        for pool in pools or []:
+            args += ["--pool", pool]
         out = self._run(*args)
         try:
             invite = json.loads(out)
@@ -495,6 +544,27 @@ class DaemonCli(Daemon):
         if not isinstance(invite, dict) or not invite.get("sealed_ticket"):
             raise RuntimeError("invite produced no sealed ticket — refusing to hand out a placeholder")
         return invite
+
+    def tenancy(self):
+        """The server's static tenancy topology, from `vallum tenancy inspect`.
+
+        This override is the whole point of the CLI port: the base class's
+        conservative default (`{"account_tenancy": False}`) is what an
+        implementation returns when it cannot know — if this method is ever
+        shadowed the desk silently enrols flat on a tenancy-enabled server,
+        which is exactly the failure the netns lab caught.
+        """
+        out = self._run("tenancy", "inspect")
+        try:
+            report = json.loads(out)
+        except json.JSONDecodeError as error:
+            raise RuntimeError(f"tenancy inspect JSON did not parse: {error}") from error
+        if not isinstance(report, dict):
+            raise RuntimeError("tenancy inspect did not produce an object")
+        return report
+
+    def apply_tenancy(self, map_path):
+        self._run("tenancy", "apply", "--map", map_path, "--json")
 
     def counters(self):
         """peer name → bytes used, from the daemon's JSON snapshot.
@@ -724,6 +794,251 @@ class Desk:
             self.db.execute(
                 "INSERT INTO peers (account_id, peer, label, created, status) "
                 "VALUES (?,?,?,?,?)", (account_id, peer, label, self._now(), "active"))
+
+    # -- account tenancy -------------------------------------------------
+
+    @staticmethod
+    def _tenancy_map_path(config_path):
+        """The sibling state file `vallum tenancy` converges from."""
+        stem, _ = os.path.splitext(config_path)
+        return stem + ".tenancy.json"
+
+    @staticmethod
+    def _ip(text):
+        return ipaddress.ip_address(str(text))
+
+    @staticmethod
+    def _ipnum(text):
+        return int(ipaddress.ip_address(str(text)))
+
+    @staticmethod
+    def _range_capacity(first, last):
+        return int(ipaddress.ip_address(last)) - int(ipaddress.ip_address(first)) + 1
+
+    def _slice_rows(self, account_id=None):
+        with self.lock:
+            if account_id is None:
+                return self.db.execute(
+                    "SELECT * FROM account_slices WHERE status='active'").fetchall()
+            return self.db.execute(
+                "SELECT * FROM account_slices WHERE account_id=? AND status='active'",
+                (account_id,)).fetchall()
+
+    @staticmethod
+    def _overlap(a_first, a_last, b_first, b_last):
+        return a_first <= b_last and b_first <= a_last
+
+    @staticmethod
+    def _peer_prefix_range(text):
+        """Inclusive integer range a configured `allowed_ips` entry occupies."""
+        network = ipaddress.ip_network(str(text), strict=False)
+        return int(network.network_address), int(network.broadcast_address), network.version
+
+    def _reserved_intervals(self, tenancy, exclude_peers=None):
+        """Everything new slices must not overlap: existing slices, configured
+        peer prefixes, and the server's own interface addresses."""
+        reserved = {4: [], 6: []}
+        exclude_peers = set(exclude_peers or [])
+        for row in self._slice_rows():
+            first, last = self._ipnum(row["first"]), self._ipnum(row["last"])
+            reserved[row["family"]].append((first, last))
+        for peer in tenancy.get("peers", []) or []:
+            if peer.get("name") in exclude_peers:
+                continue
+            for prefix in peer.get("allowed_ips", []) or []:
+                try:
+                    first, last, version = self._peer_prefix_range(prefix)
+                except ValueError:
+                    continue
+                reserved[version].append((first, last))
+        for address in tenancy.get("addresses", []) or []:
+            try:
+                interface = ipaddress.ip_interface(address)
+            except ValueError:
+                continue
+            number = int(interface.ip)
+            reserved[interface.version].append((number, number))
+        for version in (4, 6):
+            reserved[version].sort()
+        return reserved
+
+    @staticmethod
+    def _network_bounds(address):
+        interface = ipaddress.ip_interface(address)
+        network = interface.network
+        first = int(network.network_address)
+        last = int(network.broadcast_address)
+        if network.version == 4 and network.prefixlen <= 30:
+            first += 1
+            last -= 1
+        elif network.version == 6 and network.prefixlen < 128:
+            # Mirrors the daemon allocator: the subnet-router address is not a peer.
+            first += 1
+        return first, last, network.version
+
+    def _find_free_slice(self, address, size, reserved):
+        first, last, version = self._network_bounds(address)
+        if size <= 0 or first + size - 1 > last:
+            return None
+        intervals = sorted(reserved[version])
+        candidate = first
+        while candidate + size - 1 <= last:
+            end = candidate + size - 1
+            collision = None
+            for start, stop in intervals:
+                if stop < candidate:
+                    continue
+                if start > end:
+                    break
+                collision = (start, stop)
+                break
+            if collision is None:
+                return candidate, end, version
+            candidate = collision[1] + 1
+        return None
+
+    def _adopt_existing_peer_slices(self, account, tenancy, reserved):
+        """Bring pre-tenancy peers under the account's forwarding group without
+        renumbering them. Each existing allowed prefix becomes a range the account
+        owns; new capacity is then allocated contiguously around those facts."""
+        configured = {peer.get("name"): peer for peer in tenancy.get("peers", []) or []}
+        for peer_name in self._peers_of(account):
+            configured_peer = configured.get(peer_name)
+            if not configured_peer:
+                continue
+            for prefix in configured_peer.get("allowed_ips", []) or []:
+                try:
+                    first, last, version = self._peer_prefix_range(prefix)
+                except ValueError:
+                    continue
+                own_rows = [row for row in self._slice_rows(account["id"])
+                            if row["family"] == version]
+                covered = False
+                for row in own_rows:
+                    row_first, row_last = self._ipnum(row["first"]), self._ipnum(row["last"])
+                    if row_first <= first and last <= row_last:
+                        covered = True
+                        break
+                    if self._overlap(first, last, row_first, row_last):
+                        raise RuntimeError(
+                            f"tenancy migration collision: {peer_name}'s {prefix} partly "
+                            f"overlaps slice {row['first']}-{row['last']}")
+                if covered:
+                    continue
+                collision = any(
+                    self._overlap(first, last, start, stop)
+                    for start, stop in reserved[version]
+                )
+                if collision:
+                    raise RuntimeError(
+                        f"tenancy migration collision: {peer_name}'s {prefix} overlaps "
+                        "another account's slice")
+                first_text = str(ipaddress.ip_address(first))
+                last_text = str(ipaddress.ip_address(last))
+                self.db.execute(
+                    "INSERT INTO account_slices (account_id, family, first, last, created, status) "
+                    "VALUES (?,?,?,?,?, 'active')",
+                    (account["id"], version, first_text, last_text, self._now()))
+                reserved[version].append((first, last))
+                reserved[version].sort()
+
+    def _write_tenancy_map(self, path):
+        """Write the complete desired forwarding map atomically. Only active
+        accounts appear: expiry or revocation removes forwarding permission at
+        the next convergence while the slice rows remain as audit/reservations."""
+        rows = self.db.execute(
+            "SELECT s.account_id, s.family, s.first, s.last "
+            "FROM account_slices s JOIN accounts a ON a.id=s.account_id "
+            "WHERE s.status='active' AND a.status='active' "
+            "ORDER BY s.account_id, s.family, s.first").fetchall()
+        groups = {}
+        for row in rows:
+            groups.setdefault(str(row["account_id"]), []).append(
+                f"{row['first']}-{row['last']}")
+        document = {
+            "version": 1,
+            "groups": [{"name": name, "ranges": ranges}
+                       for name, ranges in sorted(groups.items(), key=lambda item: int(item[0]))]
+        }
+        directory = os.path.dirname(path)
+        if directory:
+            os.makedirs(directory, exist_ok=True)
+        temporary = path + ".tmp"
+        with open(temporary, "w") as handle:
+            json.dump(document, handle, indent=2, sort_keys=True)
+            handle.write("\n")
+        os.chmod(temporary, 0o600)
+        os.replace(temporary, path)
+
+    def _tenancy_pools(self, account):
+        """Ensure `account` has slice capacity for its device allowance and
+        return the pool arguments its next enrolment must carry.
+
+        `None` means tenancy is off and the legacy flat allocator applies. The
+        allocation itself is desk state, but the daemon remains the authority
+        that actually consumes it: the ranges travel inside the invite and the
+        responder's normal overlap/capacity enforcement allocates within them.
+        """
+        tenancy = self.daemon.tenancy()
+        if not tenancy.get("account_tenancy"):
+            return None
+        if tenancy.get("client_isolation"):
+            raise RuntimeError("server config enables both client_isolation and account_tenancy")
+        addresses = tenancy.get("addresses", []) or []
+        if not addresses:
+            raise RuntimeError("tenancy inspect reported no interface networks")
+        allowance = (account["device_cap"] if account["device_cap"] is not None
+                     else self.config.device_cap)
+        map_path = tenancy.get("map_path") or self._tenancy_map_path(self.config.config)
+        with self.lock:
+            reserved = self._reserved_intervals(tenancy, exclude_peers=self._peers_of(account))
+            self._adopt_existing_peer_slices(account, tenancy, reserved)
+            for address in addresses:
+                try:
+                    _, _, version = self._network_bounds(address)
+                except ValueError as error:
+                    raise RuntimeError(f"tenancy inspect reported a bad network {address}: {error}")
+                current = sum(
+                    self._range_capacity(row["first"], row["last"])
+                    for row in self._slice_rows(account["id"])
+                    if row["family"] == version)
+                needed = allowance - current
+                if needed <= 0:
+                    continue
+                found = None
+                for candidate_network in addresses:
+                    try:
+                        bounds = self._network_bounds(candidate_network)
+                    except ValueError:
+                        continue
+                    if bounds[2] != version:
+                        continue
+                    found = self._find_free_slice(candidate_network, needed, reserved)
+                    if found:
+                        break
+                if not found:
+                    raise TenancyCapacity(
+                        f"the IPv{version} service network has no contiguous {needed}-address "
+                        "account slice left")
+                first, last, _ = found
+                first_text = str(ipaddress.ip_address(first))
+                last_text = str(ipaddress.ip_address(last))
+                self.db.execute(
+                    "INSERT INTO account_slices (account_id, family, first, last, created, status) "
+                    "VALUES (?,?,?,?,?, 'active')",
+                    (account["id"], version, first_text, last_text, self._now()))
+                reserved[version].append((first, last))
+                reserved[version].sort()
+            rows = self._slice_rows(account["id"])
+            if not rows:
+                raise RuntimeError("account tenancy produced no address slice")
+            self._write_tenancy_map(map_path)
+        # The nft convergence is a host operation, not database state. It runs
+        # after the reservation transaction; failure is loud and enrolment is
+        # refused rather than silently minting a device whose forwarding group
+        # the host does not know.
+        self.daemon.apply_tenancy(map_path)
+        return [f"{row['first']}-{row['last']}" for row in rows]
 
     # -- signup ---------------------------------------------------------
 
@@ -1089,6 +1404,12 @@ class Desk:
                                           "queued accounts itself when room frees"}
                 return 403, {"error": f"account is {account['status']} — "
                                       "devices can only join an active account"}
+        try:
+            pools = self._tenancy_pools(account)
+        except TenancyCapacity as error:
+            return 503, {"error": str(error)}
+        except RuntimeError as error:
+            return 502, {"error": f"account tenancy could not converge: {error}"}
         daemon_peers = self._daemon_peers()
         with self.lock:
             live = self._live_device_count(account, daemon_peers)
@@ -1113,9 +1434,16 @@ class Desk:
         try:
             if seal:
                 seal_aad = f"{account['id']}||{public_key}"
-                sealed_report = self.daemon.mint_sealed_ticket(peer, public_key, seal_aad)
+                if pools:
+                    sealed_report = self.daemon.mint_sealed_ticket(
+                        peer, public_key, seal_aad, pools=pools)
+                else:
+                    sealed_report = self.daemon.mint_sealed_ticket(peer, public_key, seal_aad)
             else:
-                ticket = self.daemon.mint_ticket(peer, public_key=public_key)
+                if pools:
+                    ticket = self.daemon.mint_ticket(peer, public_key=public_key, pools=pools)
+                else:
+                    ticket = self.daemon.mint_ticket(peer, public_key=public_key)
         except RuntimeError as error:
             with self.lock:
                 # Tombstone, not delete: the row keeps the audit trail and

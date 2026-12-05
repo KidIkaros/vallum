@@ -461,6 +461,14 @@ pub struct Interface {
     /// a client config may carry it, but nothing on the client enforces it.
     #[serde(default)]
     pub client_isolation: Option<bool>,
+    /// Permit tunnel-to-tunnel forwarding only inside per-account address
+    /// slices. The desk owns the slices; the host plan compiles its tenancy
+    /// map into the same forward chain `client_isolation` uses. This is the
+    /// service mode: stranger accounts are isolated without breaking the
+    /// devices of one account from reaching each other. It conflicts with
+    /// `client_isolation`, which is the all-or-nothing legacy mode.
+    #[serde(default)]
+    pub account_tenancy: Option<bool>,
     /// A Unix socket to serve the control UAPI on.
     ///
     /// Absent means no control plane. The socket is `0600`; a relative path is
@@ -1360,6 +1368,15 @@ mod tests {
         assert!(!valid_account_token(""));
         assert!(!valid_account_token(&"A".repeat(32)));
         assert!(!valid_account_token(&"g".repeat(32)));
+    }
+
+    #[test]
+    fn account_tenancy_is_opt_in_and_absent_means_flat() {
+        let base = "[interface]\nname = \"vallum0\"\nprivate_key = \"k\"\n";
+        let absent: Config = toml::from_str(base).unwrap();
+        assert_eq!(absent.interface.account_tenancy, None);
+        let on: Config = toml::from_str(&format!("{base}account_tenancy = true\n")).unwrap();
+        assert_eq!(on.interface.account_tenancy, Some(true));
     }
 
     #[test]

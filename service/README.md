@@ -89,6 +89,26 @@ account number enrols nothing. Redeem it with `vallum join '<ticket>'
 unpinned — the web account page's path, where the client generates its
 key at join time. The response's `pinned` field says which was minted.
 
+**Account tenancy** (ADR-0056) is the opt-in service shape, enabled with
+`vallum server init --account-tenancy` (persisted as `[interface]
+account_tenancy`; it conflicts with `--client-isolation`, the older
+all-or-nothing model). On a tenancy-enabled server the desk carves each
+account a contiguous **slice** of the service prefix, sized to its device
+allowance, at its first enrolment. The slice travels inside the join
+ticket as opaque allocation pools — the daemon and the responder never
+learn what an account is (ADR-0044 holds) — and the desk writes a tenancy
+map (`<config-stem>.tenancy.json`) that `vallum tenancy apply` compiles
+into the host's forwarding rules: same-slice traffic is accepted before
+the blanket tunnel-to-tunnel drop. The result: a user's devices reach
+each other through the hub, another account's devices cannot, and server
+plus WAN forwarding are never disturbed. Accounts enrolled before tenancy
+was enabled are adopted in place — the slice is carved around their live
+addresses, nothing is renumbered, nobody re-enrols. Deleting the map
+fails closed at the next apply: tunnel-to-tunnel traffic drops while WAN
+keeps working. `scripts/accept-tenancy.sh` exercises the whole chain in
+network namespaces — signup, pinned tickets, slice allocation, intra
+reachability, cross silence, WAN preservation, convergence both ways.
+
 A **plan** is data on the account row: `plan` label, `expires`,
 `bytes_cap`, `status`. A **code** may carry a plan payload — minted with
 `--days/--bytes/--plan` — which a signup lands instead of the trial, or a

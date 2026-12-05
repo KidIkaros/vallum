@@ -378,12 +378,20 @@ pub struct InitArgs {
     #[arg(long, default_value = "post-lattice-dual", value_name = "ID")]
     pub suite: String,
 
-    /// Drop tunnel-to-tunnel forwarding between peers (service tenancy).
-    /// The default is flat: peers reach each other (personal tenancy).
-    /// Persisted as `[interface] client_isolation`; on a re-run the config
-    /// is the source of truth, so toggle it there and re-run `server init`.
+    /// Drop ALL tunnel-to-tunnel forwarding between peers — the
+    /// all-or-nothing service mode. The default is flat: peers reach each
+    /// other (personal tenancy). For per-account slices use
+    /// `--account-tenancy` instead; the two conflict. Persisted as
+    /// `[interface] client_isolation`; on a re-run the config is the source
+    /// of truth, so toggle it there and re-run `server init`.
     #[arg(long)]
     pub client_isolation: bool,
+
+    /// Permit tunnel-to-tunnel forwarding only inside per-account address
+    /// slices. Persisted as `[interface] account_tenancy`; the desk writes
+    /// the tenancy map this mode compiles. Conflicts with `--client-isolation`.
+    #[arg(long)]
+    pub account_tenancy: bool,
 
     /// A DNS server to push to clients through `[quick]`. Repeatable.
     #[arg(long, value_name = "ADDR")]
@@ -440,6 +448,7 @@ struct Report {
     firewall: &'static str,
     host_steps: Vec<String>,
     client_isolation: bool,
+    account_tenancy: bool,
     service: String,
     control: Option<String>,
     next: String,
@@ -519,6 +528,13 @@ pub(crate) fn init(args: &InitArgs) -> Result<(), Error> {
     // The endpoint is computed before the config is written so `write_config`
     // can persist it as `public_endpoint`: every `peer add --bundle-out` then
     // reuses the address the operator chose instead of re-detecting it.
+    if args.client_isolation && args.account_tenancy {
+        return Err(Error::Usage(
+            "--client-isolation and --account-tenancy are different tenancy models; choose one"
+                .to_owned(),
+        ));
+    }
+
     let endpoint = args
         .endpoint
         .clone()
@@ -535,8 +551,8 @@ pub(crate) fn init(args: &InitArgs) -> Result<(), Error> {
         key_created,
         endpoint.as_deref(),
     )?;
-    let isolation = isolation_setting(args, config_created)?;
-    if isolation && args.no_nat && !args.no_host {
+    let (isolation, account_tenancy) = tenancy_settings(args, config_created)?;
+    if (isolation || account_tenancy) && args.no_nat && !args.no_host {
         // The drop chain is installed with the NAT table; skipping the table
         // would persist the flag and enforce nothing. `--no-host` is exempt
         // on purpose: it claims NO host change at all (config and service
@@ -544,12 +560,12 @@ pub(crate) fn init(args: &InitArgs) -> Result<(), Error> {
         // re-run. `--no-nat` is different — it applies the rest of the host
         // plan while omitting the one piece isolation lives in.
         return Err(Error::Precondition(
-            "client_isolation is installed with the NAT table, which --no-nat skips; \
-             drop --no-nat, or turn client_isolation off"
+            "tenancy filtering is installed with the NAT table, which --no-nat skips; \
+             drop --no-nat, or turn tenancy filtering off"
                 .to_owned(),
         ));
     }
-    if isolation {
+    if isolation || account_tenancy {
         // The name is about to be embedded in an nft script run as root; the
         // kernel would reject a bad interface name later, but the firewall
         // write happens first. Apply the kernel's own limits here (the same
@@ -589,11 +605,18 @@ pub(crate) fn init(args: &InitArgs) -> Result<(), Error> {
             }
         }
         if !args.no_nat {
-            steps.extend(hostnet::plan_nat(
-                &v4,
-                &v6,
-                isolation.then_some(interface.as_str()),
-            ));
+            let tenancy = if account_tenancy {
+                let map = crate::commands::tenancy::load_map_for_config(&args.config, None)?;
+                Some((
+                    interface.as_str(),
+                    hostnet::ForwardingTenancy::Account(map.ranges()),
+                ))
+            } else if isolation {
+                Some((interface.as_str(), hostnet::ForwardingTenancy::Isolated))
+            } else {
+                None
+            };
+            steps.extend(hostnet::plan_nat_with_tenancy(&v4, &v6, tenancy));
         }
     }
     let host_steps = hostnet::apply(&steps, args.dry_run)?;
@@ -632,6 +655,7 @@ pub(crate) fn init(args: &InitArgs) -> Result<(), Error> {
             firewall: host.firewall.as_str(),
             host_steps,
             client_isolation: isolation,
+            account_tenancy,
             service: service.clone(),
             control: reachable.map(|_| control_path.display().to_string()),
             next,
@@ -789,30 +813,48 @@ fn key_path_for(config: &Path, directory: &Path) -> PathBuf {
     directory.join(format!("{stem}.key"))
 }
 
-/// Whether the host plan should drop peer-to-peer forwarding.
+/// Whether the host plan filters peer-to-peer forwarding, and how.
 ///
-/// At creation the flag decides and is persisted. On a re-run the config is
+/// At creation the flags decide and are persisted. On a re-run the config is
 /// the source of truth — `server init` converges the host to the file, so the
-/// operator toggles `client_isolation` there and re-runs. Passing the flag
-/// against a preserved config that disagrees is refused: silently ignoring it
-/// would break the flag's promise, and silently applying it would leave the
-/// file and the host disagreeing. `--force` is the explicit exception: it
-/// recreates the config from the flags (as it does for every field), so the
-/// flag decides again and the host converges to the rewritten file.
-fn isolation_setting(args: &InitArgs, config_created: bool) -> Result<bool, Error> {
+/// operator toggles tenancy there and re-runs. Passing a flag against a
+/// preserved config that disagrees is refused rather than silently diverging.
+/// `--force` recreates the config from the flags, as it does for every field.
+fn tenancy_settings(args: &InitArgs, config_created: bool) -> Result<(bool, bool), Error> {
+    if args.client_isolation && args.account_tenancy {
+        return Err(Error::Usage(
+            "--client-isolation and --account-tenancy are different tenancy models; choose one"
+                .to_owned(),
+        ));
+    }
     if config_created {
-        return Ok(args.client_isolation);
+        return Ok((args.client_isolation, args.account_tenancy));
     }
     let config = Config::load(&args.config)?;
-    let on = config.interface.client_isolation.unwrap_or(false);
-    if args.client_isolation && !on {
+    let isolation = config.interface.client_isolation.unwrap_or(false);
+    let account = config.interface.account_tenancy.unwrap_or(false);
+    if isolation && account {
+        return Err(Error::Invalid {
+            path: args.config.clone(),
+            what: "client_isolation and account_tenancy are both true; choose one tenancy model"
+                .to_owned(),
+        });
+    }
+    if args.client_isolation && !isolation {
         return Err(Error::Precondition(format!(
             "{} already exists with client_isolation off; set `client_isolation = true` \
              in it (or re-init with --force) — the config is the source of truth",
             args.config.display()
         )));
     }
-    Ok(on)
+    if args.account_tenancy && !account {
+        return Err(Error::Precondition(format!(
+            "{} already exists with account_tenancy off; set `account_tenancy = true` \
+             in it (or re-init with --force) — the config is the source of truth",
+            args.config.display()
+        )));
+    }
+    Ok((isolation, account))
 }
 
 fn write_config(
@@ -869,9 +911,13 @@ fn write_config(
     // failure `verify-remote.sh` caught live). See ADR-0020.
     body.push_str("forward = true\n");
     if args.client_isolation {
-        // Service tenancy (ADR-0047): strangers on one server must not reach
-        // each other. Absent means the flat personal default.
+        // Legacy all-or-nothing service isolation. Absent means flat.
         body.push_str("client_isolation = true\n");
+    }
+    if args.account_tenancy {
+        // Account slices are written by the desk into the sibling tenancy map;
+        // this flag tells the host plan to compile that map.
+        body.push_str("account_tenancy = true\n");
     }
     if let Some(endpoint) = public_endpoint {
         body.push_str(&format!("public_endpoint = \"{endpoint}\"\n"));
@@ -1319,6 +1365,7 @@ mod tests {
             force: false,
             json: false,
             client_isolation: false,
+            account_tenancy: false,
         };
         self::init(&args).unwrap();
         assert!(!config.exists());
@@ -1351,6 +1398,7 @@ mod tests {
             force: false,
             json: false,
             client_isolation: false,
+            account_tenancy: false,
         };
         self::init(&args).unwrap();
         let loaded = Config::load(&config).unwrap();
@@ -1435,6 +1483,7 @@ mod tests {
             force: false,
             json: false,
             client_isolation: flag,
+            account_tenancy: false,
         }
     }
 
@@ -1468,13 +1517,17 @@ mod tests {
         // Created with isolation on; the operator later re-runs init without
         // the flag. The config is the source of truth: the host stays isolated.
         self::init(&isolation_args(config.clone(), true)).unwrap();
-        assert!(isolation_setting(&isolation_args(config.clone(), false), false).unwrap());
+        assert!(
+            tenancy_settings(&isolation_args(config.clone(), false), false)
+                .unwrap()
+                .0
+        );
         // And the reverse: a flat config re-run with the flag is refused, not
         // silently applied (host) or silently ignored (flag) — the two stores
         // must not diverge.
         let flat = dir.join("flat.toml");
         self::init(&isolation_args(flat.clone(), false)).unwrap();
-        let error = isolation_setting(&isolation_args(flat.clone(), true), false).unwrap_err();
+        let error = tenancy_settings(&isolation_args(flat.clone(), true), false).unwrap_err();
         let message = error.to_string();
         assert!(message.contains("client_isolation"), "{message}");
         assert!(message.contains("flat.toml"), "{message}");
@@ -1485,8 +1538,16 @@ mod tests {
     fn at_creation_the_flag_decides() {
         let dir = std::env::temp_dir().join(format!("vallum-iso-{}-d", std::process::id()));
         let config = dir.join("vallum0.toml");
-        assert!(isolation_setting(&isolation_args(config.clone(), true), true).unwrap());
-        assert!(!isolation_setting(&isolation_args(config, false), true).unwrap());
+        assert!(
+            tenancy_settings(&isolation_args(config.clone(), true), true)
+                .unwrap()
+                .0
+        );
+        assert!(
+            !tenancy_settings(&isolation_args(config, false), true)
+                .unwrap()
+                .0
+        );
     }
 
     #[test]

@@ -508,6 +508,94 @@ fn plan_active_firewall(state: &HostState, port: u16, interface: &str) -> Vec<Ho
     }
 }
 
+/// One inclusive host-address range, as the tenancy map and enrolment pools
+/// express it (`10.7.0.10-10.7.0.14`). A range is allocation policy, not a
+/// subnet: every address in it is usable host space, including what would be
+/// network or broadcast addresses inside a real CIDR block.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostRange {
+    start: std::net::IpAddr,
+    end: std::net::IpAddr,
+}
+
+impl HostRange {
+    /// Parse `START-END`. Both addresses must be one family and ordered.
+    pub fn parse(text: &str) -> Result<Self, Error> {
+        let Some((start, end)) = text.split_once('-') else {
+            return Err(Error::Usage(format!(
+                "`{text}` is not an address range (expected START-END, e.g. 10.7.0.10-10.7.0.14)"
+            )));
+        };
+        let start: std::net::IpAddr = start.trim().parse().map_err(|error| {
+            Error::Usage(format!("`{text}` has an invalid range start: {error}"))
+        })?;
+        let end: std::net::IpAddr = end
+            .trim()
+            .parse()
+            .map_err(|error| Error::Usage(format!("`{text}` has an invalid range end: {error}")))?;
+        if start.is_ipv4() != end.is_ipv4() {
+            return Err(Error::Usage(format!(
+                "`{text}` mixes address families; one range stays inside one family"
+            )));
+        }
+        if ip_number(start) > ip_number(end) {
+            return Err(Error::Usage(format!(
+                "`{text}` is backwards; the range end must not precede its start"
+            )));
+        }
+        Ok(Self { start, end })
+    }
+
+    #[must_use]
+    pub fn start(&self) -> std::net::IpAddr {
+        self.start
+    }
+    #[must_use]
+    pub fn end(&self) -> std::net::IpAddr {
+        self.end
+    }
+    #[must_use]
+    pub fn is_v6(&self) -> bool {
+        self.start.is_ipv6()
+    }
+    #[must_use]
+    pub fn contains(&self, address: std::net::IpAddr) -> bool {
+        address.is_ipv4() == self.start.is_ipv4()
+            && ip_number(self.start) <= ip_number(address)
+            && ip_number(address) <= ip_number(self.end)
+    }
+    #[must_use]
+    pub fn overlaps(&self, other: &Self) -> bool {
+        self.is_v6() == other.is_v6()
+            && ip_number(self.start) <= ip_number(other.end)
+            && ip_number(other.start) <= ip_number(self.end)
+    }
+    /// The nft spelling of the range.
+    #[must_use]
+    pub fn nft(&self) -> String {
+        format!("{}-{}", self.start, self.end)
+    }
+}
+
+fn ip_number(address: std::net::IpAddr) -> u128 {
+    match address {
+        std::net::IpAddr::V4(ip) => u128::from(u32::from(ip)),
+        std::net::IpAddr::V6(ip) => u128::from(ip),
+    }
+}
+
+/// How tunnel-to-tunnel forwarding is filtered.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ForwardingTenancy {
+    /// Personal default: no tunnel-to-tunnel filter.
+    Flat,
+    /// The blunt service mode: no peer reaches any peer.
+    Isolated,
+    /// Account tenancy: peers inside one account's ranges reach each other;
+    /// every other tunnel-to-tunnel flow is dropped.
+    Account(Vec<Vec<HostRange>>),
+}
+
 /// Install the masquerade rule for the tunnel's own subnets, and — when
 /// `isolate` names the tunnel interface — drop tunnel-to-tunnel forwarding.
 ///
@@ -522,6 +610,21 @@ fn plan_active_firewall(state: &HostState, port: u16, interface: &str) -> Vec<Ho
 /// editing a single operator rule (ADR-0047, service tenancy).
 #[must_use]
 pub fn plan_nat(v4: &[IpNet], v6: &[IpNet], isolate: Option<&str>) -> Vec<HostStep> {
+    plan_nat_with_tenancy(
+        v4,
+        v6,
+        isolate.map(|interface| (interface, ForwardingTenancy::Isolated)),
+    )
+}
+
+/// `plan_nat` with the full tenancy policy. `tenancy` names both the tunnel
+/// interface and the forwarding shape; `None` is the flat personal default.
+#[must_use]
+pub fn plan_nat_with_tenancy(
+    v4: &[IpNet],
+    v6: &[IpNet],
+    tenancy: Option<(&str, ForwardingTenancy)>,
+) -> Vec<HostStep> {
     if v4.is_empty() && v6.is_empty() {
         return Vec::new();
     }
@@ -536,15 +639,41 @@ pub fn plan_nat(v4: &[IpNet], v6: &[IpNet], isolate: Option<&str>) -> Vec<HostSt
         script.push_str(&format!("    ip6 saddr {subnet} masquerade\n"));
     }
     script.push_str("  }\n");
-    if let Some(interface) = isolate {
+    if let Some((interface, tenancy)) = tenancy {
         // Entering and leaving the same tunnel interface is peer-to-peer
         // traffic; client-to-internet leaves a different interface and
         // client-to-server is input, not forward, so neither is touched.
         script.push_str("  chain forward {\n");
         script.push_str("    type filter hook forward priority filter; policy accept;\n");
-        script.push_str(&format!(
-            "    iifname \"{interface}\" oifname \"{interface}\" drop\n"
-        ));
+        match tenancy {
+            ForwardingTenancy::Flat => {}
+            ForwardingTenancy::Isolated => {
+                script.push_str(&format!(
+                    "    iifname \"{interface}\" oifname \"{interface}\" drop\n"
+                ));
+            }
+            ForwardingTenancy::Account(groups) => {
+                for group in &groups {
+                    for source in group {
+                        for destination in group {
+                            if source.is_v6() != destination.is_v6() {
+                                continue;
+                            }
+                            let keyword = if source.is_v6() { "ip6" } else { "ip" };
+                            script.push_str(&format!(
+                                "    iifname \"{interface}\" oifname \"{interface}\" \
+                                 {keyword} saddr {} {keyword} daddr {} accept\n",
+                                source.nft(),
+                                destination.nft()
+                            ));
+                        }
+                    }
+                }
+                script.push_str(&format!(
+                    "    iifname \"{interface}\" oifname \"{interface}\" drop\n"
+                ));
+            }
+        }
         script.push_str("  }\n");
     }
     script.push_str("}\n");
@@ -730,6 +859,41 @@ mod tests {
             .join("");
         assert!(text.contains("net.ipv4.ip_forward = 1"));
         assert!(text.contains("net.ipv6.conf.all.forwarding = 1"));
+    }
+
+    #[test]
+    fn account_tenancy_accepts_inside_each_slice_before_the_default_drop() {
+        let v4: Vec<IpNet> = vec!["10.7.0.0/24".parse().unwrap()];
+        let groups = vec![
+            vec![HostRange::parse("10.7.0.2-10.7.0.6").unwrap()],
+            vec![HostRange::parse("10.7.0.7-10.7.0.11").unwrap()],
+        ];
+        let steps = plan_nat_with_tenancy(
+            &v4,
+            &[],
+            Some(("vallum0", ForwardingTenancy::Account(groups))),
+        );
+        let script = steps
+            .iter()
+            .find_map(|step| match step {
+                HostStep::Run {
+                    stdin: Some(script),
+                    ..
+                } => Some(script.clone()),
+                _ => None,
+            })
+            .unwrap();
+        let alpha = "ip saddr 10.7.0.2-10.7.0.6 ip daddr 10.7.0.2-10.7.0.6 accept";
+        let beta = "ip saddr 10.7.0.7-10.7.0.11 ip daddr 10.7.0.7-10.7.0.11 accept";
+        assert!(script.contains(alpha), "{script}");
+        assert!(script.contains(beta), "{script}");
+        let drop = "iifname \"vallum0\" oifname \"vallum0\" drop";
+        assert!(script.contains(drop), "{script}");
+        assert!(script.find(alpha).unwrap() < script.find(drop).unwrap());
+        assert!(
+            !script.contains("saddr 10.7.0.2-10.7.0.6 ip daddr 10.7.0.7"),
+            "{script}"
+        );
     }
 
     #[test]

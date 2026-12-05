@@ -56,3 +56,5 @@
 | [0052](0052-enrolment-wire-versioned-suite-negotiation.md) | Enrolment wire versioned suite negotiation | accepted | 2026-12-03 |
 | [0053](0053-dual-kdf-suite-default.md) | Dual-KDF suite 0x0006 becomes the default for new keys | accepted | 2026-12-04 |
 | [0054](0054-cryptographic-suite-freeze.md) | Cryptographic suite and enrolment-wire freeze for external audit | accepted — operator ratified in-session | 2026-12-04 |
+| [0055](0055-deterministic-seed-import-for-vault-custody.md) | Deterministic seed import as the sole external key-custody ingress | accepted — operator ratified in-session | 2026-12-05 |
+| [0056](0056-account-tenancy-as-desk-owned-address-slices.md) | Account tenancy as desk-owned address slices compiled to host forwarding rules | agent default — pending operator ratification | 2026-12-05 |

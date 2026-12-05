@@ -147,6 +147,7 @@ fn invite_peer(app: &mut App, form: &super::app::Form) -> FormResult {
         pinned.clone(),
         false,
         None,
+        Vec::new(),
     ) {
         Ok(ok) => ok,
         Err(error) => {

@@ -31,6 +31,7 @@ use crate::commands::control::{syncconf_running, ApplyOutcome};
 use crate::commands::server::{detected_endpoint, listen_port, normalise_endpoint};
 use crate::config::{self, Config};
 use crate::config_edit::{self, ConfigFile, IdentityFields, PeerRecord};
+use crate::hostnet::HostRange;
 use crate::{entropy, keys, Error};
 
 #[derive(Debug, Args)]
@@ -130,6 +131,11 @@ pub struct AddArgs {
     /// The address to route to the peer. Allocated if absent.
     #[arg(long, value_name = "CIDR")]
     pub address: Option<String>,
+
+    /// Allocate inside this inclusive host range instead of the whole service
+    /// network. Repeat once per family for a dual-stack interface.
+    #[arg(long = "pool", value_name = "START-END", conflicts_with = "address")]
+    pub pools: Vec<String>,
 
     /// The prefixes routed to the peer. Defaults to the peer's address.
     #[arg(long, value_name = "LIST")]
@@ -361,6 +367,69 @@ pub fn peer(args: &PeerArgs) -> Result<(), Error> {
     }
 }
 
+/// Parse and validate allocation pools against the interface they serve.
+/// Pools are opaque to the account model: they are simply the slice of host
+/// space this enrolment may consume. A dual-stack interface needs a pool in
+/// each family, or an enrolled peer would silently receive only half its
+/// service addresses.
+fn validated_pools(texts: &[String], file: &ConfigFile) -> Result<Vec<HostRange>, Error> {
+    let mut pools = Vec::new();
+    for text in texts {
+        pools.push(HostRange::parse(text)?);
+    }
+    if pools.is_empty() {
+        return Ok(pools);
+    }
+    let networks = file.interface_addresses();
+    let own = file.own_addresses();
+    for pool in &pools {
+        if !networks.iter().any(|network| {
+            network.addr().is_ipv4() == pool.start().is_ipv4()
+                && network.contains(&pool.start())
+                && network.contains(&pool.end())
+        }) {
+            return Err(Error::Usage(format!(
+                "pool {}-{} is outside this interface's service networks",
+                pool.start(),
+                pool.end()
+            )));
+        }
+        if own.iter().any(|address| pool.contains(*address)) {
+            return Err(Error::Usage(format!(
+                "pool {}-{} contains the server's own tunnel address",
+                pool.start(),
+                pool.end()
+            )));
+        }
+    }
+    for (index, left) in pools.iter().enumerate() {
+        for right in pools.iter().skip(index + 1) {
+            if left.overlaps(right) {
+                return Err(Error::Usage(format!(
+                    "allocation pools overlap: {}-{} and {}-{}",
+                    left.start(),
+                    left.end(),
+                    right.start(),
+                    right.end()
+                )));
+            }
+        }
+    }
+    let mut families = networks
+        .iter()
+        .map(|network| network.addr().is_ipv6())
+        .collect::<std::collections::BTreeSet<_>>();
+    families.retain(|v6| !pools.iter().any(|pool| pool.is_v6() == *v6));
+    if !families.is_empty() {
+        return Err(Error::Usage(
+            "a constrained enrolment needs one pool for each interface address family; \
+             otherwise the peer would silently receive only part of the service network"
+                .to_owned(),
+        ));
+    }
+    Ok(pools)
+}
+
 /// A resolved identity for a new or rotated peer.
 struct NewIdentity {
     identity: PeerIdentity,
@@ -521,6 +590,7 @@ pub(crate) fn add_for_setup(config: &Path, name: &str, bundle_out: &Path) -> Res
         client_config_out: None,
         identity: None,
         address: None,
+        pools: Vec::new(),
         allowed_ips: None,
         endpoint: None,
         keepalive: None,
@@ -557,6 +627,11 @@ pub struct EnrollArgs {
     /// The address to route to the device. Allocated if absent.
     #[arg(long, value_name = "CIDR")]
     pub address: Option<String>,
+
+    /// Allocate inside this inclusive host range instead of the whole service
+    /// network. Repeat once per family for a dual-stack interface.
+    #[arg(long = "pool", value_name = "START-END", conflicts_with = "address")]
+    pub pools: Vec<String>,
 
     /// Send a keepalive every this many seconds.
     #[arg(long, value_name = "SECS")]
@@ -668,6 +743,7 @@ pub(crate) fn enroll_report(args: &EnrollArgs) -> Result<Enrolled, Error> {
                 client_config_out: None,
                 identity: None,
                 address: args.address.clone(),
+                pools: args.pools.clone(),
                 allowed_ips: None,
                 endpoint: None,
                 keepalive: args.keepalive,
@@ -780,6 +856,12 @@ pub struct InviteArgs {
     #[arg(long, value_name = "PRESET")]
     pub shaping: Option<String>,
 
+    /// Allocate inside this inclusive host range instead of the whole service
+    /// network. Repeat once per family for a dual-stack interface. The range
+    /// is carried inside the invite and enforced when it is redeemed.
+    #[arg(long = "pool", value_name = "START-END")]
+    pub pools: Vec<String>,
+
     /// How long the invite lives, in minutes.
     #[arg(long, value_name = "MINUTES", default_value = "15")]
     pub ttl: u64,
@@ -857,6 +939,9 @@ fn invite(args: &InviteArgs) -> Result<(), Error> {
     if let (Some(aad), Some(line)) = (&args.seal_aad, &expect) {
         validate_seal_aad(aad, line)?;
     }
+    let pools = validated_pools(&args.pools, &file)?;
+    let pool_texts: Vec<String> = pools.iter().map(HostRange::nft).collect();
+
     // Prove a responder could answer the ticket BEFORE minting it: an invite
     // that names an unreachable endpoint or an unbindable port fails silently
     // at `vallum join`, and auto-starting a responder for it opens a port
@@ -923,6 +1008,7 @@ fn invite(args: &InviteArgs) -> Result<(), Error> {
         expect.clone(),
         args.psk,
         args.shaping.clone(),
+        pool_texts,
     )?;
     let server_fingerprint = fingerprint(&server.public_line);
     let host = endpoint
@@ -1201,15 +1287,41 @@ fn add(args: &AddArgs) -> Result<(), Error> {
                 .flat_map(|peer| peer.allowed_ips.iter())
                 .filter_map(|prefix| prefix.parse().ok())
                 .collect();
-            let allocated = config_edit::next_host_addresses(&networks, &taken, &own);
-            if allocated.is_empty() {
-                return Err(Error::Usage(
-                    "the tunnel has no free address left; pass --address with one from the \
-                     tunnel's subnet, or widen the interface address"
-                        .to_owned(),
-                ));
+            let pools = validated_pools(&args.pools, &file)?;
+            if pools.is_empty() {
+                // The flat path keeps its exact legacy semantics: allocation is
+                // per network, and only a total miss is an error. A partial
+                // allocation on a dual-family interface was always possible
+                // here; tightening it is a behaviour change tenancy does not
+                // need.
+                let allocated = config_edit::next_host_addresses(&networks, &taken, &own);
+                if allocated.is_empty() {
+                    return Err(Error::Usage(
+                        "the tunnel has no free address left; pass --address with one from the \
+                         tunnel's subnet, or widen the interface address"
+                            .to_owned(),
+                    ));
+                }
+                allocated
+            } else {
+                // The pooled path is strict: `validated_pools` required a pool
+                // per interface family, so a family without a free address is a
+                // slice-exhaustion error, never a silent half-allocation.
+                let allocated = config_edit::next_host_addresses_in_ranges(&pools, &taken, &own);
+                let families = networks
+                    .iter()
+                    .map(|network| network.addr().is_ipv6())
+                    .collect::<std::collections::BTreeSet<_>>()
+                    .len();
+                if allocated.len() != families {
+                    return Err(Error::Usage(
+                        "the allocation pool has no free address in every interface family; \
+                         widen the account slice or release devices from it"
+                            .to_owned(),
+                    ));
+                }
+                allocated
             }
-            allocated
         }
     };
 
@@ -2740,6 +2852,7 @@ mod tests {
             public_key: Some(line),
             public_key_file: None,
             address: None,
+            pools: Vec::new(),
             keepalive: None,
             psk: true,
             shaping: Some("balanced".to_owned()),

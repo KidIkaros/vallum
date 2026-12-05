@@ -386,6 +386,7 @@ fn as_server(args: &SetupArgs) -> Result<(), Error> {
         // The interactive walk keeps the personal default; service isolation
         // is an explicit choice (`--client-isolation` or the config key).
         client_isolation: false,
+        account_tenancy: false,
     };
 
     if interactive && !args.dry_run {
@@ -438,6 +439,7 @@ fn as_server(args: &SetupArgs) -> Result<(), Error> {
                     public_key_file: None,
                     psk: false,
                     shaping: None,
+                    pools: Vec::new(),
                     ttl: 15,
                     seal_aad: None,
                     json: false,

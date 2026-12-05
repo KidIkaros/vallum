@@ -388,6 +388,10 @@ pub struct Invite {
     pub psk: bool,
     #[serde(default)]
     pub shaping: Option<String>,
+    /// Inclusive host ranges this invite may allocate from, one per interface
+    /// family. Empty means the legacy flat allocation behaviour.
+    #[serde(default)]
+    pub pools: Vec<String>,
 }
 
 impl Invite {
@@ -892,6 +896,7 @@ pub fn issue_invite(
     expect_public_line: Option<String>,
     psk: bool,
     shaping: Option<String>,
+    pools: Vec<String>,
 ) -> Result<(Token, String, PathBuf), Error> {
     if !valid_name(name) {
         return Err(Error::Usage(format!(
@@ -911,6 +916,7 @@ pub fn issue_invite(
         config: None,
         psk,
         shaping,
+        pools,
     };
     let dir = run_dir();
     std::fs::create_dir_all(&dir).map_err(|source| Error::IoPath {
@@ -1289,6 +1295,7 @@ impl EnrollResponderState {
             public_key: Some(hello.public_line.clone()),
             public_key_file: None,
             address: None,
+            pools: invite.pools.clone(),
             keepalive: None,
             shaping: invite.shaping.clone(),
             psk: invite.psk,
@@ -2241,6 +2248,7 @@ mod tests {
                 config: None,
                 psk: false,
                 shaping: None,
+                pools: Vec::new(),
             },
             token,
         )
@@ -2590,7 +2598,7 @@ mod tests {
 
     #[test]
     fn a_name_with_path_characters_is_rejected() {
-        assert!(issue_invite("vallum0", "../etc", 60, None, false, None).is_err());
+        assert!(issue_invite("vallum0", "../etc", 60, None, false, None, Vec::new()).is_err());
         assert!(!valid_name("a/b"));
         assert!(!valid_name(""));
         assert!(valid_name("laptop-1.home"));

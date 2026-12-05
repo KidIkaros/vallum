@@ -20,6 +20,7 @@ pub mod server;
 pub mod setup;
 pub mod status;
 pub mod support_bundle;
+pub mod tenancy;
 #[cfg(feature = "tui")]
 pub mod tui;
 pub mod uninstall;

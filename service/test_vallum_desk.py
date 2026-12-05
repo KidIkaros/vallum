@@ -55,18 +55,24 @@ class FakeDaemon(desk_module.Daemon):
         self.pins = {}
         self.rotated = []
 
-    def mint_ticket(self, peer, public_key=None):
+    def mint_ticket(self, peer, public_key=None, pools=None):
         if self._refuse:
             raise RuntimeError("the daemon said no")
         self.minted.append(peer)
         self.pins[peer] = public_key
+        if not hasattr(self, "pools"):
+            self.pools = {}
+        self.pools[peer] = pools
         return f"vallum1-join:203.0.113.9:51922/{peer}/deadbeef/token/fingerprint"
 
-    def mint_sealed_ticket(self, peer, public_key, seal_aad):
+    def mint_sealed_ticket(self, peer, public_key, seal_aad, pools=None):
         if self._refuse:
             raise RuntimeError("the daemon said no")
         self.minted.append(peer)
         self.pins[peer] = public_key
+        if not hasattr(self, "pools"):
+            self.pools = {}
+        self.pools[peer] = pools
         if not hasattr(self, "sealed_aads"):
             self.sealed_aads = {}
         self.sealed_aads[peer] = seal_aad
@@ -370,6 +376,89 @@ class SignupTests(DeskTestCase):
             self.desk.db.execute("SELECT COUNT(*) FROM signups").fetchone()[0], 0)
 
 
+class TenancyFakeDaemon(FakeDaemon):
+    """A fake server in account-tenancy mode, with a small static service /24."""
+
+    def __init__(self, map_path, **kwargs):
+        super().__init__(**kwargs)
+        self.map_path = map_path
+        self.applied = []
+        self.tenancy_peers = []
+
+    def tenancy(self):
+        return {
+            "version": 1,
+            "account_tenancy": True,
+            "client_isolation": False,
+            "map_path": self.map_path,
+            "addresses": ["10.7.0.1/24"],
+            "peers": self.tenancy_peers,
+        }
+
+    def apply_tenancy(self, map_path):
+        self.applied.append(map_path)
+
+
+class TenancyTests(DeskTestCase):
+    """Account slices are desk policy, enforced through opaque invite pools."""
+
+    def setUp(self):
+        super().setUp()
+        self.map_path = os.path.join(self.tempdir.name, "srv.tenancy.json")
+        self.daemon = TenancyFakeDaemon(self.map_path)
+        self.desk = Desk(self.config, self.daemon)
+
+    def test_first_device_allocates_a_slice_and_constrains_its_invite(self):
+        _, account = self.signup()
+        code, device = self.desk.add_device({"token": account["token"], "name": "laptop"})
+        self.assertEqual(code, 200, device)
+        rows = self.desk._slice_rows()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual((rows[0]["first"], rows[0]["last"]), ("10.7.0.2", "10.7.0.6"))
+        self.assertEqual(self.daemon.pools[device["peer"]], ["10.7.0.2-10.7.0.6"])
+        self.assertEqual(self.daemon.applied, [self.map_path])
+        account_row = self.desk._account_by_token(account["token"])
+        with open(self.map_path) as handle:
+            tenancy_map = json.load(handle)
+        self.assertEqual(tenancy_map["groups"], [
+            {"name": str(account_row["id"]), "ranges": ["10.7.0.2-10.7.0.6"]}])
+
+    def test_two_accounts_receive_non_overlapping_slices(self):
+        _, first = self.signup(code="friend-code-1")
+        _, second = self.signup(code="friend-code-2")
+        first_code, first_device = self.desk.add_device({"token": first["token"], "name": "one"})
+        second_code, second_device = self.desk.add_device({"token": second["token"], "name": "two"})
+        self.assertEqual((first_code, second_code), (200, 200))
+        first_pool = self.daemon.pools[first_device["peer"]][0]
+        second_pool = self.daemon.pools[second_device["peer"]][0]
+        self.assertNotEqual(first_pool, second_pool)
+        self.assertEqual(second_pool, "10.7.0.7-10.7.0.11")
+
+    def test_a_flat_peer_is_adopted_without_renumbering_then_capacity_extends(self):
+        # The first device was enrolled before tenancy was enabled, so the desk
+        # never stored its address. The CLI inspect reports the daemon/config fact.
+        self.daemon = FakeDaemon()
+        self.desk = Desk(self.config, self.daemon)
+        _, account = self.signup()
+        code, first_device = self.desk.add_device({"token": account["token"], "name": "laptop"})
+        self.assertEqual(code, 200)
+
+        tenancy_daemon = TenancyFakeDaemon(self.map_path)
+        tenancy_daemon.tenancy_peers = [{
+            "name": first_device["peer"],
+            "allowed_ips": ["10.7.0.20/32"],
+        }]
+        self.desk = Desk(self.config, tenancy_daemon)
+        code, second = self.desk.add_device({"token": account["token"], "name": "phone"})
+        self.assertEqual(code, 200, second)
+        account_row = self.desk._account_by_token(account["token"])
+        rows = self.desk._slice_rows(account_row["id"])
+        ranges = sorted(f"{row['first']}-{row['last']}" for row in rows)
+        self.assertIn("10.7.0.20-10.7.0.20", ranges)
+        self.assertIn("10.7.0.2-10.7.0.5", ranges)  # four more slots; five total
+        self.assertEqual(sorted(tenancy_daemon.pools[second["peer"]]), sorted(ranges))
+
+
 class DaemonCliTests(unittest.TestCase):
     """The CLI port: what the desk reads from the daemon's own output."""
 
@@ -468,6 +557,39 @@ class DaemonCliTests(unittest.TestCase):
         # daemon answered and has no peers — and conflating the two is how a page
         # tells a user "never connected" about a device the server never had.
         self.assertIsNone(desk_module.Daemon().liveness())
+
+    def test_tenancy_is_read_from_the_cli_not_the_base_default(self):
+        # Regression: `tenancy` was once defined twice in the base port — the
+        # real implementation first, the conservative `{"account_tenancy":
+        # False}` default second — and Python kept the second. DaemonCli
+        # inherited the default, so a tenancy-enabled server silently enrolled
+        # flat. The netns lab caught it; this test is the cheap permanent copy.
+        daemon = self._daemon_emitting(json.dumps({
+            "version": 1, "account_tenancy": True, "client_isolation": False,
+            "map_path": "/etc/vallum/server.tenancy.json",
+            "addresses": ["10.7.0.1/24"], "peers": []}))
+        report = daemon.tenancy()
+        self.assertTrue(report["account_tenancy"])
+        self.assertEqual(report["addresses"], ["10.7.0.1/24"])
+
+    def test_a_pooled_mint_passes_each_pool_as_its_own_flag(self):
+        # The slice travels inside the invite as opaque `--pool START-END`
+        # argv elements — never shell input — one per pool, in order.
+        with tempfile.TemporaryDirectory() as tempdir:
+            cli = os.path.join(tempdir, "vallum")
+            args_file = os.path.join(tempdir, "args")
+            with open(cli, "w") as f:
+                f.write("#!/bin/sh\nprintf '%s\\n' \"$@\" > " + shlex.quote(args_file) + "\n"
+                        "printf '%s\\n' '{\"ticket\":\"vallum1-join:h:1/n/i/t/f\"}'\n")
+            os.chmod(cli, 0o755)
+            daemon = desk_module.DaemonCli("/etc/vallum/server.toml", cli=cli)
+            daemon.mint_ticket("laptop", pools=["10.7.0.2-10.7.0.6", "fd00::2-fd00::6"])
+            with open(args_file) as f:
+                argv = f.read().splitlines()
+            self.assertEqual(argv.count("--pool"), 2)
+            self.assertEqual(argv[argv.index("--pool") + 1], "10.7.0.2-10.7.0.6")
+            last = len(argv) - 1 - argv[::-1].index("--pool")
+            self.assertEqual(argv[last + 1], "fd00::2-fd00::6")
 
     def _cli_recording_calls(self, tempdir, finalize_fails=False, rotate_body=None):
         """A fake `vallum` that appends each call's argv (CALL-marked blocks)
