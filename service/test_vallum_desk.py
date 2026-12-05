@@ -133,6 +133,12 @@ class DeskTestCase(unittest.TestCase):
         )
         self.daemon = FakeDaemon()
         self.desk = Desk(self.config, self.daemon)
+        # The desk's sqlite handle is a real resource: left to the garbage
+        # collector it warns once per test, and 300 tests of noise hide the
+        # one warning that matters. Every construction site registers its own
+        # close — the base desk here, replacements and extra instances at the
+        # point they are made.
+        self.addCleanup(self.desk.db.close)
 
     def signup(self, code="friend-code-1"):
         return self.desk.signup({"code": code})
@@ -407,6 +413,7 @@ class TenancyTests(DeskTestCase):
         self.map_path = os.path.join(self.tempdir.name, "srv.tenancy.json")
         self.daemon = TenancyFakeDaemon(self.map_path)
         self.desk = Desk(self.config, self.daemon)
+        self.addCleanup(self.desk.db.close)
 
     def test_first_device_allocates_a_slice_and_constrains_its_invite(self):
         _, account = self.signup()
@@ -439,6 +446,7 @@ class TenancyTests(DeskTestCase):
         # never stored its address. The CLI inspect reports the daemon/config fact.
         self.daemon = FakeDaemon()
         self.desk = Desk(self.config, self.daemon)
+        self.addCleanup(self.desk.db.close)
         _, account = self.signup()
         code, first_device = self.desk.add_device({"token": account["token"], "name": "laptop"})
         self.assertEqual(code, 200)
@@ -449,6 +457,7 @@ class TenancyTests(DeskTestCase):
             "allowed_ips": ["10.7.0.20/32"],
         }]
         self.desk = Desk(self.config, tenancy_daemon)
+        self.addCleanup(self.desk.db.close)
         code, second = self.desk.add_device({"token": account["token"], "name": "phone"})
         self.assertEqual(code, 200, second)
         account_row = self.desk._account_by_token(account["token"])
@@ -1681,6 +1690,7 @@ class RecoveryCodeTests(DeskTestCase):
     def test_recovery_code_survives_a_restart(self):
         _, account = self.desk.signup({"code": "friend-code-1"})
         reopened = desk_module.Desk(self.desk.config, FakeDaemon())
+        self.addCleanup(reopened.db.close)
         code, _ = reopened.admin(
             "/api/admin/reset-token",
             {"admin_token": "admin-secret", "recovery_code": account["recovery_code"]})
@@ -1875,6 +1885,7 @@ class FunnelStepTests(DeskTestCase):
         self.desk.signup({"code": "friend-code-1"})
         self.desk.signup({"code": "nope"})
         reopened = desk_module.Desk(self.desk.config, FakeDaemon())
+        self.addCleanup(reopened.db.close)
         events = reopened.funnel()["events"]["signup"]
         self.assertEqual(events["ok"], 1)
         self.assertEqual(events["refused"].get("forbidden"), 1)
