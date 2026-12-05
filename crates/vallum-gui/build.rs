@@ -52,7 +52,11 @@ fn main() {
     // a source checkout's relative ui/dist. Embed the same frontend artifacts
     // Tauri embeds, then let a filesystem override win in development. The file
     // names are content-hashed by Vite, so generate the table rather than
-    // hard-coding names that change every UI build.
+    // hard-coding names that change every UI build. Accepted cost, recorded:
+    // the release binary carries the dist twice — Tauri's frontendDist embedding
+    // for the webview and this table for the HTTP transport. One shared asset
+    // pipeline is the end state, but it is the same decision as the `--serve`
+    // transport split (#54), not a local fix.
     let mut files = dist_files(dist_dir, dist_dir);
     files.sort();
     println!("cargo:rerun-if-changed=ui/dist");
