@@ -28,10 +28,11 @@ cd "$(dirname "$0")/.."
 REPO=$(pwd)
 
 STAGE=$(mktemp -d)
+FAKEBIN=$(mktemp -d)
 FAILURES=0
 
 cleanup() {
-    rm -rf "$STAGE"
+    rm -rf "$STAGE" "$FAKEBIN"
 }
 trap cleanup EXIT
 
@@ -74,13 +75,25 @@ snapshot() {
 BEFORE=$(snapshot)
 
 # ── 3. stage the install ────────────────────────────────────────────────────
+# A staged install must not even try to cross into the invoking user's home.
+# `SUDO_USER` is set deliberately: before the regression fix, that made the
+# installer run `su - "$SUDO_USER" -c 'xdg-mime default …'` despite --root.
+# The fake su records any such crossing without touching the real account.
+printf '#!/bin/sh\necho su-invoked >> "%s/su-invoked"\nexit 1\n' "$STAGE" > "$FAKEBIN/su"
+chmod +x "$FAKEBIN/su"
 say "staging the install into $STAGE"
-if ! bash scripts/install.sh --local --install-only --root "$STAGE" >/tmp/accept-install-layout.log 2>&1; then
+if ! env SUDO_USER=staged-user PATH="$FAKEBIN:$PATH" \
+    bash scripts/install.sh --local --install-only --root "$STAGE" >/tmp/accept-install-layout.log 2>&1; then
     bad "the installer failed"
     tail -20 /tmp/accept-install-layout.log | sed 's/^/         /'
     exit 1
 fi
 ok "the installer completed"
+if [ -e "$STAGE/su-invoked" ]; then
+    bad "the staged installer attempted a per-user su/xdg-mime write outside --root"
+else
+    ok "the staged installer made no per-user su/xdg-mime crossing"
+fi
 
 # ── 4. every promised file is there ─────────────────────────────────────────
 # The manifests name the files; the staged tree is what the installer produced.
@@ -199,7 +212,7 @@ fi
 echo
 if [ "$FAILURES" -eq 0 ]; then
     echo "== PASS - the installer produced what the manifests promise, and touched nothing else"
-    scripts/verdict.sh accept-install-layout passed 4 "$0"
+    scripts/verdict.sh accept-install-layout passed 5 "$0"
     exit 0
 fi
 echo "== FAIL - $FAILURES check(s) failed"

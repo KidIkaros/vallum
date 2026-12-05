@@ -535,8 +535,9 @@ install_docs() {
         run ln -sf /usr/local/lib/vallum/vallum-desk-admin "$(dest /usr/local/sbin/vallum-desk-admin)"
     fi
     # The desk's account database is the one thing in the product that cannot
-    # be rebuilt — the account number is the only credential and there is no
-    # reset flow. The backup timer ships with it and is enabled below; the
+    # be rebuilt — the account number is the only credential, and recovery is
+    # an operator-mediated reset-token flow rather than self-service reset.
+    # The backup timer ships with it and is enabled below; the
     # service's ConditionPathExists keeps it inert on a host with no desk.
     desk_backup_source=""
     for candidate in "$SOURCE_DIR/vallum-desk-backup" \
@@ -620,7 +621,7 @@ install_docs() {
         # Per-user binding too when the invoking account is reachable: it wins
         # over the system default and — just as important — it is reported, so
         # nobody runs a redundant xdg-mime because the install stayed silent.
-        if [ -n "${SUDO_USER:-}" ]; then
+        if [ -z "$ROOT" ] && [ -n "${SUDO_USER:-}" ]; then
             if run su - "$SUDO_USER" -c \
                 "xdg-mime default $handler x-scheme-handler/vallum" \
                 2>/dev/null; then
