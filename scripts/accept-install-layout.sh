@@ -42,8 +42,8 @@ bad() { printf '   FAIL  %s\n' "$*"; FAILURES=$((FAILURES + 1)); }
 
 # ── 1. build what is being installed ────────────────────────────────────────
 say "building the release binaries"
-if ! cargo build --release -p vallum -p vallum-quick >/dev/null 2>&1; then
-    say "FAIL: cargo build --release -p vallum -p vallum-quick failed"
+if ! cargo build --release -p vallum -p vallum-quick -p vallum-console >/dev/null 2>&1; then
+    say "FAIL: cargo build --release -p vallum -p vallum-quick -p vallum-console failed"
     exit 1
 fi
 
@@ -182,6 +182,7 @@ done
 # basename check finds that one first.
 check_mode_at usr/bin/vallum 755
 check_mode_at usr/bin/vallum-quick 755
+check_mode_at usr/bin/vallum-console 755
 check_mode_at etc/sudoers.d/vallum-ops 440
 check_mode vallum-tmpfiles.conf 644
 

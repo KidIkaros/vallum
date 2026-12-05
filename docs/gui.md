@@ -7,20 +7,19 @@
 vallum-gui
 
 # 2. Authenticated localhost HTTP console (loopback-only, token -> HttpOnly SameSite=Strict cookie)
-vallum-gui --serve 7317
-vallum-gui --serve 7317 --ui crates/vallum-gui/ui/dist
+vallum-console
+vallum-console --port 7317 --ui crates/vallum-gui/ui/dist   # dev override; assets are embedded otherwise
 ```
 
 ## Runtime requirements
 
 The native desktop window links the system WebView. On Debian/Ubuntu install
 `libwebkit2gtk-4.1-0` (the installer warns when it is missing); on Fedora the
-package is `webkit2gtk4.1`. The loopback web console (`--serve`) avoids
-creating a WebView, but the current `vallum-gui` binary still dynamically links
-WebKitGTK, so those runtime libraries must be present even for `--serve`. The
-installed binary does carry the console assets it serves — a source checkout is
-not required at runtime. A WebKit-free console transport is tracked as
-follow-up issue #54.
+package is `webkit2gtk4.1`. The loopback console is `vallum-console`, a separate
+binary that links no webview at all (ADR-0058): it starts on machines whose
+WebKitGTK is absent or broken, where `vallum-gui` cannot even exec. Both
+binaries carry the console assets embedded — a source checkout is not required
+at runtime.
 
 ## Building from source
 

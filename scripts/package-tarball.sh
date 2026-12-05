@@ -95,6 +95,12 @@ copy_one "packaging/vallum-uri.desktop"
 # the webkit link only matters at exec. The aarch64 leg can't cross-build
 # the GUI (webkit2gtk needs a real sysroot, zigbuild has none), so that
 # tarball ships headless — install.sh already guards on the binary.
+# The WebKit-free console transport ships whenever it built — unlike the
+# cockpit it has no webview sysroot problem, but the aarch64 leg does not
+# cross-build it yet either, so it guards on presence the same way.
+if [ -f "$BINDIR/vallum-console" ]; then
+    copy_one "$BINDIR/vallum-console"
+fi
 if [ -f "$BINDIR/vallum-gui" ]; then
     copy_one "$BINDIR/vallum-gui"
     copy_one "packaging/vallum-gui.desktop"

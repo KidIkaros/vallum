@@ -463,7 +463,7 @@ impl Done {
 /// enrollment configs only permit `[A-Za-z0-9._-]` starting with an alphanumeric
 /// character, so rejecting spaces, slashes, leading dots/hyphens, and
 /// over-long names here catches bugs identically across Tauri and HTTP.
-pub(crate) fn validate_peer_name(raw: &str) -> Result<&str, String> {
+pub fn validate_peer_name(raw: &str) -> Result<&str, String> {
     let name = raw.trim();
     if name.is_empty() {
         return Err("peer name is required".to_owned());
@@ -488,7 +488,7 @@ pub(crate) fn validate_peer_name(raw: &str) -> Result<&str, String> {
 
 /// Validate an SSH destination (`user@host`, hostname, or `~/.ssh/config` alias)
 /// so it cannot inject flags (`-oProxyCommand=...`) into `ssh`.
-pub(crate) fn validate_ssh_target(raw: &str) -> Result<&str, String> {
+pub fn validate_ssh_target(raw: &str) -> Result<&str, String> {
     let target = raw.trim();
     if target.is_empty() {
         return Err(
@@ -513,7 +513,7 @@ pub(crate) fn validate_ssh_target(raw: &str) -> Result<&str, String> {
 /// user input (tolerating a pasted `sudo vallum join vallum2-join:...`
 /// command). The join itself is the authoritative parser (enroll.rs
 /// JoinTicket::parse); this pre-check only shapes the paste.
-pub(crate) fn extract_join_ticket(raw: &str) -> Result<&str, String> {
+pub fn extract_join_ticket(raw: &str) -> Result<&str, String> {
     let ticket = raw
         .split_whitespace()
         .find(|token| token.starts_with("vallum1-join:") || token.starts_with("vallum2-join:"))
@@ -544,7 +544,7 @@ pub(crate) fn extract_join_ticket(raw: &str) -> Result<&str, String> {
 }
 
 /// Validate `ServerSetupFields` before invoking `vallum setup --server`.
-pub(crate) fn validate_server_setup_fields(fields: &ServerSetupFields) -> Result<(), String> {
+pub fn validate_server_setup_fields(fields: &ServerSetupFields) -> Result<(), String> {
     let addr = fields.address.trim();
     if addr.is_empty() {
         return Err("server tunnel CIDR is required (e.g. 10.7.0.1/20)".to_owned());
@@ -1635,7 +1635,7 @@ pub fn tune_mtu(socket: &Path) -> Result<MtuTuneOut, String> {
 /// need systemd are read unprivileged; the one privileged probe (`sync
 /// --check`) is cached for five minutes so a polling console does not meter
 /// sudo calls.
-pub(crate) fn suggestions(socket: Option<&Path>) -> serde_json::Value {
+pub fn suggestions(socket: Option<&Path>) -> serde_json::Value {
     use vallum::guidance::{self, Facts, PeerFact};
 
     let snap = socket.and_then(|path| snapshot::fetch(path).ok());
@@ -1714,7 +1714,7 @@ static SYNC_CHECK_CACHE: std::sync::Mutex<Option<(std::time::Instant, bool)>> =
     std::sync::Mutex::new(None);
 
 /// `vallum-ops sync`: make the host match the build under test.
-pub(crate) fn sync_host() -> Result<Done, String> {
+pub fn sync_host() -> Result<Done, String> {
     let text = crate::run_ops_with_stdin(&["sync"], None)?;
     // A successful sync IS a check: the host now matches the tree.
     if let Ok(mut cache) = SYNC_CHECK_CACHE.lock() {
@@ -1725,13 +1725,13 @@ pub(crate) fn sync_host() -> Result<Done, String> {
 
 /// `vallum-ops sync --check` on demand — the "check for updates" button, not
 /// the cached value the suggestion strip uses.
-pub(crate) fn sync_check() -> Result<Done, String> {
+pub fn sync_check() -> Result<Done, String> {
     let text = crate::run_ops_with_stdin(&["sync", "--check"], None)?;
     Ok(Done::message(vallum::host::probes::sync_verdict(&text)))
 }
 
 /// `vallum-ops enable|disable <stem>` — boot persistence for the unit set.
-pub(crate) fn units_enabled_set(stem: &str, enabled: bool) -> Result<Done, String> {
+pub fn units_enabled_set(stem: &str, enabled: bool) -> Result<Done, String> {
     let verb = if enabled { "enable" } else { "disable" };
     crate::run_ops_with_stdin(&[verb, stem], None)?;
     Ok(Done::message(if enabled {

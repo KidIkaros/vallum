@@ -9,7 +9,7 @@
 #
 #   ./scripts/gui-cancel-gate.sh
 #
-# Requires docker. Needs the `vallum-gui` binary and a built UI (`npm run
+# Requires docker. Needs the `vallum-console` binary and a built UI (`npm run
 # build` in crates/vallum-gui/ui). The first run installs webkit into the
 # container, so it takes a couple of minutes; later runs reuse the image layer
 # cache only if the container is kept, which it is not.
@@ -25,7 +25,7 @@ cd "$root_dir"
 IMAGE=${VALLUM_GATE_IMAGE:-jrei/systemd-ubuntu:24.04}
 PORT=${VALLUM_GATE_PORT:-7470}
 NAME=vallum-cancel-gate.$$
-GUI=target/debug/vallum-gui
+CONSOLE=target/debug/vallum-console
 UI=crates/vallum-gui/ui/dist
 
 fail() {
@@ -38,7 +38,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-[ -x "$GUI" ] || fail "no $GUI — run: cargo build -p vallum-gui"
+[ -x "$CONSOLE" ] || fail "no $CONSOLE — run: cargo build -p vallum-console"
 [ -d "$UI" ] || fail "no $UI — run: (cd crates/vallum-gui/ui && npm run build)"
 command -v docker >/dev/null || fail "docker not found"
 docker info >/dev/null 2>&1 || fail "docker is not reachable"
@@ -63,7 +63,7 @@ docker exec "$NAME" bash -c '
     DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
         libwebkit2gtk-4.1-0 libgtk-3-0 curl sudo python3 >/dev/null 2>&1
 ' || fail "could not install the console's dependencies"
-docker cp "$GUI" "$NAME:/usr/local/bin/vallum-gui" >/dev/null
+docker cp "$CONSOLE" "$NAME:/usr/local/bin/vallum-console" >/dev/null
 docker cp "$UI/." "$NAME:/opt/vallum-ui/" >/dev/null
 echo "   ok"
 
@@ -89,7 +89,7 @@ sock.bind(path)
 sock.listen(1)
 os.chmod(path, 0o600)
 EOF
-    VALLUM_UI_DIR=/opt/vallum-ui /usr/local/bin/vallum-gui --serve 7470 >/tmp/serve.log 2>&1 &
+    VALLUM_UI_DIR=/opt/vallum-ui /usr/local/bin/vallum-console --port 7470 >/tmp/serve.log 2>&1 &
     for _ in $(seq 1 50); do
         curl -sf -m 2 -X POST http://127.0.0.1:7470/api/select \
             -H "content-type: application/json" \

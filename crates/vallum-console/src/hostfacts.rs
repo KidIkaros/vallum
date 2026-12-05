@@ -15,7 +15,7 @@ use serde_json::json;
 
 /// The measured state of one tunnel interface and the host around it.
 #[derive(Debug, Clone)]
-pub(crate) struct HostFacts {
+pub struct HostFacts {
     pub unit: String,
     pub interface: String,
     pub route4: Option<String>,
@@ -67,7 +67,7 @@ impl HostFacts {
 }
 
 /// Read the host: routes, resolvers, unit state, the last death.
-pub(crate) fn measure(socket: &std::path::Path) -> HostFacts {
+pub fn measure(socket: &std::path::Path) -> HostFacts {
     // The daemon decides the expected mode (vallum_egress) — one source.
     let snap = crate::snapshot::fetch(socket).ok();
     let expected_full = snap
@@ -165,7 +165,7 @@ pub(crate) fn measure(socket: &std::path::Path) -> HostFacts {
 
 /// The wire form the cockpit renders. Plain data across the boundary; the
 /// facts themselves stay a struct.
-pub(crate) fn health_json(facts: &HostFacts) -> serde_json::Value {
+pub fn health_json(facts: &HostFacts) -> serde_json::Value {
     json!({
         "unit": facts.unit,
         "interface": facts.interface,
@@ -195,7 +195,7 @@ pub(crate) fn health_json(facts: &HostFacts) -> serde_json::Value {
 }
 
 /// Same measurement, wire form: the console's health answer.
-pub(crate) fn health(socket: &std::path::Path) -> serde_json::Value {
+pub fn health(socket: &std::path::Path) -> serde_json::Value {
     let facts = measure(socket);
     health_json(&facts)
 }
@@ -203,7 +203,7 @@ pub(crate) fn health(socket: &std::path::Path) -> serde_json::Value {
 /// The plan-before-apply payload: what the full tunnel will change on THIS
 /// host, measured now — plus the one command that undoes all of it. The UI
 /// must show this and take a typed confirmation before the apply button arms.
-pub(crate) fn plan(socket: &std::path::Path) -> serde_json::Value {
+pub fn plan(socket: &std::path::Path) -> serde_json::Value {
     let facts = measure(socket);
     let already_full = match crate::snapshot::fetch(socket) {
         Ok(snap) => snap.expected_egress == "full",
@@ -214,7 +214,7 @@ pub(crate) fn plan(socket: &std::path::Path) -> serde_json::Value {
 
 /// Pure: the plan is a function of the measured facts and whether the tunnel
 /// is already full. This is the decision; everything else around it is IO.
-pub(crate) fn plan_from_facts(facts: &HostFacts, already_full: bool) -> serde_json::Value {
+pub fn plan_from_facts(facts: &HostFacts, already_full: bool) -> serde_json::Value {
     let interface = facts.interface.clone();
     json!({
         "already_full": already_full,
@@ -259,7 +259,7 @@ fn present(path: &str) -> Option<bool> {
     }
 }
 
-pub(crate) fn preflight() -> serde_json::Value {
+pub fn preflight() -> serde_json::Value {
     let exists = |path: &str| std::path::Path::new(path).exists();
     let unit_installed = std::process::Command::new("systemctl")
         .args(["list-unit-files", "vallum@.service", "--no-legend"])
@@ -303,7 +303,7 @@ pub(crate) fn preflight() -> serde_json::Value {
 /// Does any interface config exist? `/etc/vallum` is root-only on most
 /// installs, so an unreadable directory answers `None`, not `false` — a guess
 /// here would have the console say "no config" on a configured machine.
-pub(crate) fn any_config_present() -> Option<bool> {
+pub fn any_config_present() -> Option<bool> {
     match present("/etc/vallum/vallum0.toml") {
         Some(true) => Some(true),
         other => std::fs::read_dir("/etc/vallum")
@@ -320,7 +320,7 @@ pub(crate) fn any_config_present() -> Option<bool> {
 /// Bound to the interface on purpose: the host's routing table may prefer a
 /// different tunnel (or the physical link), and a probe that answers from
 /// somewhere else is worse than no probe.
-pub(crate) fn ping(socket: &std::path::Path, address: &str, count: u32) -> serde_json::Value {
+pub fn ping(socket: &std::path::Path, address: &str, count: u32) -> serde_json::Value {
     // The address is an argv entry, and argv entries that begin with `-` are
     // options: `-f` is a flood. The console pings tunnel peers, which have IP
     // addresses, so anything that does not parse as one is refused here
@@ -371,7 +371,7 @@ pub(crate) fn ping(socket: &std::path::Path, address: &str, count: u32) -> serde
     })
 }
 
-pub(crate) fn write_gate(socket: &std::path::Path) -> Result<(), String> {
+pub fn write_gate(socket: &std::path::Path) -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt;
     let meta =
         std::fs::metadata(socket).map_err(|error| format!("control socket unreadable: {error}"))?;
@@ -382,7 +382,8 @@ pub(crate) fn write_gate(socket: &std::path::Path) -> Result<(), String> {
     if mode & 0o007 != 0 {
         return Err(format!(
             "control socket is {:o} — other-users can reach it, writes refused: \
-             a socket any local account can open exposes --dump (the private key)",
+             a socket any local account can open exposes --dump (the private key). \
+             chmod 0600 (owner only) or 0660 (the vallum group) restores the gate",
             mode
         ));
     }

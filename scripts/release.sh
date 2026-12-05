@@ -331,9 +331,9 @@ if [ "$DRY" -eq 0 ]; then
     command -v npm >/dev/null \
         || fail "npm missing; the GUI's ui/dist is built by vite — install node or the tarball ships no cockpit"
     run bash -c "cd crates/vallum-gui/ui && npm ci --no-audit --no-fund && npm run build"
-    run cargo build --release -p vallum-gui
+    run cargo build --release -p vallum-gui -p vallum-console
 else
-    echo "   would npm-build ui/dist and cargo build -p vallum-gui"
+    echo "   would npm-build ui/dist and cargo build -p vallum-gui -p vallum-console"
 fi
 
 if [ -n "$SKIP_ARM" ]; then
@@ -362,7 +362,7 @@ fi
 # without it (a stale `target/`, a wrapper that drops RUSTFLAGS) puts the paths
 # straight back. Refuse to package a binary that names the builder.
 if [ "$DRY" -eq 0 ]; then
-    for bin in vallum vallum-quick vallum-gui; do
+    for bin in vallum vallum-quick vallum-gui vallum-console; do
         # `|| true`: grep exits 1 on no match, and `set -e` would end the release
         # on the case this check exists to confirm.
         leak=$(grep -aoF "$BUILD_HOME" "target/release/$bin" | head -1 || true)

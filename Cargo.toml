@@ -11,6 +11,7 @@ members = [
     "crates/vallum-config",
     "crates/vallum",
     "crates/vallum-gui",
+    "crates/vallum-console",
 ]
 
 [workspace.package]

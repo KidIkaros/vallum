@@ -98,7 +98,7 @@ pub fn serve(port: u16, ui_dir: PathBuf, console: Arc<Console>) -> Result<(), St
     let listener = TcpListener::bind(("127.0.0.1", port))
         .map_err(|error| format!("cannot bind 127.0.0.1:{port}: {error}"))?;
     eprintln!(
-        "vallum-gui: serving the console at http://127.0.0.1:{port}/?token={token} (ui from {})",
+        "vallum-console: serving the console at http://127.0.0.1:{port}/?token={token} (ui from {})",
         ui_dir.display()
     );
     for stream in listener.incoming().flatten() {
@@ -224,7 +224,7 @@ fn content_type_for(path: &Path) -> &'static str {
 
 /// A UI artifact baked into the installed binary. The filesystem still wins
 /// when a development checkout provides a newer `ui/dist`; this table is the
-/// release floor that makes `vallum-gui --serve` independent of that checkout.
+/// release floor that makes the console transport independent of that checkout.
 fn embedded_static(relative: &str) -> Option<(&'static [u8], &'static str)> {
     let embedded_path = relative.trim_start_matches('/');
     let (_, bytes) = embedded::EMBEDDED_UI
@@ -771,7 +771,9 @@ mod tests {
             }
             files
         }
-        let dist = Path::new(env!("CARGO_MANIFEST_DIR")).join("ui/dist");
+        // The UI source lives in the shell crate — the same path build.rs
+        // embeds from, so the walk compares against what was embedded.
+        let dist = Path::new(env!("CARGO_MANIFEST_DIR")).join("../vallum-gui/ui/dist");
         let files = walk(&dist, &dist);
         assert!(
             !files.is_empty(),

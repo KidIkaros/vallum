@@ -12,7 +12,7 @@ docker run -d --name vallum-dry --privileged --network=host \
   -v ~/.hermes/cache/scratch/vallum-dry:/lab debian:stable-slim sleep 7200
 # copy the binary in, chmod 666 the socket and config, then:
 VALLUM_RUNTIME_DIR=~/.hermes/cache/scratch/vallum-dry \
-  ./target/release/vallum-gui --serve 7317 --ui crates/vallum-gui/ui/dist
+  ./target/release/vallum-console --port 7317 --ui crates/vallum-gui/ui/dist
 ```
 
 ## Bugs found, all fixed

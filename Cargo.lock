@@ -6329,6 +6329,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "vallum-console"
+version = "1.13.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "toml_edit 0.25.17+spec-1.1.0",
+ "vallum",
+ "vallum-config",
+ "vallum-core",
+ "vallum-crypto",
+]
+
+[[package]]
 name = "vallum-core"
 version = "1.13.0"
 dependencies = [
@@ -6367,9 +6380,7 @@ dependencies = [
  "tauri-build",
  "toml_edit 0.25.17+spec-1.1.0",
  "vallum",
- "vallum-config",
- "vallum-core",
- "vallum-crypto",
+ "vallum-console",
 ]
 
 [[package]]

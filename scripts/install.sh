@@ -430,6 +430,13 @@ install_binaries() {
     # optional, because a release can be GUI-less. It links WebKitGTK/GTK at
     # exec: the click surface needs a desktop, so a missing libwebkit is a
     # named warning, never a failed install (the CLI halves do not care).
+    # The console's WebKit-free transport: the same UI over loopback HTTP,
+    # no webview linked. This is the cockpit's answer on a host whose
+    # WebKitGTK is absent or broken — it needs no library note because
+    # there is nothing missing that it links.
+    if [ -f "$SOURCE_DIR/vallum-console" ]; then
+        run install -m 0755 "$SOURCE_DIR/vallum-console" "$BIN_DIR/vallum-console"
+    fi
     if [ -f "$SOURCE_DIR/vallum-gui" ]; then
         run install -m 0755 "$SOURCE_DIR/vallum-gui" "$BIN_DIR/vallum-gui"
         # grep -c, not -q: -q exits on the first match, ldconfig dies on
@@ -439,6 +446,8 @@ install_binaries() {
             echo "note: vallum-gui needs libwebkit2gtk-4.1 — the cockpit will" >&2
             echo "  not launch without it (apt install libwebkit2gtk-4.1-0 on" >&2
             echo "  Debian/Ubuntu, dnf install webkit2gtk4.1 on Fedora)." >&2
+            echo "  vallum-console serves the same console over loopback HTTP" >&2
+            echo "  and needs no webview: run it and open http://127.0.0.1:7317." >&2
         fi
     fi
     # #35 (ADR-0048): the desktop console reads a system daemon's control socket
@@ -720,7 +729,7 @@ install_docs() {
     fi
     fi
     local man
-    for man in vallum.8 vallum-quick.8 vallum.toml.5; do
+    for man in vallum.8 vallum-quick.8 vallum-console.8 vallum.toml.5; do
         if [ -f "$SOURCE_DIR/$man" ]; then
             run install -D -m 0644 "$SOURCE_DIR/$man" "$(dest /usr/share/man/man${man##*.}/$man)"
         elif [ -f "packaging/$man" ]; then
@@ -815,6 +824,7 @@ uninstall() {
     # /run, which is cleared at boot, so there is nothing else to remove.
     run rm -f "$TMPFILES_DIR/vallum-tmpfiles.conf"
     run rm -f /usr/share/man/man8/vallum.8 /usr/share/man/man8/vallum-quick.8 \
+        /usr/share/man/man8/vallum-console.8 \
         /usr/share/man/man5/vallum.toml.5 \
         /usr/share/bash-completion/completions/vallum \
         /usr/share/zsh/site-functions/_vallum \
@@ -827,7 +837,7 @@ uninstall() {
     else
         echo "   kept  $CONFIG_DIR (pass --purge to remove configs and keys)"
     fi
-    run rm -f "$BIN_DIR/vallum" "$BIN_DIR/vallum-quick" "$BIN_DIR/vallum-gui"
+    run rm -f "$BIN_DIR/vallum" "$BIN_DIR/vallum-quick" "$BIN_DIR/vallum-gui" "$BIN_DIR/vallum-console"
     if [ "$DRY" -eq 0 ]; then
         nft delete table inet vallum 2>/dev/null || true
         rm -f "$SYSCTL_FILE"

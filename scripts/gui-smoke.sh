@@ -21,7 +21,7 @@ set -euo pipefail
 root_dir=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root_dir"
 
-GUI=${VALLUM_GUI:-target/debug/vallum-gui}
+GUI=${VALLUM_CONSOLE:-target/debug/vallum-console}
 VALLUM=${VALLUM:-target/debug/vallum}
 UI=crates/vallum-gui/ui/dist
 PORT=${VALLUM_SMOKE_PORT:-7451}
@@ -44,7 +44,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-[ -x "$GUI" ] || fail "no $GUI — run: cargo build -p vallum-gui"
+[ -x "$GUI" ] || fail "no $GUI — run: cargo build -p vallum-console"
 [ -x "$VALLUM" ] || fail "no $VALLUM — run: cargo build -p vallum"
 [ -d "$UI" ] || fail "no $UI — run: (cd crates/vallum-gui/ui && npm run build)"
 
@@ -120,7 +120,7 @@ for _ in $(seq 1 50); do
 done
 [ -S "$SOCK" ] || fail "the fake daemon did not publish its socket"
 
-VALLUM_RUNTIME_DIR="$RUNTIME" "$GUI" --serve "$PORT" >"$WORK/serve.log" 2>&1 &
+VALLUM_RUNTIME_DIR="$RUNTIME" "$GUI" --port "$PORT" >"$WORK/serve.log" 2>&1 &
 pids+=($!)
 
 COOKIES="$WORK/cookies.txt"

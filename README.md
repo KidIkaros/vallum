@@ -86,7 +86,7 @@ stay private for years. A plain-language overview lives on [the project site](si
 Vallum ships two synchronized, zero-compromise operations cockpits with feature parity:
 
 ### 1. Cyberpunk GUI Cockpit (`vallum-gui`)
-Runs either as a native desktop application (via Tauri) or as a secure, authenticated local web console (`vallum-gui --serve 7317`).
+Runs either as a native desktop application (via Tauri) or as a secure local web console: `vallum-console` serves the same UI over loopback HTTP with no webview linked, so it still starts on machines whose WebKitGTK cannot.
 
 - **Real-Time Animated Telemetry:** Spline RX/TX throughput charts with dynamic leading-edge beacons, 4-stage connection progress ladder (`Leak Guard` ➔ `Carrier Bind` ➔ `PQ Handshake` ➔ `Tunnel Verified`), live payload-vs-cover packet stream, streaming egress lanes (`FlowLane`), and live packet pipeline stage monitors.
 - **User Identity & Key Management:** Local operator profiles, scannable public key QR codes (`qrFrame`), offline ML-KEM keypair generation studio, and config backup downloads.
@@ -235,7 +235,7 @@ sudo vallum setup --remote you@vpn.example.com
 # Launch the desktop UI (or start the localhost web console):
 vallum-gui
 # Or headless web server:
-vallum-gui --serve 7317
+vallum-console  # the same console over loopback HTTP — no WebKit needed
 
 # Or launch the terminal cockpit:
 vallum tui

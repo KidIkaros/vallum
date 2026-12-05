@@ -1,0 +1,32 @@
+.TH VALLUM-CONSOLE 8 "2026-12-05" "vallum 1.14.0" "System Administration"
+.SH NAME
+vallum-console \- the Vallum operations console over loopback HTTP
+.SH SYNOPSIS
+.B vallum-console
+.RB [ --port
+.IR N ]
+.RB [ --ui
+.IR DIR ]
+.SH DESCRIPTION
+.B vallum-console
+serves the Vallum operations console on 127.0.0.1 — the same commands the
+desktop cockpit (vallum-gui) exposes, reachable from any browser at
+http://127.0.0.1:7317. It links no webview: on a machine whose WebKitGTK is
+absent or broken, vallum-gui cannot even start, and this binary is the
+console there.
+.PP
+The UI assets are embedded in the binary; a source checkout is not needed.
+The listener is loopback-only by construction.
+.SH OPTIONS
+.TP
+.BI --port " N"
+Listen port (default 7317).
+.TP
+.BI --ui " DIR"
+Serve the UI assets from DIR instead of the embedded copy; a development
+affordance. The environment variable
+.B VALLUM_UI_DIR
+does the same.
+.SH SEE ALSO
+.BR vallum (8),
+.BR vallum-quick (8)
