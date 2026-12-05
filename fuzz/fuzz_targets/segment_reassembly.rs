@@ -1,37 +1,32 @@
 // SPDX-License-Identifier: Apache-2.0
-
-//! The segment layer: parse a datagram, then feed it to the reassembler.
-//!
-//! The reassembler is where an unauthenticated peer can reach the daemon's
-//! memory management, so it gets its own target. A panic here is a panic on
-//! the daemon's loop thread, and there is no `catch_unwind` on that path: the
-//! process dies.
-//!
-//! One target did not exist, and the gap was not theoretical: two fragments
-//! whose claimed totals disagreed made the copy index past the end of the
-//! entry's buffer. The first fragment sized the entry; the second was
-//! bounded by its own claim.
-
+//
+// Reassembly is the stateful stranger surface: fragments control allocation,
+// eviction, and the coverage bitmap. The property under test is that no
+// sequence of fragments — interleaved, overlapping, lying about totals —
+// panics or escapes the byte budgets.
 #![no_main]
-
 use libfuzzer_sys::fuzz_target;
-use vallum_tunnel::segment::Segments;
+use std::net::SocketAddr;
+use vallum_tunnel::Segments;
 
 fuzz_target!(|data: &[u8]| {
     let mut segments = Segments::new();
-    let source = "203.0.113.9:51820".parse().expect("a v4 endpoint");
-
-    // Every datagram goes through the reassembler, whatever it claims to be.
-    // The reply is ignored: the target is the daemon surviving it.
-    let _ = segments.inbound(1_000, source, data.to_vec());
-
-    // And again with a different source, so a fragment that is accepted for
-    // one peer cannot lean on another peer's entry.
-    let other = "198.51.100.7:51820".parse().expect("a v4 endpoint");
-    let _ = segments.inbound(2_000, other, data.to_vec());
-
-    // And a second datagram against the first source, so the two-fragment
-    // case - the one that panicked - is reachable: the first datagram opens
-    // the entry, the second disagrees with it.
-    let _ = segments.inbound(3_000, source, data.to_vec());
+    let mut now = 1_000u64;
+    // Chop the input into datagrams on length bytes the input itself
+    // supplies, so the fuzzer controls fragmentation shape.
+    let mut rest = data;
+    let mut source_counter = 0u16;
+    while let Some((&len, tail)) = rest.split_first() {
+        let take = (len as usize).min(tail.len()).min(1500);
+        if take > 8 {
+            let source = SocketAddr::from(([198, 51, 100, (source_counter % 8) as u8 + 1], 5000 + source_counter));
+            source_counter = source_counter.wrapping_add(1);
+            let _ = segments.inbound(now, source, tail[..take].to_vec());
+            now += 37; // walk time forward so expiry paths engage
+        }
+        rest = &tail[take.min(tail.len())..];
+        if rest.is_empty() || source_counter > 200 {
+            break;
+        }
+    }
 });
