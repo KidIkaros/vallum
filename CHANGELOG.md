@@ -1,5 +1,51 @@
 # Changelog
 
+## 1.14.0 — 2026-12-05 — the WebKit-free console, per-account tenancy, carriers v1
+
+- **`vallum-console`: the console for machines where the cockpit cannot
+  start (ADR-0058, #54).** The operations console now has a WebKit-free
+  transport of its own: `vallum-console` serves the same UI over loopback
+  HTTP — token-authenticated, assets embedded — and links no webview at all,
+  so it runs on hosts whose WebKitGTK is absent or broken, where
+  `vallum-gui` cannot even exec. The console's core is a crate both
+  transports share, and the parity suite fails the build if a command ever
+  reaches one transport and not the other. `vallum-gui --serve` is gone as
+  a serving path; the install-time WebKit note now names the fallback.
+- **Service tenancy: per-account networks over the hub (ADR-0056, #51).**
+  Every account gets its own /20 slice carved at enrolment, desk-owned and
+  recorded; the hub installs forwarding rules that reach inside an account
+  and isolate across accounts. Same-account devices reach each other by
+  design; cross-account traffic has no route. Flat pre-tenancy peers are
+  adopted without renumbering and their slices extend on the next device.
+- **Carriers v1: ss/tls/quic are real surface (#52, ADR-0057).** Per-carrier
+  wire overhead is measured and charged inside the outer MTU budget — the
+  shadowsocks nonce+tag, the stream frame length, QUIC's header and varints
+  — so a path exactly at its MTU no longer drops what the flat arithmetic
+  produced. QUIC segmentation is fixed, and the acceptance matrix proves
+  every carrier end to end.
+- **OIP-1 account handoff, proven end to end (#50).** The client boundary
+  accepts 64-hex OIP-1 blind service hashes everywhere a 32-hex native
+  account number goes — join, enrolment URIs, the console — and the
+  acceptance gate exercises the handoff with a real Origin-generated hash.
+- **Deterministic seed import for vault custody (ADR-0055).** `vallum
+  keygen` derives a key from an imported seed, so a vault entry can be the
+  key's custody and paper recovery stops depending on a file.
+- **Fixed: the installed web console served 404s.** v1.13.0's `--serve`
+  resolved the UI from the build checkout, so an installed binary without a
+  source tree served nothing. The assets are embedded per transport now,
+  and the layout gate installs from the staged tarball to prove it.
+- **Fixed: staged installs no longer leak.** `install.sh --root` stays
+  inside its staging directory; the MIME-handler probe that wrote to real
+  user state is covered by a regression test.
+- **Honesty repairs.** `vallum-ops status` reports unknown rather than
+  guessing a mode when the config is unreadable (#41); `vallum join -` is
+  documented where the token exposure happens, with the stdin warning
+  naming the command shape actually invoked (#55); the credential-recovery
+  docs match the shipped reset-token flow (#48); the carrier documentation
+  matches the implementation (#49); the write-gate refusal names its
+  remedy. The desk test suites close their sqlite handles — 373 tests,
+  zero ResourceWarnings (#39).
+
 ## 1.13.0 — 2026-12-03 — dual post-lattice default, wire-versioned enrolment, L4 conduit
 
 - **New keys mint dual post-lattice by default.** `vallum keygen`,
