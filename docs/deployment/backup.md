@@ -9,7 +9,7 @@ a reboot).
 | Interface config + peers | `/etc/vallum/<name>.toml` | rebuild peers by re-enrolling |
 | Private keys | `/etc/vallum/*.key` | lose the machine's identity |
 | Identity documents | inside the configs | re-issue identities |
-| Enrolment desk: accounts, devices, plans, codes | `/var/lib/vallum/desk.sqlite` | **lose every account number.** It is the desk's only credential and there is no reset flow (ADR-0045) |
+| Enrolment desk: accounts, devices, plans, codes | `/var/lib/vallum/desk.sqlite` | **lose every account.** The number is the desk's only credential — and recovery codes / reset tokens prove ownership against rows in this file, so with the file gone there is nothing to recover into (ADR-0045/0047) |
 | `vallum-quick` undo record | `/var/lib/vallum/<iface>.quick` | a teardown after a reboot cannot tell which routes and resolvers to remove; recoverable by hand |
 
 `/run/vallum` holds only ephemeral state — control sockets and unspent

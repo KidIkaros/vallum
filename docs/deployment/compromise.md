@@ -299,7 +299,7 @@ prove the copy before trusting it ([backup.md](backup.md) has the full
 restore proof). **Regenerate the admin token**: stop the desk, delete
 `/etc/vallum/desk-admin-token`, start the desk — it generates a fresh 0600
 token when the file is absent. If the database itself cannot be trusted,
-rebuild accounts from minted codes; there is no reset flow.
+rebuild accounts from minted codes. A lost number is normally re-issued with `reset-token` against the database's recovery-code hash — but when the database itself is untrusted there is nothing to verify against, so that flow is unavailable here and every user starts over.
 
 ## 5. Verify
 

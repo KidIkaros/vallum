@@ -62,8 +62,13 @@ POST /account {token}              (plan, shared pool, devices, voucher box)
 An **account number** is the user's only credential: 32 hex chars, issued at
 signup, treated like a password. It authenticates `/api/status`,
 `/api/account`, `/api/devices`, `/api/voucher` and the `/account` page.
-There is no email, no password reset flow — lose the number, lose the
-account (an operator can adopt the peers into a fresh account). Signup
+There is no email and no self-service reset — but signup also shows a
+**recovery code** once, stored hashed. A user who loses the number quotes
+it to the operator, who verifies ownership with `vallum-desk-admin
+reset-token --recovery-code-file` and re-issues a fresh number (the old
+one stops working; plan and quota survive). Without the recovery code the
+fallbacks are weaker — `reset-token --peer` or `adopt` — and prove less;
+see `docs/deployment/white-label.md` §7 before using them. Signup
 creates the account alone: no device name on the web, ever (ADR-0047).
 
 A **device** is a daemon peer bound to an account: `POST /api/devices`
@@ -128,9 +133,10 @@ from there by default — the token never travels argv.
 ## The account database is the state that cannot be rebuilt
 
 Everything else in this product is derived from a key or re-enrolled from a
-ticket. An account number is not: it is the only credential the desk issues,
-there is no email and no reset flow (ADR-0045), so `desk.sqlite` is the one
-file whose loss is permanent.
+ticket. An account number is not: it is the only credential the desk issues.
+Recovery codes and reset tokens prove ownership against rows in this file —
+so `desk.sqlite` is the one file whose loss is permanent: with it gone there
+is nothing to verify against and nothing to recover into.
 
 `vallum-desk-backup.timer` therefore ships with the desk and is **enabled by
 the installer**; the service is conditioned on the database existing, so it is
