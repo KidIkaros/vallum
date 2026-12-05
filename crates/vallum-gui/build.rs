@@ -55,15 +55,15 @@ fn main() {
     // hard-coding names that change every UI build.
     let mut files = dist_files(dist_dir, dist_dir);
     files.sort();
-    let mut generated = String::from("pub(crate) static EMBEDDED_UI: &[(&str, &[u8])] = &[\n");
     println!("cargo:rerun-if-changed=ui/dist");
-    for (relative, absolute) in &files {
+    for (_, absolute) in &files {
         println!("cargo:rerun-if-changed={absolute}");
-        generated.push_str(&format!(
-            "    ({relative:?}, include_bytes!({absolute:?})),\n"
-        ));
     }
-    generated.push_str("];\n");
+    let rows: String = files
+        .iter()
+        .map(|(relative, absolute)| format!("    ({relative:?}, include_bytes!({absolute:?})),\n"))
+        .collect();
+    let generated = format!("pub(crate) static EMBEDDED_UI: &[(&str, &[u8])] = &[\n{rows}];\n");
     let Some(out_dir) = std::env::var_os("OUT_DIR") else {
         panic!("OUT_DIR is not set for the build script");
     };

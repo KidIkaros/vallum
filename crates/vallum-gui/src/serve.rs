@@ -6,6 +6,7 @@
 //! Hand-rolled on `std` deliberately — a localhost, loopback-only, alpha-grade
 //! server does not need a framework, and the workspace stays dependency-light.
 
+use std::borrow::Cow;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
@@ -230,6 +231,20 @@ fn embedded_static(relative: &str) -> Option<(&'static [u8], &'static str)> {
         .iter()
         .find(|(path, _)| *path == embedded_path)?;
     Some((*bytes, content_type_for(Path::new(embedded_path))))
+}
+
+/// The static-asset resolution pipeline as one decision: a development
+/// checkout's `ui/dist` first, the embedded release floor second, `None`
+/// is the 404. Keeping the whole chain in one function leaves `handle`
+/// with a single edge — status in, response out — and makes the ordering
+/// testable without socket machinery.
+fn resolve_static(ui_dir: &Path, relative: &str) -> Option<(Cow<'static, [u8]>, &'static str)> {
+    let file = ui_dir.join(relative.trim_start_matches('/'));
+    if let Ok(bytes) = std::fs::read(&file) {
+        return Some((Cow::Owned(bytes), content_type_for(&file)));
+    }
+    let (bytes, content_type) = embedded_static(relative)?;
+    Some((Cow::Borrowed(bytes), content_type))
 }
 
 fn handle(
@@ -643,18 +658,9 @@ fn handle(
         respond(&mut stream, "400 Bad Request", "text/plain", b"bad path");
         return Ok(());
     }
-    let file = ui_dir.join(relative.trim_start_matches('/'));
-    match std::fs::read(&file) {
-        Ok(bytes) => {
-            respond(&mut stream, "200 OK", content_type_for(&file), &bytes);
-        }
-        Err(_) => {
-            if let Some((bytes, content_type)) = embedded_static(relative) {
-                respond(&mut stream, "200 OK", content_type, bytes);
-            } else {
-                respond(&mut stream, "404 Not Found", "text/plain", b"not found");
-            }
-        }
+    match resolve_static(ui_dir, relative) {
+        Some((bytes, content_type)) => respond(&mut stream, "200 OK", content_type, &bytes),
+        None => respond(&mut stream, "404 Not Found", "text/plain", b"not found"),
     }
     Ok(())
 }
@@ -712,19 +718,50 @@ mod tests {
         assert!(embedded_static("/definitely-not-present").is_none());
     }
 
+    /// The resolution ordering is the release contract: a newer filesystem
+    /// dist wins where it provides a file, and the embedded floor answers
+    /// everywhere else — even when no dist exists at all.
+    #[test]
+    fn the_filesystem_wins_and_the_embedded_floor_catches_the_rest() {
+        let unique = format!(
+            "vallum-serve-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        let dir = std::env::temp_dir().join(unique);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("index.html"), b"development checkout").unwrap();
+
+        let (bytes, _) = resolve_static(&dir, "/index.html").unwrap();
+        assert_eq!(bytes.as_ref(), b"development checkout");
+
+        let missing = Path::new("/definitely/not/a/source/checkout");
+        assert!(
+            resolve_static(missing, "/index.html").is_some(),
+            "the embedded floor must answer where no filesystem dist exists"
+        );
+        assert!(resolve_static(missing, "/definitely-not-present").is_none());
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// Vite content-hashes the asset names, so the regression this guards is
     /// easy to miss: embedding only index.html still leaves every CSS/JS
     /// request at 404. Walk the dist tree present at compile time and require
     /// every file in it to be reachable through the embedded fallback.
     #[test]
     fn every_dist_file_is_embedded() {
-        fn walk(dir: &Path, base: &Path, out: &mut Vec<String>) {
+        fn walk(dir: &Path, base: &Path) -> Vec<String> {
+            let mut files = Vec::new();
             for entry in std::fs::read_dir(dir).unwrap() {
                 let path = entry.unwrap().path();
                 if path.is_dir() {
-                    walk(&path, base, out);
+                    files.extend(walk(&path, base));
                 } else if path.is_file() {
-                    out.push(
+                    files.push(
                         path.strip_prefix(base)
                             .unwrap()
                             .to_string_lossy()
@@ -732,10 +769,10 @@ mod tests {
                     );
                 }
             }
+            files
         }
         let dist = Path::new(env!("CARGO_MANIFEST_DIR")).join("ui/dist");
-        let mut files = Vec::new();
-        walk(&dist, &dist, &mut files);
+        let files = walk(&dist, &dist);
         assert!(
             !files.is_empty(),
             "ui/dist should at least contain the placeholder index"
