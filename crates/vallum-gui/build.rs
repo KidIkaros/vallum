@@ -3,22 +3,26 @@
 use std::fs;
 use std::path::Path;
 
-fn dist_files(dir: &Path, base: &Path, out: &mut Vec<(String, String)>) {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
+/// `(relative URI path, absolute filesystem path)` for every file under `dir`.
+/// A build script has no recovery path: any unreadable entry must fail the
+/// build loudly, because a silent skip ships a binary that 404s the very
+/// assets this table exists to guarantee.
+fn dist_files(dir: &Path, base: &Path) -> Vec<(String, String)> {
+    let mut files = Vec::new();
+    let entries =
+        fs::read_dir(dir).unwrap_or_else(|err| panic!("cannot read {}: {err}", dir.display()));
+    for entry in entries {
+        let path = entry
+            .unwrap_or_else(|err| panic!("cannot read an entry in {}: {err}", dir.display()))
+            .path();
         if path.is_dir() {
-            dist_files(&path, base, out);
+            files.extend(dist_files(&path, base));
         } else if path.is_file() {
-            let relative = path
-                .strip_prefix(base)
-                .unwrap_or_else(|_| panic!("dist walk escaped ui/dist"))
-                .to_string_lossy()
-                .replace('\\', "/");
-            out.push((
-                relative,
+            files.push((
+                path.strip_prefix(base)
+                    .unwrap_or_else(|_| panic!("dist walk escaped ui/dist"))
+                    .to_string_lossy()
+                    .replace('\\', "/"),
                 fs::canonicalize(&path)
                     .unwrap_or_else(|_| panic!("cannot canonicalize {}", path.display()))
                     .to_string_lossy()
@@ -26,6 +30,7 @@ fn dist_files(dir: &Path, base: &Path, out: &mut Vec<(String, String)>) {
             ));
         }
     }
+    files
 }
 
 fn main() {
@@ -48,8 +53,7 @@ fn main() {
     // Tauri embeds, then let a filesystem override win in development. The file
     // names are content-hashed by Vite, so generate the table rather than
     // hard-coding names that change every UI build.
-    let mut files = Vec::new();
-    dist_files(dist_dir, dist_dir, &mut files);
+    let mut files = dist_files(dist_dir, dist_dir);
     files.sort();
     let mut generated = String::from("pub(crate) static EMBEDDED_UI: &[(&str, &[u8])] = &[\n");
     println!("cargo:rerun-if-changed=ui/dist");

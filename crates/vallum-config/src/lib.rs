@@ -854,8 +854,8 @@ impl ShapingSpec {
 ///
 /// Two shapes exist because two things mint them: the desk's native account
 /// number is `token_hex(16)` (32), and an OIP-1 blind account's service hash
-/// is 64 (`origin account --blind-only`, normalized lowercase at signup). Both are
-/// only ever minted lowercase, so the grammar is strict lowercase — a
+/// is 64 (`origin account --blind-only`, normalized lowercase at signup).
+/// Both are only ever minted lowercase, so the grammar is strict lowercase — a
 /// mixed-case paste is a transcription error, and failing closed here beats
 /// sealing a credential the desk will never match.
 ///

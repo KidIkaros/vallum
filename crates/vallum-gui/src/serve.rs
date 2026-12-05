@@ -209,6 +209,18 @@ fn json(stream: &mut TcpStream, status: &str, value: &serde_json::Value) {
     );
 }
 
+/// The one extension→MIME rule, shared by the filesystem and embedded paths.
+fn content_type_for(path: &Path) -> &'static str {
+    let extension = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or_default();
+    CONTENT_TYPES
+        .iter()
+        .find(|(ext, _)| *ext == extension)
+        .map_or("application/octet-stream", |(_, ty)| *ty)
+}
+
 /// A UI artifact baked into the installed binary. The filesystem still wins
 /// when a development checkout provides a newer `ui/dist`; this table is the
 /// release floor that makes `vallum-gui --serve` independent of that checkout.
@@ -217,15 +229,7 @@ fn embedded_static(relative: &str) -> Option<(&'static [u8], &'static str)> {
     let (_, bytes) = embedded::EMBEDDED_UI
         .iter()
         .find(|(path, _)| *path == embedded_path)?;
-    let extension = Path::new(embedded_path)
-        .extension()
-        .and_then(|e| e.to_str())
-        .unwrap_or_default();
-    let content_type = CONTENT_TYPES
-        .iter()
-        .find(|(ext, _)| *ext == extension)
-        .map_or("application/octet-stream", |(_, ty)| *ty);
-    Some((*bytes, content_type))
+    Some((*bytes, content_type_for(Path::new(embedded_path))))
 }
 
 fn handle(
@@ -642,15 +646,7 @@ fn handle(
     let file = ui_dir.join(relative.trim_start_matches('/'));
     match std::fs::read(&file) {
         Ok(bytes) => {
-            let extension = file
-                .extension()
-                .and_then(|e| e.to_str())
-                .unwrap_or_default();
-            let content_type = CONTENT_TYPES
-                .iter()
-                .find(|(ext, _)| *ext == extension)
-                .map_or("application/octet-stream", |(_, ty)| *ty);
-            respond(&mut stream, "200 OK", content_type, &bytes);
+            respond(&mut stream, "200 OK", content_type_for(&file), &bytes);
         }
         Err(_) => {
             if let Some((bytes, content_type)) = embedded_static(relative) {

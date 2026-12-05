@@ -305,9 +305,10 @@ def _migrate_v6(conn):
     """v6 → v7: accounts.token becomes the sha256 digest of the account
     number. The number is a bearer credential; at rest it was the one
     plaintext secret in a file that also sits inside backups and admin
-    dumps. At the v6 schema this migration reads, plaintext numbers are 32 hex
-    chars (token_hex(16)); digests are 64 — the length test makes the pass
-    idempotent and per-row, so a crash mid-update retries only what is left. One transaction, like _migrate_v2.
+    dumps. At the v6 schema this migration reads, plaintext numbers are
+    32 hex chars (token_hex(16)); digests are 64 — the length test makes the
+    pass idempotent and per-row, so a crash mid-update retries only what is
+    left. One transaction, like _migrate_v2.
     """
     rows = conn.execute(
         "SELECT id, token FROM accounts WHERE length(token) != 64").fetchall()

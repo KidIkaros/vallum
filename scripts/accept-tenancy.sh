@@ -45,6 +45,8 @@ WAN_OUT=10.99.0.254
 INNER_SRV=10.77.0.1
 PORT=51990
 DESK_PORT=8400
+DESK_URL="http://127.0.0.1:$DESK_PORT"
+export DESK_URL
 # A 64-hex OIP-1 blind service hash. The closeout rehearsal passes a hash
 # minted by the real `origin account --blind-only`; the fixed fallback keeps
 # the gate reproducible where the Origin CLI is not installed.
@@ -158,7 +160,7 @@ setsid python3 "$REPO/service/vallum-desk" \
     > "$WORK/desk.log" 2>&1 & echo $! > "$WORK/desk.pid"
 ready=1
 for _ in $(seq 1 80); do
-    if python3 -c "import urllib.request;urllib.request.urlopen('http://127.0.0.1:$DESK_PORT/healthz',timeout=2)" 2>/dev/null; then
+    if python3 -c "import urllib.request;urllib.request.urlopen('$DESK_URL/healthz',timeout=2)" 2>/dev/null; then
         ready=0; break
     fi
     sleep 0.25
@@ -167,9 +169,9 @@ done
 ok "desk answers against the real daemon"
 
 cat > "$WORK/api.py" <<'PY'
-import sys, urllib.request, urllib.error
+import os, sys, urllib.request, urllib.error
 path, body = sys.argv[1], sys.argv[2]
-req = urllib.request.Request("http://127.0.0.1:8400" + path, data=body.encode(),
+req = urllib.request.Request(os.environ["DESK_URL"] + path, data=body.encode(),
                              headers={"Content-Type": "application/json"}, method="POST")
 try:
     r = urllib.request.urlopen(req, timeout=30)
@@ -180,26 +182,25 @@ PY
 api() { python3 "$WORK/api.py" "$1" "$2"; }
 json_field() { python3 -c 'import json,sys; print(json.load(sys.stdin)[sys.argv[1]])' "$1" 2>/dev/null; }
 
-signup_account() { # $1 code -> writes $WORK/$1.token
+signup_post() { # $1 code, $2 json body -> writes $WORK/$1.token
     local out rc
-    out=$(api /api/signup "{\"code\":\"$1\"}"); rc=$?
+    out=$(api /api/signup "$2"); rc=$?
     [ "$rc" = 200 ] || { printf '%s\n' "$out" >&2; bad "signup $1 rc=$rc"; }
     printf '%s' "$out" | json_field token > "$WORK/$1.token"
     [ -s "$WORK/$1.token" ] || bad "signup $1 returned no token"
 }
 
-signup_oip1_account() { # $1 code -> writes $WORK/$1.token; alpha is the OIP-1 account
-    local out rc body
-    body=$(python3 -c 'import json,sys;print(json.dumps({"code":sys.argv[1],"oip1_account":sys.argv[2]}))' "$1" "$OIP1_TOKEN")
-    out=$(api /api/signup "$body"); rc=$?
-    [ "$rc" = 200 ] || { printf '%s\n' "$out" >&2; bad "OIP-1 signup $1 rc=$rc"; }
-    printf '%s' "$out" | json_field token > "$WORK/$1.token"
-    [ -s "$WORK/$1.token" ] || bad "OIP-1 signup $1 returned no token"
+signup_account() { # $1 code -> writes $WORK/$1.token
+    signup_post "$1" "$(python3 -c 'import json,sys;print(json.dumps({"code":sys.argv[1]}))' "$1")"
+}
+
+signup_oip1_account() { # $1 code -> writes $WORK/$1.token
+    signup_post "$1" "$(python3 -c 'import json,sys;print(json.dumps({"code":sys.argv[1],"oip1_account":sys.argv[2]}))' "$1" "$OIP1_TOKEN")"
     [ "$(cat "$WORK/$1.token")" = "$OIP1_TOKEN" ] || bad "the desk did not adopt the exact OIP-1 hash"
 }
 
 enrol_device() { # $1 account-code, $2 device name -> writes $WORK/$2.inner
-    local ns=$2 key="$WORK/$2.key" line token body out rc ticket joinlog
+    local ns=$2 key="$WORK/$2.key" line token body out rc ticket connect joinlog
     in_ns "$ns" "$BIN" keygen --key "$key" > "$WORK/$2.keygen.log" 2>&1 \
         || { cat "$WORK/$2.keygen.log" >&2; bad "keygen $ns failed"; }
     line=$(in_ns "$ns" "$BIN" pubkey --key "$key" 2>/dev/null)
@@ -210,19 +211,33 @@ enrol_device() { # $1 account-code, $2 device name -> writes $WORK/$2.inner
     [ "$rc" = 200 ] || { printf '%s\n' "$out" >&2; bad "add_device $ns rc=$rc"; }
     ticket=$(printf '%s' "$out" | json_field ticket)
     [ -n "$ticket" ] || bad "add_device $ns returned no ticket"
-    printf '%s' "$out" | json_field connect | grep -q '^vallum://join?' \
+    connect=$(printf '%s' "$out" | json_field connect)
+    printf '%s' "$connect" | grep -q '^vallum://join?' \
         || bad "add_device $ns returned no vallum://join connect URI"
-    # The production desk fronts plain HTTP with HTTPS. This lab's desk is
-    # loopback HTTP, and `vallum join` deliberately permits exactly that
-    # loopback exception; the URI still exercises the desk handoff grammar and
-    # carries account+endpoint through the same env channel as vallum-uri.
-    python3 - "$ticket" "$token" > "$WORK/$2.uri" <<'PY'
+    # Join with exactly what the desk minted — the connect URI is the one
+    # derivation of the handoff grammar, and a parallel construction here
+    # would stay green if the desk's grammar drifted. One rewrite is needed:
+    # `_desk_origin` stamps https://+Host because production fronts the desk
+    # with TLS, while this lab's desk is loopback HTTP (the deliberate
+    # loopback exception in `vallum join`). The rewrite is legitimate only
+    # for a loopback desk; anything else fails closed rather than silently
+    # downgrading a real endpoint.
+    python3 - "$connect" "$token" > "$WORK/$2.uri" <<'PY'
 import sys, urllib.parse
-ticket, token = sys.argv[1], sys.argv[2]
-uri = "vallum://join?ticket=" + urllib.parse.quote(ticket, safe="") + "&account=" + token
-uri += "&desk=" + urllib.parse.quote("http://127.0.0.1:8400", safe="")
-print(uri, end="")
+connect, token = sys.argv[1], sys.argv[2]
+parts = urllib.parse.urlsplit(connect)
+query = urllib.parse.parse_qs(parts.query, strict_parsing=True)
+assert query.get("account") == [token], "the connect URI carries a different account"
+desk = query["desk"][0]
+scheme, rest = desk.split("://", 1)
+host = rest.split(":")[0]
+assert scheme == "https" and host in ("127.0.0.1", "::1", "localhost"), desk
+query["desk"] = ["http://" + rest]
+print(urllib.parse.urlunsplit(parts._replace(
+    query=urllib.parse.urlencode(query, doseq=True, quote_via=urllib.parse.quote))), end="")
 PY
+    # A failed assert above prints nothing; the traceback is already in the log.
+    [ -s "$WORK/$2.uri" ] || bad "the desk connect URI failed the loopback scheme rewrite"
     joinlog="$WORK/$2.join.log"
     in_ns "$ns" bash -c "setsid $BIN join - --key '$key' --name '$ns' < '$WORK/$2.uri' > '$joinlog' 2>&1 & echo \$! > '$WORK/$2.join.pid'"
     # `join` finishes by proving a handshake through the machine's live
@@ -280,7 +295,7 @@ ok "desk slices constrained enrolment: alpha .2/.3, beta .7/.8"
 # config and credential are the real enrolment output.
 grep -q "token = \"$OIP1_TOKEN\"" /etc/vallum/alpha1.toml \
     || { cat /etc/vallum/alpha1.toml >&2; bad "alpha1 config did not seal the exact OIP-1 account"; }
-grep -q 'endpoint = "http://127.0.0.1:8400"' /etc/vallum/alpha1.toml \
+grep -qF "endpoint = \"$DESK_URL\"" /etc/vallum/alpha1.toml \
     || bad "alpha1 config did not record the desk endpoint"
 "$BIN" account --config /etc/vallum/alpha1.toml --json > "$WORK/account.json" 2>&1 \
     || { cat "$WORK/account.json" >&2; bad "vallum account failed for the OIP-1 enrolment"; }

@@ -79,7 +79,9 @@ BEFORE=$(snapshot)
 # `SUDO_USER` is set deliberately: before the regression fix, that made the
 # installer run `su - "$SUDO_USER" -c 'xdg-mime default …'` despite --root.
 # The fake su records any such crossing without touching the real account.
-printf '#!/bin/sh\necho su-invoked >> "%s/su-invoked"\nexit 1\n' "$STAGE" > "$FAKEBIN/su"
+# The marker lives in $FAKEBIN, never in $STAGE: the measurement must not
+# contaminate the tree whose purity the rest of this gate measures.
+printf '#!/bin/sh\necho su-invoked >> "%s/su-invoked"\nexit 1\n' "$FAKEBIN" > "$FAKEBIN/su"
 chmod +x "$FAKEBIN/su"
 say "staging the install into $STAGE"
 if ! env SUDO_USER=staged-user PATH="$FAKEBIN:$PATH" \
@@ -89,7 +91,7 @@ if ! env SUDO_USER=staged-user PATH="$FAKEBIN:$PATH" \
     exit 1
 fi
 ok "the installer completed"
-if [ -e "$STAGE/su-invoked" ]; then
+if [ -e "$FAKEBIN/su-invoked" ]; then
     bad "the staged installer attempted a per-user su/xdg-mime write outside --root"
 else
     ok "the staged installer made no per-user su/xdg-mime crossing"

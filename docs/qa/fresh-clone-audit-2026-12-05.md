@@ -135,3 +135,19 @@ The proof covered both token families in one run:
   not re-run implicitly by that default invocation; their fresh-clone evidence
   is the full PASS above, and the changed OIP-1/tenancy leg was re-run
   explicitly with the real Origin hash.
+
+## Addendum — clean-code review pass on the close-out diff
+
+The close-out commits were run through a structured review before push
+review, and eight findings were fixed in a follow-up commit: the
+extension→MIME rule is extracted to one function shared by the filesystem
+and embedded paths; the build script's dist walk now fails loudly on any
+unreadable entry instead of silently embedding a partial table; the two
+signup helpers share one post/assert spine; the desk URL is a single
+`DESK_URL` definition instead of three hardcoded copies; the tenancy gate
+joins with the desk's own minted connect URI (rewriting only the loopback
+scheme, and failing closed for any non-loopback desk) rather than a
+parallel construction that could drift from the grammar it tests; the
+layout probe's marker moved outside the staged tree it measures; and two
+over-long lines were rewrapped. Both gates were re-run green after the
+refactor.
