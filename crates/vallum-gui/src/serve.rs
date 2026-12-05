@@ -14,6 +14,10 @@ use std::time::Duration;
 
 use crate::{Console, InterfaceEntry, Payload};
 
+mod embedded {
+    include!(concat!(env!("OUT_DIR"), "/embedded_ui.rs"));
+}
+
 const CONTENT_TYPES: &[(&str, &str)] = &[
     ("html", "text/html; charset=utf-8"),
     ("js", "text/javascript; charset=utf-8"),
@@ -203,6 +207,25 @@ fn json(stream: &mut TcpStream, status: &str, value: &serde_json::Value) {
         "application/json",
         value.to_string().as_bytes(),
     );
+}
+
+/// A UI artifact baked into the installed binary. The filesystem still wins
+/// when a development checkout provides a newer `ui/dist`; this table is the
+/// release floor that makes `vallum-gui --serve` independent of that checkout.
+fn embedded_static(relative: &str) -> Option<(&'static [u8], &'static str)> {
+    let embedded_path = relative.trim_start_matches('/');
+    let (_, bytes) = embedded::EMBEDDED_UI
+        .iter()
+        .find(|(path, _)| *path == embedded_path)?;
+    let extension = Path::new(embedded_path)
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or_default();
+    let content_type = CONTENT_TYPES
+        .iter()
+        .find(|(ext, _)| *ext == extension)
+        .map_or("application/octet-stream", |(_, ty)| *ty);
+    Some((*bytes, content_type))
 }
 
 fn handle(
@@ -629,7 +652,13 @@ fn handle(
                 .map_or("application/octet-stream", |(_, ty)| *ty);
             respond(&mut stream, "200 OK", content_type, &bytes);
         }
-        Err(_) => respond(&mut stream, "404 Not Found", "text/plain", b"not found"),
+        Err(_) => {
+            if let Some((bytes, content_type)) = embedded_static(relative) {
+                respond(&mut stream, "200 OK", content_type, bytes);
+            } else {
+                respond(&mut stream, "404 Not Found", "text/plain", b"not found");
+            }
+        }
     }
     Ok(())
 }
@@ -666,5 +695,60 @@ mod tests {
         let request = read_request(&mut stream).expect("a normal request parses");
         assert_eq!(request.body, body.to_vec());
         assert_eq!(request.path, "/api/ping");
+    }
+
+    /// The installed web console must not depend on a source checkout. Even a
+    /// no-Vite build embeds the placeholder index; a release build embeds the
+    /// real Vite artifacts because release.sh builds them before cargo.
+    #[test]
+    fn the_embedded_ui_carries_an_index() {
+        let (bytes, content_type) =
+            embedded_static("/index.html").expect("index.html is embedded at build time");
+        assert_eq!(content_type, "text/html; charset=utf-8");
+        assert!(
+            std::str::from_utf8(bytes).is_ok_and(|text| text.contains("Vallum")),
+            "the embedded index should be the console or the explicit build placeholder"
+        );
+    }
+
+    #[test]
+    fn embedded_lookup_never_answers_an_unknown_path() {
+        assert!(embedded_static("/definitely-not-present").is_none());
+    }
+
+    /// Vite content-hashes the asset names, so the regression this guards is
+    /// easy to miss: embedding only index.html still leaves every CSS/JS
+    /// request at 404. Walk the dist tree present at compile time and require
+    /// every file in it to be reachable through the embedded fallback.
+    #[test]
+    fn every_dist_file_is_embedded() {
+        fn walk(dir: &Path, base: &Path, out: &mut Vec<String>) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    walk(&path, base, out);
+                } else if path.is_file() {
+                    out.push(
+                        path.strip_prefix(base)
+                            .unwrap()
+                            .to_string_lossy()
+                            .replace('\\', "/"),
+                    );
+                }
+            }
+        }
+        let dist = Path::new(env!("CARGO_MANIFEST_DIR")).join("ui/dist");
+        let mut files = Vec::new();
+        walk(&dist, &dist, &mut files);
+        assert!(
+            !files.is_empty(),
+            "ui/dist should at least contain the placeholder index"
+        );
+        for file in files {
+            assert!(
+                embedded_static(&format!("/{file}")).is_some(),
+                "{file} exists in ui/dist but is missing from the embedded table"
+            );
+        }
     }
 }
