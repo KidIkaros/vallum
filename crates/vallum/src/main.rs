@@ -136,6 +136,11 @@ struct JoinArgs {
     /// The `vallum1-join:…` ticket `vallum peer invite` printed on the server.
     /// It carries the responder address, invite id, token, and server
     /// fingerprint in one string — there are no other flags to get right.
+    ///
+    /// Pass `-` to read the ticket from stdin instead: the single-use token
+    /// inside it then stays out of `ps` and out of the shell's history. A
+    /// pasted `vallum://join?ticket=…` URI — the desk's connect button —
+    /// unwraps to the same ticket, on stdin or as the argument.
     #[arg(value_name = "TICKET")]
     ticket: String,
 
@@ -253,6 +258,7 @@ fn main() -> ExitCode {
             expect: None,
             enroll: false,
             dry_run: args.dry_run,
+            via_join_command: true,
         }),
         Command::Peer(args) => peer::peer(&args),
         Command::Tenancy(args) => tenancy::tenancy(&args),
@@ -334,5 +340,28 @@ mod tests {
             Some(Command::Join(args)) => assert!(args.key.is_none()),
             _ => panic!("expected a join command"),
         }
+    }
+
+    /// The ticket is a bearer secret and `join -` keeps it out of argv, so a
+    /// stranger must be able to discover the stdin path where they need it:
+    /// in the command's own help.
+    #[test]
+    fn join_help_documents_the_stdin_path() {
+        use clap::CommandFactory;
+        let cli = Cli::command();
+        let join = cli
+            .find_subcommand("join")
+            .expect("the join subcommand is registered");
+        let mut help = Vec::new();
+        join.clone().write_long_help(&mut help).unwrap();
+        let help = String::from_utf8(help).unwrap();
+        assert!(
+            help.contains("stdin"),
+            "`vallum join --help` must document the `-` stdin path, got:\n{help}"
+        );
+        assert!(
+            help.contains("vallum://join"),
+            "`vallum join --help` must document the desk URI paste, got:\n{help}"
+        );
     }
 }

@@ -174,6 +174,12 @@ pub struct SetupArgs {
     /// Print every step and change nothing.
     #[arg(long)]
     pub dry_run: bool,
+
+    /// Set by the `vallum join` subcommand's mapping, never by a flag: the
+    /// stdin advice in the argv-exposure warning names the command shape the
+    /// operator actually typed (`vallum join -` vs `vallum setup --join -`).
+    #[arg(skip)]
+    pub via_join_command: bool,
 }
 
 /// The address plan `vallum setup --server` offers. It must be the same plan
@@ -201,7 +207,11 @@ pub fn setup(args: &SetupArgs) -> Result<(), Error> {
         return as_client_config(config, args);
     }
     if let Some(join) = &args.join {
-        let ticket = read_ticket_arg(join, std::io::stdin().lock())?;
+        let ticket = read_ticket_arg(
+            join,
+            std::io::stdin().lock(),
+            stdin_advice(args.via_join_command),
+        )?;
         return as_join(&ticket, args);
     }
     if !std::io::stdin().is_terminal() {
@@ -267,6 +277,7 @@ fn as_interactive_client(args: &SetupArgs) -> Result<(), Error> {
                     name: args.name.clone(),
                     yes: args.yes,
                     dry_run: args.dry_run,
+                    via_join_command: args.via_join_command,
                 };
                 return as_join(&ticket, &joined);
             }
@@ -1237,13 +1248,24 @@ fn warns_about_identity(expect: Option<&str>, ticket_fingerprint: &str) -> bool 
 /// argv and out of the shell's history. The recommended command used to put
 /// the ticket on the command line, where `ps` shows it to every user on the
 /// host - and the ticket is the one thing that must not be shared.
-fn read_ticket_arg(arg: &str, stdin: impl std::io::BufRead) -> Result<String, Error> {
+/// The stdin advice the argv-exposure warning prints. The shape depends on
+/// which command the operator typed: the dedicated enrolment command takes
+/// the ticket as its positional argument, setup takes it behind `--join`.
+fn stdin_advice(via_join_command: bool) -> &'static str {
+    if via_join_command {
+        "vallum join -"
+    } else {
+        "vallum setup --join -"
+    }
+}
+
+fn read_ticket_arg(arg: &str, stdin: impl std::io::BufRead, advice: &str) -> Result<String, Error> {
     if arg != "-" {
         // Only a ticket carries the secret. The legacy `host:port` argument
         // does not, so warning about it would be noise about nothing.
         if crate::enroll::is_join_ticket(arg) {
             say!("note: a ticket passed as an argument is visible in `ps` and stays in");
-            say!("      shell history; `--join -` reads it from stdin instead");
+            say!("      shell history; `{advice}` reads it from stdin instead");
         }
         return unwrap_join_uri(arg);
     }
@@ -1861,7 +1883,7 @@ mod tests {
         let ticket = "vallum1-join:192.168.1.1:51821/laptop/abc123/fingerprint";
         let mut cursor = std::io::Cursor::new(format!("{ticket}\n"));
         assert_eq!(
-            read_ticket_arg("-", &mut cursor).unwrap(),
+            read_ticket_arg("-", &mut cursor, "vallum join -").unwrap(),
             ticket,
             "the ticket must be read from stdin"
         );
@@ -1870,7 +1892,8 @@ mod tests {
     #[test]
     fn an_empty_stdin_is_a_clear_error() {
         let mut cursor = std::io::Cursor::new("\n");
-        let error = read_ticket_arg("-", &mut cursor).expect_err("an empty stdin is an error");
+        let error = read_ticket_arg("-", &mut cursor, "vallum join -")
+            .expect_err("an empty stdin is an error");
         assert!(error.to_string().contains("no ticket on stdin"), "{error}");
     }
 
@@ -1880,7 +1903,7 @@ mod tests {
     fn a_bare_host_is_not_warned_about_as_a_ticket() {
         let mut cursor = std::io::Cursor::new("");
         assert_eq!(
-            read_ticket_arg("192.168.1.1:51821", &mut cursor).unwrap(),
+            read_ticket_arg("192.168.1.1:51821", &mut cursor, "vallum join -").unwrap(),
             "192.168.1.1:51821"
         );
     }
@@ -1891,7 +1914,19 @@ mod tests {
     fn a_ticket_in_argv_is_accepted_with_a_warning() {
         let ticket = "vallum1-join:192.168.1.1:51821/laptop/abc123/fingerprint";
         let mut cursor = std::io::Cursor::new("");
-        assert_eq!(read_ticket_arg(ticket, &mut cursor).unwrap(), ticket);
+        assert_eq!(
+            read_ticket_arg(ticket, &mut cursor, "vallum join -").unwrap(),
+            ticket
+        );
+    }
+
+    /// The argv-exposure warning's advice must name the command shape the
+    /// operator actually typed: positional for `vallum join`, the flag under
+    /// `vallum setup`.
+    #[test]
+    fn the_stdin_advice_matches_the_command_shape() {
+        assert_eq!(stdin_advice(true), "vallum join -");
+        assert_eq!(stdin_advice(false), "vallum setup --join -");
     }
 
     /// The desk's connect button emits a `vallum://join` URI, not the raw
