@@ -936,10 +936,10 @@ fn as_remote(remote: &str, args: &SetupArgs) -> Result<(), Error> {
     // defaults only fill the gap the environment leaves.
     let ssh_opts: Vec<String> = match std::env::var("VALLUM_SSH_OPTS") {
         Ok(opts) if !opts.trim().is_empty() => opts.split_whitespace().map(String::from).collect(),
-        _ => [
-            "-o", "BatchMode=yes",
-            "-o", "ConnectTimeout=10",
-        ].iter().map(|flag| flag.to_string()).collect(),
+        _ => ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10"]
+            .iter()
+            .map(|flag| flag.to_string())
+            .collect(),
     };
     let mut child = std::process::Command::new("ssh")
         .args(&ssh_opts)
