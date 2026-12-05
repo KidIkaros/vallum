@@ -91,7 +91,16 @@ os.chmod(path, 0o600)
 EOF
     VALLUM_UI_DIR=/opt/vallum-ui /usr/local/bin/vallum-console --port 7470 >/tmp/serve.log 2>&1 &
     for _ in $(seq 1 50); do
-        curl -sf -m 2 -X POST http://127.0.0.1:7470/api/select \
+        token=$(grep -oE 'token=[0-9a-f]+' /tmp/serve.log 2>/dev/null | head -1 | cut -d= -f2)
+        [ -n "$token" ] && break
+        sleep 0.2
+    done
+    # The token is a one-time trade for the HttpOnly cookie; the jar is what
+    # the API calls below authenticate with.
+    curl -sf -m 5 -c /tmp/console-cookies -o /dev/null \
+        "http://127.0.0.1:7470/?token=$token"
+    for _ in $(seq 1 50); do
+        curl -sf -m 2 -b /tmp/console-cookies -X POST http://127.0.0.1:7470/api/select \
             -H "content-type: application/json" \
             -d "{\"path\":\"/run/vallum/vallum0.sock\"}" >/dev/null && break
         sleep 0.2
@@ -104,7 +113,7 @@ cancel() {
         rm -f /var/log/vallum-ops-calls
         echo "timer:   $(systemctl is-active vallum-trial-vallum0.timer 2>&1)"
         echo "service: $(systemctl is-active vallum-trial-vallum0.service 2>&1)"
-        echo "reply:   $(curl -s -m 20 -X POST http://127.0.0.1:7470/api/apply/cancel \
+        echo "reply:   $(curl -s -m 20 -b /tmp/console-cookies -X POST http://127.0.0.1:7470/api/apply/cancel \
             -H "content-type: application/json" -d "{}")"
         echo "remedy:  $(cat /var/log/vallum-ops-calls 2>/dev/null || echo none)"
     '
