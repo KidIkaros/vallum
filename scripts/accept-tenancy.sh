@@ -45,6 +45,10 @@ WAN_OUT=10.99.0.254
 INNER_SRV=10.77.0.1
 PORT=51990
 DESK_PORT=8400
+# A 64-hex OIP-1 blind service hash. The closeout rehearsal passes a hash
+# minted by the real `origin account --blind-only`; the fixed fallback keeps
+# the gate reproducible where the Origin CLI is not installed.
+OIP1_TOKEN=${OIP1_TOKEN:-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef}
 
 say()  { printf '\n── %s\n' "$*"; }
 ok()   { printf '   ok    %s\n' "$*"; }
@@ -184,6 +188,16 @@ signup_account() { # $1 code -> writes $WORK/$1.token
     [ -s "$WORK/$1.token" ] || bad "signup $1 returned no token"
 }
 
+signup_oip1_account() { # $1 code -> writes $WORK/$1.token; alpha is the OIP-1 account
+    local out rc body
+    body=$(python3 -c 'import json,sys;print(json.dumps({"code":sys.argv[1],"oip1_account":sys.argv[2]}))' "$1" "$OIP1_TOKEN")
+    out=$(api /api/signup "$body"); rc=$?
+    [ "$rc" = 200 ] || { printf '%s\n' "$out" >&2; bad "OIP-1 signup $1 rc=$rc"; }
+    printf '%s' "$out" | json_field token > "$WORK/$1.token"
+    [ -s "$WORK/$1.token" ] || bad "OIP-1 signup $1 returned no token"
+    [ "$(cat "$WORK/$1.token")" = "$OIP1_TOKEN" ] || bad "the desk did not adopt the exact OIP-1 hash"
+}
+
 enrol_device() { # $1 account-code, $2 device name -> writes $WORK/$2.inner
     local ns=$2 key="$WORK/$2.key" line token body out rc ticket joinlog
     in_ns "$ns" "$BIN" keygen --key "$key" > "$WORK/$2.keygen.log" 2>&1 \
@@ -196,8 +210,21 @@ enrol_device() { # $1 account-code, $2 device name -> writes $WORK/$2.inner
     [ "$rc" = 200 ] || { printf '%s\n' "$out" >&2; bad "add_device $ns rc=$rc"; }
     ticket=$(printf '%s' "$out" | json_field ticket)
     [ -n "$ticket" ] || bad "add_device $ns returned no ticket"
+    printf '%s' "$out" | json_field connect | grep -q '^vallum://join?' \
+        || bad "add_device $ns returned no vallum://join connect URI"
+    # The production desk fronts plain HTTP with HTTPS. This lab's desk is
+    # loopback HTTP, and `vallum join` deliberately permits exactly that
+    # loopback exception; the URI still exercises the desk handoff grammar and
+    # carries account+endpoint through the same env channel as vallum-uri.
+    python3 - "$ticket" "$token" > "$WORK/$2.uri" <<'PY'
+import sys, urllib.parse
+ticket, token = sys.argv[1], sys.argv[2]
+uri = "vallum://join?ticket=" + urllib.parse.quote(ticket, safe="") + "&account=" + token
+uri += "&desk=" + urllib.parse.quote("http://127.0.0.1:8400", safe="")
+print(uri, end="")
+PY
     joinlog="$WORK/$2.join.log"
-    in_ns "$ns" bash -c "setsid $BIN join '$ticket' --key '$key' --name '$ns' > '$joinlog' 2>&1 & echo \$! > '$WORK/$2.join.pid'"
+    in_ns "$ns" bash -c "setsid $BIN join - --key '$key' --name '$ns' < '$WORK/$2.uri' > '$joinlog' 2>&1 & echo \$! > '$WORK/$2.join.pid'"
     # `join` finishes by proving a handshake through the machine's live
     # daemon. The config lands first; as soon as it does the daemon comes
     # up inside the 35-second proof window (the accept-agent-enrol pattern).
@@ -226,9 +253,9 @@ PY
     [ -s "$WORK/$2.inner" ] || { cat "/etc/vallum/$ns.toml" >&2; bad "could not read $ns tunnel address"; }
 }
 
-signup_account alpha-code
+signup_oip1_account alpha-code
 signup_account beta-code
-ok "two accounts exist before any device enrols"
+ok "two accounts exist before any device enrols; alpha adopted the exact 64-hex OIP-1 hash"
 
 say "enrol alpha1/alpha2 and beta1/beta2 through pinned desk tickets"
 enrol_device alpha-code alpha1
@@ -245,6 +272,39 @@ printf 'alpha1=%s alpha2=%s beta1=%s beta2=%s\n' "$A1" "$A2" "$B1" "$B2"
 [ "$B1" = "10.77.0.7" ] && [ "$B2" = "10.77.0.8" ] \
     || bad "beta devices did not allocate inside the second account slice"
 ok "desk slices constrained enrolment: alpha .2/.3, beta .7/.8"
+
+# OIP-1 coherence (#50): the enrolment config must carry the exact 64-hex
+# account and its loopback desk endpoint, and `vallum account` must read the
+# live desk answer through that config. The account read runs in the outer
+# namespace because that is where the loopback-only lab desk listens; the
+# config and credential are the real enrolment output.
+grep -q "token = \"$OIP1_TOKEN\"" /etc/vallum/alpha1.toml \
+    || { cat /etc/vallum/alpha1.toml >&2; bad "alpha1 config did not seal the exact OIP-1 account"; }
+grep -q 'endpoint = "http://127.0.0.1:8400"' /etc/vallum/alpha1.toml \
+    || bad "alpha1 config did not record the desk endpoint"
+"$BIN" account --config /etc/vallum/alpha1.toml --json > "$WORK/account.json" 2>&1 \
+    || { cat "$WORK/account.json" >&2; bad "vallum account failed for the OIP-1 enrolment"; }
+python3 - "$WORK/account.json" <<'PY' || { cat "$WORK/account.json" >&2; bad "vallum account did not read the live desk account"; }
+import json, sys
+report = json.load(open(sys.argv[1]))
+assert report["has_account"] is True, report
+assert report["reachable"] is True, report
+assert report["status"] == "active", report
+assert any(d.get("label") == "alpha1" or d.get("peer") == "alpha1" for d in report["devices"]), report
+PY
+ok "the 64-hex OIP-1 account survived signup, enrolment, and the live account read"
+
+# The account-only handoff is a separate surface: vallum://account records
+# the same 64-hex credential client-side without enrolling a device. Headless
+# is the script/operator path, so no confirmation prompt is needed.
+export XDG_CONFIG_HOME="$WORK/xdg"
+unset DISPLAY WAYLAND_DISPLAY
+python3 "$REPO/service/vallum-uri" "vallum://account?token=$OIP1_TOKEN" \
+    > "$WORK/account-uri.log" 2>&1 || { cat "$WORK/account-uri.log" >&2; bad "vallum://account handoff refused the OIP-1 token"; }
+grep -q "token = \"$OIP1_TOKEN\"" "$WORK/xdg/vallum/account.toml" \
+    || { cat "$WORK/xdg/vallum/account.toml" >&2; bad "vallum://account recorded the wrong token"; }
+[ "$(stat -c %a "$WORK/xdg/vallum/account.toml")" = 600 ] || bad "account.toml is not mode 0600"
+ok "vallum://account records the 64-hex token at 0600 without enrolling a device"
 [ -f "$WORK/srv.tenancy.json" ] || bad "the desk did not write the tenancy map"
 cp "$WORK/srv.tenancy.json" "$WORK/tenancy-good.json"
 python3 - "$WORK/srv.tenancy.json" <<'PY'
