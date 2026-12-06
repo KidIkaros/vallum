@@ -9,8 +9,8 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
-vallum-core = { path = "../crates/vallum-core" }
-vallum-tunnel = { path = "../crates/vallum-tunnel" }
+vallum-core = { path = "../../vallum-protocol/crates/vallum-core" }
+vallum-tunnel = { path = "../../vallum-protocol/crates/vallum-tunnel" }
 vallum = { path = "../crates/vallum" }
 
 [[bin]]

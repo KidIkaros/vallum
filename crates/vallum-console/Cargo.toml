@@ -19,5 +19,5 @@ serde_json = "1"
 toml_edit = "0.25"
 
 [dev-dependencies]
-vallum-core = { path = "../vallum-core" }
-vallum-crypto = { path = "../vallum-crypto" }
+vallum-core.workspace = true
+vallum-crypto.workspace = true
