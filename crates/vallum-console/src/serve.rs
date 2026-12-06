@@ -616,6 +616,15 @@ fn handle(
         return Ok(());
     }
 
+    if request.path == "/api/targets" {
+        json(
+            &mut stream,
+            "200 OK",
+            &serde_json::to_value(crate::service_targets()).unwrap_or_default(),
+        );
+        return Ok(());
+    }
+
     if request.path == "/api/select" {
         let body: serde_json::Value = serde_json::from_slice(&request.body).unwrap_or_default();
         if let Some(path) = body.get("path").and_then(|v| v.as_str()) {

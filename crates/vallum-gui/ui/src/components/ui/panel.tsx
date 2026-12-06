@@ -15,7 +15,7 @@ export function PanelTitle({ children }: { children: ReactNode }) {
   return (
     <div className="flex items-center gap-2">
       <Diamond />
-      <span className="text-signal text-xs font-semibold tracking-[0.08em] uppercase">{children}</span>
+      <span className="text-foreground text-sm font-medium">{children}</span>
     </div>
   )
 }

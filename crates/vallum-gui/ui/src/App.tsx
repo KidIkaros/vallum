@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { toast } from "sonner"
 import {
   Activity,
   BookOpen,
@@ -7,7 +8,6 @@ import {
   ShieldCheck,
   ShieldOff,
   SlidersHorizontal,
-  User,
   Users,
 } from "lucide-react"
 import { Toaster } from "@/components/ui/sonner"
@@ -26,11 +26,13 @@ import {
   RotateDialog,
   SaveRuntimeButton,
 } from "@/components/PeerDialogs"
-import { bytes, hasBridge, health, listInterfaces, onSnapshot, pingPeer, preflight, selectInterface, serviceState, watchWindowState, type Health, type PingResult, type Preflight, type ServiceStatus } from "@/lib/bridge"
-import { LogsPanel, ServiceStrip, StoppedCard } from "@/components/Service"
+import { bytes, hasBridge, health, listInterfaces, listTargets, onSnapshot, pingPeer, preflight, selectInterface, serviceState, watchWindowState, type Health, type PingResult, type Preflight, type ServiceStatus, type ServiceTarget } from "@/lib/bridge"
+import { LogsPanel } from "@/components/Service"
+import { GuardView } from "@/components/GuardView"
 import { HealthPanel } from "@/components/Health"
 import { NextSteps } from "@/components/NextSteps"
-import { egressVerdict, verdictTone } from "@/lib/verdict"
+import { verdictTone, type VerdictTone } from "@/lib/verdict"
+import { protectionState } from "@/lib/protection"
 import { formatError, suiteLabel } from "@/lib/validate"
 import { BoundaryGeometry, CryptoArchitecture, RampartSeal } from "@/components/BrandVisuals"
 import { DiagnosticCallout } from "@/components/DiagnosticCallout"
@@ -39,7 +41,7 @@ import { PeerPalette } from "@/components/PeerPalette"
 import { matchDiagnostic } from "@/lib/diagnostics"
 import { PlanPanel } from "@/components/Plan"
 import { UserKeyCard, UserPreferencesPanel } from "@/components/UserIdentity"
-import { ROLE_META, useUserPrefs } from "@/lib/userPrefs"
+import { useUserPrefs } from "@/lib/userPrefs"
 import { CopyButton } from "@/components/Copy"
 import { FirstRun, SocketUnreadable } from "@/components/FirstRun"
 import { JoinNetworkDialog, JoinUriBridge, SetupServerDialog } from "@/components/OnboardingDialogs"
@@ -144,6 +146,7 @@ function Hero({
   now,
   samples,
   health,
+  service,
   live,
   seen,
   booting,
@@ -158,6 +161,7 @@ function Hero({
   now: number
   samples: Sample[]
   health: Health | null
+  service: ServiceStatus | null
   /** The daemon answered the most recent poll. */
   live: boolean
   /** A snapshot arrived at some point: an absent one is a disconnect, not a cold start. */
@@ -193,7 +197,14 @@ function Hero({
   const last = samples.at(-1) ?? { rx: 0, tx: 0 }
   // One derivation per render: the headline, its tone and its tooltip all read
   // this value.
-  const verdict = health ? egressVerdict(health) : null
+  const protection = protectionState(health, service, live, true, up)
+  const verdict: { label: string; detail: string; tone: VerdictTone } = {
+    label: protection.title,
+    detail: protection.explanation,
+    tone: protection.state === "protected" ? "live"
+      : protection.state === "attention" || protection.state === "leak" ? "fault"
+        : protection.state === "checking" ? "muted" : "stale",
+  }
   const tone = silent ? "text-fault" : verdictTone[verdict?.tone ?? "muted"]
   const visibleError =
     error && error !== "no interface selected" ? error : null
@@ -319,7 +330,7 @@ function Hero({
       {silent && (
         <p className="text-fault mt-2 text-xs">
           a socket is here but nothing answers it{socket ? `: ${socket}` : ""} — start the tunnel
-          with START above, or read its own log for why it is not running.
+          from Overview, or read its own log for why it is not running.
         </p>
       )}
       {visibleError && (
@@ -571,7 +582,7 @@ function PeersPanel({
                   aria-pressed={isSelected}
                   className={`flex w-full cursor-pointer flex-col gap-1.5 rounded-lg px-2.5 py-2.5 text-left transition-[background-color,color] duration-150 ${
                     isSelected
-                      ? "bg-secondary text-foreground shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]"
+                      ? "bg-secondary text-foreground"
                       : "hover:bg-secondary/50"
                   }`}
                 >
@@ -877,7 +888,7 @@ function InterfaceData({
                   </div>
                   <div className="bg-muted mt-1 h-1 w-full overflow-hidden rounded-full">
                     <div
-                      className={degraded ? "bg-stale h-full transition-all duration-300" : "bg-live h-full transition-all duration-300"}
+                      className={degraded ? "bg-stale h-full transition-[width] duration-300" : "bg-live h-full transition-[width] duration-300"}
                       style={{ width: `${total > 0 ? pct : 0}%` }}
                     />
                   </div>
@@ -1083,6 +1094,9 @@ export default function App() {
   }, [comfortable])
   const [facts, setFacts] = useState<Preflight | null>(null)
   const [interfaces, setInterfaces] = useState<InterfaceEntry[]>([])
+  const [targets, setTargets] = useState<ServiceTarget[]>([])
+  const [selectedTarget, setSelectedTarget] = useState<string | null>(null)
+  const [targetsStatus, setTargetsStatus] = useState<"loading" | "ready" | "error">("loading")
   const [payload, setPayload] = useState<SnapshotPayload | null>(null)
   // The last answer the daemon actually gave. A disconnect keeps it on screen,
   // marked, instead of blanking the cockpit into "nothing is configured".
@@ -1154,6 +1168,40 @@ export default function App() {
     loadFacts()
   }, [loadFacts, refreshHealth, refreshService])
 
+  const chooseTarget = useCallback((path: string) => {
+    setSelectedTarget(path)
+    setPayload(null)
+    setRetained(null)
+    setHostHealth(null)
+    setSelectedPeer(null)
+    void selectInterface(path).then(() => {
+      refreshService()
+      refreshHealth()
+    }).catch((error: unknown) => {
+      setSelectedTarget(null)
+      toast.error(`Could not select connection: ${formatError(error)}`)
+    })
+  }, [refreshHealth, refreshService])
+
+  const refreshTargets = useCallback(() => {
+    if (!inApp) return
+    void listTargets().then((found) => {
+      setTargets(found)
+      setTargetsStatus("ready")
+    }).catch(() => setTargetsStatus("error"))
+  }, [inApp])
+  useEffect(() => {
+    refreshTargets()
+    const timer = window.setInterval(refreshTargets, 5000)
+    return () => window.clearInterval(timer)
+  }, [refreshTargets])
+
+  useEffect(() => {
+    if (targetsStatus === "ready" && targets.length === 1 && selectedTarget === null) {
+      void Promise.resolve().then(() => chooseTarget(targets[0].path))
+    }
+  }, [targets, selectedTarget, targetsStatus, chooseTarget])
+
   // One ingestion path for live snapshots and demo ones, so the demo renders
   // exactly what a daemon would — and nothing else.
   const ingest = useCallback((payload: SnapshotPayload) => {
@@ -1200,17 +1248,12 @@ export default function App() {
   useEffect(() => {
     if (!inApp) return
     let cancelled = false
-    let bound = false
     const scan = () =>
       listInterfaces().then((entries) => {
         if (cancelled) return
         setInterfaces(entries)
-        // The first socket is the daemon the operator most likely means; picking
-        // it saves a click without hiding the others.
-        if (!bound && entries.length > 0) {
-          bound = true
-          void selectInterface(entries[0].path)
-        }
+        // Socket discovery never chooses a connection on a multi-instance
+        // host; the operator chooses from the installed service targets.
       })
     void scan()
     const timer = window.setInterval(scan, 5000)
@@ -1237,22 +1280,19 @@ export default function App() {
   // What the daemon last said, when it is no longer saying anything: the panels
   // keep their content and the labels say which it is.
   const data = payload?.data ?? retained?.data ?? null
-  const currentName = data?.interface ?? interfaces[0]?.name ?? ""
+  const currentName = targets.find((target) => target.path === selectedTarget)?.name ?? ""
   const currentIndex = Math.max(
     0,
     interfaces.findIndex((entry) => entry.name === currentName),
   )
   const switchInterface = useCallback(
     (delta = 1) => {
-      if (interfaces.length < 2) return
-      const nextIndex = (currentIndex + delta + interfaces.length) % interfaces.length
-      const next = interfaces[nextIndex]
-      setSelectedPeer(null)
-      setPayload(null)
-      setRetained(null)
-      void selectInterface(next.path)
+      if (targets.length < 2) return
+      const index = targets.findIndex((entry) => entry.path === selectedTarget)
+      const nextIndex = (index + delta + targets.length) % targets.length
+      chooseTarget(targets[nextIndex].path)
     },
-    [interfaces, currentIndex],
+    [targets, selectedTarget, chooseTarget],
   )
   const orderedPeers = useMemo(
     () => orderPeers(data?.peers ?? [], filter, sort),
@@ -1345,10 +1385,6 @@ export default function App() {
           event.preventDefault()
           setPalette(true)
           break
-        case "Tab":
-          event.preventDefault()
-          switchInterface(1)
-          break
         case "[":
           event.preventDefault()
           switchInterface(-1)
@@ -1413,18 +1449,15 @@ export default function App() {
   const lastReply = replyAge === null ? "—" : replyAge < 1 ? "live" : `${replyAge}s ago`
 
   useEffect(() => {
-    const iface = currentName || "vallum0"
-    if (live && hostHealth) {
-      const verdict = egressVerdict(hostHealth)
-      document.title = `${verdict.label} · ${iface} — Vallum`
-    } else if (!live && service && service.active !== "active") {
-      document.title = `${service.active} · ${iface} — Vallum`
-    } else if (live) {
-      document.title = `Active · ${iface} — Vallum`
-    } else {
-      document.title = "Vallum — Post-Quantum VPN"
-    }
-  }, [live, hostHealth, service, currentName])
+    const state = protectionState(
+      hostHealth?.interface === currentName ? hostHealth : null,
+      service?.unit === `vallum@${currentName}` ? service : null,
+      live && data?.interface === currentName,
+      selectedTarget !== null && targetsStatus === "ready",
+      anyPeerUp(live ? data : null, now),
+    )
+    document.title = `${state.title} — Vallum`
+  }, [live, hostHealth, service, currentName, data, selectedTarget, targetsStatus, now])
 
   return (
     <div className={`mx-auto flex min-h-svh max-w-7xl flex-col gap-4 p-4 sm:p-6 ${comfortable ? "comfortable" : ""}`}>
@@ -1433,90 +1466,10 @@ export default function App() {
         <div className="flex items-center gap-3">
           <RampartSeal />
           <div className="leading-tight">
-            <div className="flex items-center gap-2 text-xs font-semibold tracking-[0.08em] uppercase">
-              <span className="text-foreground font-bold">Vallum</span>
-              <span className="text-signal">{"// Tunnel control"}</span>
-            </div>
-            <div className="text-muted-foreground hidden text-[10px] tracking-[0.14em] uppercase sm:block">
-              Every boundary under watch
-            </div>
+            <span className="text-foreground text-sm font-semibold">Vallum</span>
           </div>
         </div>
-        <div className="border-signal/45 bg-signal/10 text-signal inline-flex h-8 items-center gap-2 rounded-md border px-2.5 text-xs font-semibold">
-          <Diamond />
-          {interfaces.length > 1 ? (
-            <select
-              value={currentName}
-              onChange={(event) => {
-                const next = interfaces.find((entry) => entry.name === event.target.value)
-                if (!next || next.name === currentName) return
-                setSelectedPeer(null)
-                setPayload(null)
-                setRetained(null)
-                void selectInterface(next.path)
-              }}
-              className="text-signal cursor-pointer bg-transparent font-mono font-semibold outline-none"
-              title="Switch interface (Tab cycles)"
-              aria-label="Switch interface"
-            >
-              {interfaces.map((entry) => (
-                <option key={entry.path} value={entry.name} className="bg-popover text-foreground">
-                  {entry.name}
-                </option>
-              ))}
-            </select>
-          ) : (
-            <span className="font-mono">{currentName || "vallum0"}</span>
-          )}
-        </div>
-        <span
-          className={
-            payload?.ok
-              ? "border-[#3fb950]/50 bg-[#3fb950]/12 text-[#3fb950] inline-flex h-8 items-center gap-1.5 rounded-md border px-2.5 text-[11px] font-semibold tracking-wider uppercase"
-              : "border-border bg-secondary/50 text-muted-foreground inline-flex h-8 items-center gap-1.5 rounded-md border px-2.5 text-[11px] font-semibold tracking-wider uppercase"
-          }
-          title={
-            payload?.ok
-              ? "The vallum daemon answered on its control socket — the tunnel is up."
-              : booting
-                ? "Waiting for the daemon's first answer."
-                : "No answer from the daemon. It may be stopped, or this console may lack permission to see a root-owned daemon (#35)."
-          }
-        >
-          <span
-            aria-hidden
-            className={
-              payload?.ok
-                ? "size-1.5 rounded-full bg-[#3fb950]"
-                : booting
-                  ? "size-1.5 rounded-full bg-[#d29922]"
-                  : "bg-muted-foreground size-1.5 rounded-full"
-            }
-          />
-          {payload?.ok ? "Tunnel: connected" : booting ? "Tunnel: connecting" : "Tunnel: disconnected"}
-        </span>
-        <button
-          type="button"
-          onClick={() => setSection("settings")}
-          title={`User identity, keys & preferences (${ROLE_META[userPrefs.role].label}${data?.fingerprint ? ` · ${data.fingerprint}` : ""})`}
-          className="border-border/70 bg-secondary/45 hover:border-signal/50 hover:bg-secondary/80 text-foreground inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-md border px-2.5 text-xs transition-colors"
-        >
-          <User className="text-signal size-3.5" aria-hidden />
-          <span className="max-w-[120px] truncate font-medium">
-            {userPrefs.alias.trim() || currentName || "vallum0"}
-          </span>
-          <span className="text-muted-foreground hidden font-mono text-[10px] uppercase sm:inline">
-            {ROLE_META[userPrefs.role].badge}
-          </span>
-        </button>
         <div className="ml-auto flex flex-wrap items-center gap-2 text-xs">
-          {facts?.unit === false ? (
-            <span className="text-muted-foreground" title="Nothing is installed on this host yet">
-              Not installed
-            </span>
-          ) : (
-            <ServiceStrip service={service} onChanged={refreshService} attached={Boolean(payload?.ok)} />
-          )}
           {((data?.peers.length ?? 0) === 0 || section === "setup") && (
             <Button
               size="sm"
@@ -1534,9 +1487,9 @@ export default function App() {
             variant="outline"
             className="h-8 gap-2 px-3 text-xs font-medium"
             onClick={() => setPalette(true)}
-            title="Command palette: search devices and actions (: opens it, ⌘K works too)"
+              title="Search devices and actions (Ctrl+K)"
           >
-            <span>Search &amp; commands</span>
+              <span>Search</span>
             <kbd className="kbd-chip">:</kbd>
           </Button>
           <Button
@@ -1551,10 +1504,39 @@ export default function App() {
         </div>
       </header>
 
+      {inApp && <nav aria-label="Console sections" className="border-border/60 flex flex-wrap gap-1 border-b pb-2">
+        {SECTION_TABS.map((tab) => (
+          <button key={tab.id} type="button" aria-current={section === tab.id ? "page" : undefined}
+            onClick={() => setSection(tab.id)}
+            className={`hover:text-foreground inline-flex min-h-11 items-center rounded-md px-3 py-2 text-sm transition-colors ${section === tab.id ? "bg-secondary text-foreground" : "text-muted-foreground"}`}>
+            {tab.label}
+          </button>
+        ))}
+      </nav>}
+
+      {inApp && (section === "overview" || section === "all") && (
+        <GuardView
+          health={hostHealth?.interface === currentName ? hostHealth : null}
+          service={service?.unit === `vallum@${currentName}` ? service : null}
+          live={live && data?.interface === currentName}
+          now={now}
+          data={live && data?.interface === currentName ? data : null}
+          targets={targets}
+          selected={targetsStatus === "ready" ? selectedTarget : null}
+          targetStatus={targetsStatus}
+          onSelect={chooseTarget}
+          onRetryTargets={refreshTargets}
+          onChanged={refreshAfterChange}
+          onSetup={() => setSection("setup")}
+          onDetails={() => openDiagnostics("doctor")}
+        />
+      )}
+
+
       {!inApp ? (
         <NoBridge />
       ) : facts !== null &&
-        !facts.unit &&
+        facts.unit === false &&
         interfaces.length === 0 ? (
         // Nothing installed: show what to run, not a start button for a unit
         // that does not exist.
@@ -1572,84 +1554,41 @@ export default function App() {
             <ImportBundleDialog />
           </div>
         </>
-      ) : service && service.active !== "active" && !live ? (
-        // The unit being down is only the reason the cockpit is empty when the
-        // daemon is also unreachable. A daemon can answer with no unit behind it
-        // (a lab, a hand-run process), and hiding a live tunnel because systemd
-        // has never heard of it is the console lying in the wrong direction.
-        <StoppedCard
-          service={service}
-          health={hostHealth}
-          onChanged={refreshService}
-          onOpenDiagnostics={(code) => openDiagnostics(code ? "codes" : "doctor", code)}
-        />
-      ) : interfaces.length === 0 ? (
-        // A socket the installer created and this user cannot open is the other
-        // reason for an empty list, and it is not the bare machine FirstRun
-        // describes: there the steps are the news, here they are a misdiagnosis.
-        facts && facts.sockets > 0 ? (
-          <SocketUnreadable
-            facts={facts}
-            onRetry={loadFacts}
-            onOpenCatalog={(code) => openDiagnostics(code ? "codes" : "doctor", code)}
-          />
-        ) : (
-          <>
-            <FirstRun
-              facts={facts}
-              onRetry={loadFacts}
-              onOpenCatalog={(code) => openDiagnostics(code ? "codes" : "doctor", code)}
-            />
-            <div className="hidden" aria-hidden>
-              <JoinNetworkDialog />
-              <SetupServerDialog />
-              <ImportBundleDialog />
-            </div>
-          </>
-        )
+      ) : interfaces.length === 0 || !selectedTarget || targetsStatus !== "ready" ? (
+        section === "setup" || targets.length === 0 && facts?.config === false ? (
+          <FirstRun facts={facts} onRetry={loadFacts}
+            onOpenCatalog={(code) => openDiagnostics(code ? "codes" : "doctor", code)} />
+        ) : section !== "overview" && section !== "all" ? (
+          <Panel title="Connection details unavailable">
+            <p className="text-muted-foreground text-sm">This console cannot read the tunnel's control socket. You can still inspect host checks in Diagnostics.</p>
+            <Button className="mt-4" variant="outline" onClick={() => openDiagnostics("doctor")}>Open Diagnostics</Button>
+          </Panel>
+        ) : facts && facts.sockets > 0 ? (
+          <SocketUnreadable facts={facts} onRetry={loadFacts}
+            onOpenCatalog={(code) => openDiagnostics(code ? "codes" : "doctor", code)} />
+        ) : selectedTarget && targetsStatus === "ready" ? (
+          <p className="text-muted-foreground mx-auto max-w-5xl text-sm">
+            Connection details are unavailable until the control socket is readable.
+            Diagnostics can check installation and access.
+          </p>
+        ) : null
       ) : (
         <>
-          <nav
-            aria-label="Primary sections"
-            role="tablist"
-            className="surface flex flex-wrap items-center gap-1 rounded-xl p-1"
-          >
-            {SECTION_TABS.map((tab) => {
-              const active = section === tab.id
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={active}
-                  onClick={() => setSection(tab.id)}
-                  className={
-                    active
-                      ? "border-signal/45 bg-signal/14 text-signal inline-flex min-h-9 cursor-pointer items-center gap-2 rounded-lg border px-3.5 py-1.5 text-xs font-semibold tracking-wider uppercase shadow-[0_0_12px_rgba(57,197,207,0.12)] transition-colors"
-                      : "text-muted-foreground hover:text-foreground hover:bg-secondary/50 inline-flex min-h-9 cursor-pointer items-center gap-2 rounded-lg border border-transparent px-3.5 py-1.5 text-xs font-medium tracking-wider uppercase transition-colors"
-                  }
-                >
-                  <SectionIcon kind={tab.id} />
-                  <span>{tab.label}</span>
-                  {tab.id === "devices" && data && (
-                    <span className="bg-muted text-muted-foreground rounded px-1.5 py-0.5 font-mono text-[11px]">
-                      {data.peers.length}
-                    </span>
-                  )}
-                </button>
-              )
-            })}
-          </nav>
-
           {/* All sections stay mounted and use CSS `hidden` when inactive so
               keyboard shortcuts and the command palette (`:`) can trigger any
               dialog or button ID from any tab without losing state. */}
           <div className={section === "overview" || section === "all" ? "flex flex-col gap-4" : "hidden"}>
+            <details className="group border-border/50 rounded-xl border">
+              <summary className="text-muted-foreground hover:text-foreground cursor-pointer px-4 py-2.5 text-xs select-none">
+                Details — the machinery behind the state
+              </summary>
+              <div className="flex flex-col gap-4 p-4 pt-2">
             <Hero
               data={data}
               now={now}
               samples={samples}
               health={hostHealth}
+              service={service}
               live={live}
               seen={seen}
               booting={booting}
@@ -1700,6 +1639,8 @@ export default function App() {
                 </Panel>
               </div>
             </div>
+              </div>
+            </details>
           </div>
 
           <section
@@ -1717,17 +1658,20 @@ export default function App() {
                   <span className="text-muted-foreground ml-2 font-mono text-xs">{data.peers.length}</span>
                 ) : null}
               </h2>
-              <div className="flex flex-wrap items-center gap-2">
-                <JoinNetworkDialog blocked={blocked} />
-                <SetupServerDialog blocked={blocked} />
-                <InviteDialog blocked={blocked} />
-                <ImportBundleDialog blocked={blocked} />
-                <AddPeerDialog
-                  blocked={blocked}
-                  peers={data?.peers ?? []}
-                  interfaceAddresses={data?.addresses ?? []}
-                />
-              </div>
+              <details className="border-border/70 rounded-md border px-3 py-2">
+                <summary className="text-foreground cursor-pointer text-sm select-none">Add or invite a device</summary>
+                <div className="mt-3 flex flex-wrap gap-2 border-t border-border/60 pt-3">
+                  <JoinNetworkDialog blocked={blocked} />
+                  <SetupServerDialog blocked={blocked} />
+                  <InviteDialog blocked={blocked} />
+                  <ImportBundleDialog blocked={blocked} />
+                  <AddPeerDialog
+                    blocked={blocked}
+                    peers={data?.peers ?? []}
+                    interfaceAddresses={data?.addresses ?? []}
+                  />
+                </div>
+              </details>
             </div>
             <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
               <div className="min-w-0 lg:col-span-7">
@@ -1866,65 +1810,28 @@ export default function App() {
             />
           </section>
 
-          <footer className="text-muted-foreground flex flex-wrap items-center gap-x-2.5 gap-y-1 border-t border-white/8 px-1 pt-3 text-xs">
+          <footer className="text-muted-foreground flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-border/60 px-1 pt-4 text-xs">
             <span>
-              {lastReply === "live"
-                ? "Snapshot live"
-                : lastReply === "—"
-                  ? "Waiting for snapshot"
-                  : `Snapshot updated ${lastReply}`}
+              {live ? "Daemon responding" : lastReply === "—" ? "Daemon not verified" : `Last answer ${lastReply}`}
             </span>
-            <span>·</span>
             <button
               onClick={() => openDiagnostics("doctor")}
               className="hover:text-foreground cursor-pointer rounded transition-colors"
-              title="Open host readiness checks, VAL-E* error reference, and sanitized JSON export (d)"
             >
               Diagnostics
             </button>
-            <span>·</span>
-            <button
-              onClick={() => openDiagnostics("metrics")}
-              className="hover:text-foreground cursor-pointer rounded transition-colors"
-              title="Inspect live telemetry counters and Prometheus exposition"
-            >
-              Telemetry
-            </button>
-            <span>·</span>
-            <button
-              onClick={() => setSection("setup")}
-              className="hover:text-foreground cursor-pointer rounded transition-colors"
-              title="Open the guided setup workflow"
-            >
-              Setup guide
-            </button>
-            <span>·</span>
-            <button
-              onClick={() => setSection(section === "all" ? "overview" : "all")}
-              className="hover:text-foreground cursor-pointer rounded transition-colors"
-              title="Toggle single-page view of all panels (shortcut: 6)"
-            >
-              {section === "all" ? "Tabbed view" : "All panels"}
-            </button>
-            <span>·</span>
             <button
               onClick={() => setComfortable((c) => !c)}
               className="hover:text-foreground cursor-pointer rounded transition-colors"
-              title="Text size: comfortable raises controls and text above minimum touch targets"
             >
               Text size: {comfortable ? "comfortable" : "compact"}
             </button>
-            <span>·</span>
             <button
               onClick={() => setShortcuts(true)}
               className="hover:text-foreground cursor-pointer rounded transition-colors"
-              title="Keyboard shortcuts (?)"
             >
-              Shortcuts
+              Keyboard shortcuts
             </button>
-            <span className="text-muted-foreground/70 ml-auto font-mono text-[11px]">
-              v1.6.4 · Ikaros Digital × AtomGuard
-            </span>
           </footer>
         </>
       )}
@@ -1996,7 +1903,7 @@ export default function App() {
                 ["E", "Open raw TOML configuration editor"],
                 ["W", "Save live runtime peers to configuration"],
                 [": / ⌘K", "Command palette — all actions & peers"],
-                ["Tab / [ / ]", "Switch interface"],
+                ["[ / ]", "Switch connection"],
                 ["Esc", "Close dialog · clear peer filter"],
                 ["?", "Open / close this list"],
               ].map(([key, meaning]) => (

@@ -1,0 +1,282 @@
+{
+  "version": 1,
+  "project": {
+    "name": "ui",
+    "productType": null,
+    "stack": [
+      "react",
+      "shadcn",
+      "tailwind-v4",
+      "vite"
+    ]
+  },
+  "sources": {
+    "tokens": [
+      "src/index.css"
+    ],
+    "components": [
+      "src/components/ui"
+    ],
+    "assets": [],
+    "instructions": []
+  },
+  "design": {
+    "colorMode": "light",
+    "colors": {
+      "--background": {
+        "value": "#0d1117",
+        "source": "src/index.css"
+      },
+      "--foreground": {
+        "value": "#e6edf3",
+        "source": "src/index.css"
+      },
+      "--card-foreground": {
+        "value": "#e6edf3",
+        "source": "src/index.css"
+      },
+      "--popover-foreground": {
+        "value": "#e6edf3",
+        "source": "src/index.css"
+      },
+      "--primary": {
+        "value": "#39c5cf",
+        "source": "src/index.css"
+      },
+      "--primary-foreground": {
+        "value": "#0d1117",
+        "source": "src/index.css"
+      },
+      "--secondary": {
+        "value": "#1b2330",
+        "source": "src/index.css"
+      },
+      "--secondary-foreground": {
+        "value": "#e6edf3",
+        "source": "src/index.css"
+      },
+      "--muted": {
+        "value": "#171e29",
+        "source": "src/index.css"
+      },
+      "--muted-foreground": {
+        "value": "#7d8590",
+        "source": "src/index.css"
+      },
+      "--accent": {
+        "value": "#1b2330",
+        "source": "src/index.css"
+      },
+      "--accent-foreground": {
+        "value": "#e6edf3",
+        "source": "src/index.css"
+      },
+      "--destructive": {
+        "value": "#ff7b72",
+        "source": "src/index.css"
+      },
+      "--destructive-foreground": {
+        "value": "#0d1117",
+        "source": "src/index.css"
+      },
+      "--border": {
+        "value": "#2a323d",
+        "source": "src/index.css"
+      },
+      "--ring": {
+        "value": "#39c5cf",
+        "source": "src/index.css"
+      },
+      "--color-background": {
+        "value": "var(--background)",
+        "source": "src/index.css"
+      },
+      "--color-foreground": {
+        "value": "var(--foreground)",
+        "source": "src/index.css"
+      },
+      "--color-card": {
+        "value": "var(--card)",
+        "source": "src/index.css"
+      },
+      "--color-card-foreground": {
+        "value": "var(--card-foreground)",
+        "source": "src/index.css"
+      },
+      "--color-popover": {
+        "value": "var(--popover)",
+        "source": "src/index.css"
+      },
+      "--color-popover-foreground": {
+        "value": "var(--popover-foreground)",
+        "source": "src/index.css"
+      },
+      "--color-primary": {
+        "value": "var(--primary)",
+        "source": "src/index.css"
+      },
+      "--color-primary-foreground": {
+        "value": "var(--primary-foreground)",
+        "source": "src/index.css"
+      },
+      "--color-secondary": {
+        "value": "var(--secondary)",
+        "source": "src/index.css"
+      },
+      "--color-secondary-foreground": {
+        "value": "var(--secondary-foreground)",
+        "source": "src/index.css"
+      },
+      "--color-muted": {
+        "value": "var(--muted)",
+        "source": "src/index.css"
+      },
+      "--color-muted-foreground": {
+        "value": "var(--muted-foreground)",
+        "source": "src/index.css"
+      },
+      "--color-accent": {
+        "value": "var(--accent)",
+        "source": "src/index.css"
+      },
+      "--color-accent-foreground": {
+        "value": "var(--accent-foreground)",
+        "source": "src/index.css"
+      },
+      "--color-destructive": {
+        "value": "var(--destructive)",
+        "source": "src/index.css"
+      },
+      "--color-destructive-foreground": {
+        "value": "var(--destructive-foreground)",
+        "source": "src/index.css"
+      },
+      "--color-border": {
+        "value": "var(--border)",
+        "source": "src/index.css"
+      },
+      "--color-input": {
+        "value": "var(--input)",
+        "source": "src/index.css"
+      },
+      "--color-ring": {
+        "value": "var(--ring)",
+        "source": "src/index.css"
+      },
+      "--color-signal": {
+        "value": "var(--signal)",
+        "source": "src/index.css"
+      },
+      "--color-live": {
+        "value": "var(--live)",
+        "source": "src/index.css"
+      },
+      "--color-stale": {
+        "value": "var(--stale)",
+        "source": "src/index.css"
+      },
+      "--color-fault": {
+        "value": "var(--fault)",
+        "source": "src/index.css"
+      },
+      "--color-violet": {
+        "value": "var(--violet)",
+        "source": "src/index.css"
+      },
+      "--color-subtext": {
+        "value": "var(--subtext)",
+        "source": "src/index.css"
+      }
+    },
+    "typography": {
+      "--font-sans": {
+        "value": "var(--font-sans)",
+        "source": "src/index.css"
+      },
+      "--font-mono": {
+        "value": "var(--font-mono)",
+        "source": "src/index.css"
+      },
+      "--subtext": {
+        "value": "#8b949e",
+        "source": "src/index.css"
+      }
+    },
+    "spacing": {},
+    "radius": {
+      "--radius": {
+        "value": "0.45rem",
+        "source": "src/index.css"
+      },
+      "--radius-sm": {
+        "value": "calc(var(--radius) - 2px)",
+        "source": "src/index.css"
+      },
+      "--radius-md": {
+        "value": "var(--radius)",
+        "source": "src/index.css"
+      },
+      "--radius-lg": {
+        "value": "calc(var(--radius) + 2px)",
+        "source": "src/index.css"
+      },
+      "--radius-xl": {
+        "value": "calc(var(--radius) + 4px)",
+        "source": "src/index.css"
+      }
+    },
+    "shadows": {},
+    "motion": {},
+    "density": "unknown"
+  },
+  "components": {
+    "installed": [
+      "button",
+      "command",
+      "dialog",
+      "input",
+      "label",
+      "panel",
+      "sonner",
+      "textarea"
+    ],
+    "preferredPrimitives": [],
+    "patterns": []
+  },
+  "constraints": {
+    "must": [],
+    "avoid": []
+  },
+  "decisions": [],
+  "evidence": [
+    {
+      "fact": "components.installed",
+      "source": "src/components/ui"
+    },
+    {
+      "fact": "design.colorMode:light",
+      "source": "src/index.css"
+    },
+    {
+      "fact": "design.tokens",
+      "source": "src/index.css"
+    },
+    {
+      "fact": "project.stack:react",
+      "source": "package.json"
+    },
+    {
+      "fact": "project.stack:shadcn",
+      "source": "components.json"
+    },
+    {
+      "fact": "project.stack:tailwind-v4",
+      "source": "package.json"
+    },
+    {
+      "fact": "project.stack:vite",
+      "source": "package.json"
+    }
+  ],
+  "generatedAt": "2026-12-06T18:04:49.783Z"
+}

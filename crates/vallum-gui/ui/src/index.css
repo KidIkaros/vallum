@@ -27,7 +27,7 @@
   --secondary: #1b2330;
   --secondary-foreground: #e6edf3;
   --muted: #171e29;
-  --muted-foreground: #7d8590;
+  --muted-foreground: #9aa4ae;
   --accent: #1b2330;
   --accent-foreground: #e6edf3;
   --destructive: #ff7b72;
@@ -88,14 +88,12 @@
     font-variant-numeric: tabular-nums;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
-    font-size: 13.5px;
+    font-size: 14px;
     line-height: 1.5;
     background-image:
-      radial-gradient(60% 42% at 50% 0%, rgb(57 197 207 / 0.08), transparent 72%),
-      radial-gradient(40% 35% at 85% 10%, rgb(188 140 255 / 0.05), transparent 70%),
-      linear-gradient(to right, rgb(48 54 61 / 0.14) 1px, transparent 1px),
-      linear-gradient(to bottom, rgb(48 54 61 / 0.14) 1px, transparent 1px);
-    background-size: 100% 100%, 100% 100%, 32px 32px, 32px 32px;
+      linear-gradient(to right, rgb(48 54 61 / 0.07) 1px, transparent 1px),
+      linear-gradient(to bottom, rgb(48 54 61 / 0.07) 1px, transparent 1px);
+    background-size: 32px 32px;
   }
   code,
   pre,
@@ -371,9 +369,8 @@
    The compact layout is the TUI-mirroring default. `comfortable` raises
    controls and body text above minimum touch targets for anyone who finds
    the dense mode unreadable. Toggle: header, `density:`. */
-/* Minimum touch targets: every clickable or editable control is at least
-   32px tall in compact and 36px in comfortable, so pointer and touch both
-   land without precision strain. */
+/* Comfortable is the default. Its 44px targets work with touch and a mouse;
+   compact remains available to operators who prefer the denser cockpit. */
 @layer base {
   button,
   select,
@@ -391,12 +388,12 @@
 }
 .comfortable button {
   font-size: 13px;
-  min-height: 36px;
+  min-height: 44px;
 }
 .comfortable select,
 .comfortable input,
 .comfortable textarea {
-  min-height: 36px;
+  min-height: 44px;
 }
 .comfortable .micro {
   font-size: 13px;

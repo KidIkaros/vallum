@@ -37,6 +37,11 @@ fn list_interfaces() -> Vec<InterfaceEntry> {
     interfaces()
 }
 
+#[tauri::command]
+fn list_targets() -> Vec<ServiceTarget> {
+    service_targets()
+}
+
 /// Point the poller at one socket.
 #[tauri::command]
 fn select(console: State<'_, Arc<Console>>, path: String) {
@@ -417,6 +422,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             ui_report,
             list_interfaces,
+            list_targets,
             health_state,
             service_state_command,
             service_action_command,
@@ -700,6 +706,7 @@ mod transport_parity_tests {
         }
         for route in [
             "/api/interfaces",
+            "/api/targets",
             "/api/select",
             "/api/plan",
             "/api/apply",

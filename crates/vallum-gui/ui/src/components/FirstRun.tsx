@@ -22,7 +22,7 @@ function HostUnreadable({
   onRetry?: () => void
   onOpenCatalog?: (code?: string) => void
 }) {
-  const command = "./target/release/vallum-gui --serve 7317"
+  const command = "vallum-console"
   const e103 = ERROR_CATALOG.find((e) => e.code === "VAL-E103")
   return (
     <Panel title="Could not read host state">
@@ -168,11 +168,9 @@ function stepsFor(preflight: Preflight | null): Step[] {
     {
       id: "start",
       role: "both",
-      title: "Start the tunnel service",
-      detail: "Activates the background service and publishes the local 0600 control socket.",
-      command: "sudo systemctl start vallum@vallum0",
-      actionLabel: "Start service",
-      triggerId: "service-start-btn",
+      title: "Connect from Overview",
+      detail: "Select the connection on Overview, then click Connect. The console uses the installed privilege helper.",
+      command: "sudo vallum-ops service start <name>",
       done: preflight.sockets > 0,
     },
   ]

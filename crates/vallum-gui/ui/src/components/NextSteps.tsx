@@ -89,7 +89,7 @@ export function NextSteps({
 
   const refresh = useCallback(() => {
     suggestions()
-      .then((answer) => setItems(answer.suggestions))
+      .then((answer) => setItems(Array.isArray(answer.suggestions) ? answer.suggestions : []))
       .catch(() => setItems([]))
   }, [])
 

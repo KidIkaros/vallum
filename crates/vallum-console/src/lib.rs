@@ -51,6 +51,15 @@ pub struct InterfaceEntry {
     path: String,
 }
 
+/// Installed service instances, including stopped tunnels without a socket.
+/// The console needs this list before it can offer a meaningful Connect action.
+#[derive(Debug, Serialize)]
+pub struct ServiceTarget {
+    pub name: String,
+    pub path: String,
+    pub active: bool,
+}
+
 #[derive(Debug)]
 struct Inner {
     socket: Option<PathBuf>,
@@ -74,10 +83,8 @@ pub struct Console {
 
 impl Console {
     pub fn new() -> Self {
-        let initial = interfaces()
-            .into_iter()
-            .next()
-            .map(|entry| PathBuf::from(entry.path));
+        let candidates = interfaces();
+        let initial = (candidates.len() == 1).then(|| PathBuf::from(&candidates[0].path));
         Self {
             inner: Mutex::new(Inner {
                 socket: initial.clone(),
@@ -106,10 +113,8 @@ impl Console {
         if current.is_some() {
             return current;
         }
-        let discovered = interfaces()
-            .into_iter()
-            .next()
-            .map(|entry| PathBuf::from(entry.path));
+        let candidates = interfaces();
+        let discovered = (candidates.len() == 1).then(|| PathBuf::from(&candidates[0].path));
         if let Some(ref path) = discovered {
             let mut inner = self.lock();
             inner.socket = Some(path.clone());
@@ -230,6 +235,89 @@ pub fn interfaces() -> Vec<InterfaceEntry> {
     }
     entries.sort_by(|left, right| left.name.cmp(&right.name));
     entries
+}
+
+pub fn service_targets() -> Vec<ServiceTarget> {
+    let dir = std::env::var_os("VALLUM_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| vallum_config::runtime_dir().to_path_buf());
+    let mut targets: Vec<ServiceTarget> = Vec::new();
+    if let Some(output) = systemctl(&[
+        "list-units",
+        "vallum@*",
+        "--all",
+        "--plain",
+        "--no-legend",
+        "--no-pager",
+    ]) {
+        for line in output.lines() {
+            let fields: Vec<&str> = line.split_whitespace().collect();
+            let fields = if fields.first() == Some(&"●") {
+                &fields[1..]
+            } else {
+                &fields[..]
+            };
+            let Some(name) = fields
+                .first()
+                .and_then(|unit| unit.strip_prefix("vallum@"))
+                .and_then(|unit| unit.strip_suffix(".service"))
+            else {
+                continue;
+            };
+            // An instance is used in a privileged operation; never turn
+            // arbitrary systemctl output into an unchecked unit argument.
+            if !valid_target_name(name) {
+                continue;
+            }
+            targets.push(ServiceTarget {
+                name: name.to_owned(),
+                path: dir.join(format!("{name}.sock")).display().to_string(),
+                active: fields.get(2) == Some(&"active"),
+            });
+        }
+    }
+    // list-units omits stopped, disabled instances after a reboot. Ask the
+    // narrow installer helper for *names only*; older installs fall back to
+    // systemd discovery until the helper is updated.
+    if let Ok(output) = std::process::Command::new("sudo")
+        .args(["-n", "/usr/local/sbin/vallum-ops", "list"])
+        .output()
+    {
+        if output.status.success() {
+            for name in String::from_utf8_lossy(&output.stdout).lines() {
+                if valid_target_name(name) && !targets.iter().any(|target| target.name == name) {
+                    targets.push(ServiceTarget {
+                        name: name.to_owned(),
+                        path: dir.join(format!("{name}.sock")).display().to_string(),
+                        active: systemctl(&["is-active", &format!("vallum@{name}")]).as_deref()
+                            == Some("active"),
+                    });
+                }
+            }
+        }
+    }
+    // A hand-run daemon may not have a systemd unit. It is still observable,
+    // but lifecycle actions must not be offered for it in the UI.
+    for entry in interfaces() {
+        if !targets.iter().any(|target| target.path == entry.path) {
+            targets.push(ServiceTarget {
+                name: entry.name,
+                path: entry.path,
+                active: false,
+            });
+        }
+    }
+    targets.sort_by(|a, b| b.active.cmp(&a.active).then(a.name.cmp(&b.name)));
+    targets
+}
+
+fn valid_target_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 15
+        && !name.starts_with('-')
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
 }
 
 pub fn select_path(console: &Console, path: String) {
@@ -744,56 +832,15 @@ pub fn dispatch(
 /// exists? A stopped daemon leaves no socket, so ask systemd for the instances
 /// it knows about and derive the socket path they would publish.
 pub fn discover_socket() -> Option<PathBuf> {
-    let dir = std::env::var_os("VALLUM_RUNTIME_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| vallum_config::runtime_dir().to_path_buf());
-    if let Ok(read) = std::fs::read_dir(&dir) {
-        for entry in read.flatten() {
-            let path = entry.path();
-            if path.extension().and_then(|e| e.to_str()) == Some("sock") {
-                return Some(path);
-            }
-        }
-    }
-    let output = std::process::Command::new("systemctl")
-        .args([
-            "list-units",
-            "vallum@*",
-            "--all",
-            "--plain",
-            "--no-legend",
-            "--no-pager",
-        ])
-        .output()
-        .ok()?;
-    let listing = String::from_utf8_lossy(&output.stdout);
-    // Prefer a unit that is actually running; among equals, the conventional
-    // `vallum0`; a machine can carry stale instances from earlier experiments
-    // and starting one of those would be the console guessing wrong.
-    let mut best: Option<(u8, String)> = None;
-    for line in listing.lines() {
-        let fields: Vec<&str> = line.split_whitespace().collect();
-        let (Some(unit), Some(state)) = (fields.first(), fields.get(2)) else {
-            continue;
-        };
-        let Some(instance) = unit
-            .strip_prefix("vallum@")
-            .and_then(|rest| rest.strip_suffix(".service"))
-        else {
-            continue;
-        };
-        let score = if *state == "active" {
-            0
-        } else if instance == "vallum0" {
-            1
-        } else {
-            2
-        };
-        if best.as_ref().is_none_or(|(current, _)| score < *current) {
-            best = Some((score, instance.to_owned()));
-        }
-    }
-    best.map(|(_, instance)| dir.join(format!("{instance}.sock")))
+    let targets = service_targets();
+    // Starting a stopped instance must never be based on an alphabetical
+    // guess. Even one active instance may coexist with another the operator
+    // meant to start; only a single candidate is unambiguous.
+    sole_target(&targets).map(|target| PathBuf::from(&target.path))
+}
+
+fn sole_target(targets: &[ServiceTarget]) -> Option<&ServiceTarget> {
+    (targets.len() == 1).then(|| &targets[0])
 }
 
 /// The systemd unit that owns a socket: `vallum@<interface>` unless the
@@ -1250,5 +1297,44 @@ pub fn take_pending_uri() -> serde_json::Value {
         None => serde_json::Value::Null,
         Some(Ok(intent)) => serde_json::json!({ "intent": intent }),
         Some(Err(refusal)) => serde_json::json!({ "refusal": refusal }),
+    }
+}
+
+#[cfg(test)]
+mod ux_tests {
+    use super::{sole_target, valid_target_name, ServiceTarget};
+
+    #[test]
+    fn tunnel_names_cannot_be_unit_options_or_paths() {
+        assert!(valid_target_name("laptop"));
+        assert!(!valid_target_name("-help"));
+        assert!(!valid_target_name("../other"));
+        assert!(!valid_target_name("space name"));
+        assert!(!valid_target_name("longer-than-fifteen"));
+    }
+
+    #[test]
+    fn multiple_installed_tunnels_never_auto_select_a_lifecycle_target() {
+        let laptop = ServiceTarget {
+            name: "laptop".into(),
+            path: "/run/vallum/laptop.sock".into(),
+            active: true,
+        };
+        let old = ServiceTarget {
+            name: "vallum0".into(),
+            path: "/run/vallum/vallum0.sock".into(),
+            active: false,
+        };
+        assert!(sole_target(&[]).is_none());
+        assert_eq!(sole_target(&[laptop]).unwrap().name, "laptop");
+        assert!(sole_target(&[
+            ServiceTarget {
+                name: "laptop".into(),
+                path: "/run/vallum/laptop.sock".into(),
+                active: true,
+            },
+            old
+        ])
+        .is_none());
     }
 }

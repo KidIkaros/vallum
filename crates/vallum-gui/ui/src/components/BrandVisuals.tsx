@@ -6,7 +6,7 @@ import { suiteLabel } from "@/lib/validate"
 export function RampartSeal({ className = "" }: { className?: string }) {
   return (
     <span
-      className={`inline-flex size-8 shrink-0 items-center justify-center rounded-md border border-[#39c5cf]/45 bg-[#39c5cf]/10 shadow-[0_0_16px_rgba(57,197,207,0.22)] ${className}`}
+      className={`inline-flex size-8 shrink-0 items-center justify-center rounded-md border border-[#39c5cf]/45 bg-[#39c5cf]/10 ${className}`}
       aria-hidden="true"
     >
       <svg viewBox="0 0 24 24" className="size-5" fill="none" role="img">

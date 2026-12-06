@@ -47,10 +47,10 @@ done
 say "systemd: $(docker exec "$NAME" systemctl is-system-running 2>/dev/null || echo unknown)"
 
 say "installing the dispatcher, the unit templates, and two config fixtures"
-# vallum-ops only checks that a config exists (-f), so an empty file is a
-# fixture; the unit templates are what `enable`/`disable` aim at.
+# The list verb checks for a real interface section so unrelated TOML does
+# not become a connectable tunnel in the GUI.
 docker exec "$NAME" mkdir -p /etc/vallum /etc/systemd/system
-docker exec "$NAME" bash -c 'touch /etc/vallum/vallum0.toml /etc/vallum/second.toml'
+docker exec "$NAME" bash -c 'printf "[interface]\n" > /etc/vallum/vallum0.toml; printf "[interface]\n" > /etc/vallum/second.toml; printf "token = 1\n" > /etc/vallum/account.toml'
 docker cp "$REPO/packaging/vallum-ops" "$NAME:/usr/local/sbin/vallum-ops" >/dev/null
 docker exec "$NAME" chmod 755 /usr/local/sbin/vallum-ops
 for u in vallum@.service vallum-quick@.service vallum-quick-watch@.service \
@@ -91,6 +91,13 @@ docker cp "$WORK/helpers.sh" "$NAME:/root/helpers.sh" >/dev/null
 docker exec "$NAME" bash /root/helpers.sh | grep -q 'helpers: PASS' \
     || die "helper assertions failed inside the container"
 ok "the name→stem→config helpers: refusal, verbatim stems, prefix strip, documented fallback"
+
+say "dispatcher: list names stopped and disabled tunnels without leaking unrelated files"
+out=$(docker exec "$NAME" vallum-ops list) || die "list refused"
+printf '%s\n' "$out" | grep -qx 'second' || die "list omitted the stopped second tunnel"
+printf '%s\n' "$out" | grep -qx 'vallum0' || die "list omitted the default tunnel"
+printf '%s\n' "$out" | grep -q 'account' && die "list exposed unrelated account TOML"
+ok "list reports configured tunnels only, even without a running unit"
 
 say "dispatcher: a config-less name must refuse, never retarget"
 out=$(docker exec "$NAME" vallum-ops enable ghost 2>&1); rc=$?

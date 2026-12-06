@@ -15,6 +15,7 @@
 #   vallum-ops invite <name> [..]    # mint an invite + start the responder
 #   vallum-ops enroll-off [iface]    # close the UDP 51821 enrolment responder
 #   vallum-ops status [iface]        # units, route, handshake, resolver, public IP
+#   vallum-ops list                  # names of installed tunnel configurations
 #   vallum-ops journal [N] [iface]   # last N lines from the vallum units' journals
 #   vallum-ops self-update [path]    # install a signed newer copy of this dispatcher
 #   vallum-ops update [tag]          # fetch and run the release installer
@@ -55,6 +56,7 @@ vallum-ops — the named, audited privileged operations:
   enroll-off [iface]      close the UDP 51821 enrolment responder
   service <start|stop|restart> [iface]
   status [iface]          units, route, handshake, resolver, public IP
+  list                    installed connection names (no keys or config values)
   journal [N] [iface]     last N lines from the vallum units' journals
   enable|disable [iface]  boot-start the tunnel unit on or off
   trace [iface]           watch the tunnel's packet path
@@ -167,6 +169,22 @@ require_trusted_source() {
 }
 
 case "${1:-}" in
+list)
+    # Root can enumerate the directory even when the console's uid cannot.
+    # Print names only: a frontend must discover stopped, disabled instances
+    # without requiring a readable daemon socket or exposing private configs.
+    for config in /etc/vallum/*.toml; do
+        [ -f "$config" ] || continue
+        grep -qE '^[[:space:]]*\[interface\][[:space:]]*$' "$config" || continue
+        name=${config##*/}
+        name=${name%.toml}
+        case "$name" in
+            ""|-*|*[!A-Za-z0-9._-]*) continue ;;
+        esac
+        [ "${#name}" -le 15 ] || continue
+        printf '%s\n' "$name"
+    done
+    ;;
 full-tunnel)
     target_iface=${2:-$IFACE}
     require_iface "$target_iface"

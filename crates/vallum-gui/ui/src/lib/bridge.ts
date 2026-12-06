@@ -59,6 +59,17 @@ export async function listInterfaces(): Promise<InterfaceEntry[]> {
   return http<InterfaceEntry[]>("/api/interfaces")
 }
 
+export interface ServiceTarget {
+  name: string
+  path: string
+  active: boolean
+}
+
+export function listTargets(): Promise<ServiceTarget[]> {
+  if (IN_TAURI) return invoke<ServiceTarget[]>("list_targets")
+  return http<ServiceTarget[]>("/api/targets")
+}
+
 export async function selectInterface(path: string): Promise<void> {
   if (IN_TAURI) {
     await invoke("select", { path })
