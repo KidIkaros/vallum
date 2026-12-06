@@ -2438,7 +2438,7 @@ fn peer_dns(config_path: &Path) -> Vec<String> {
 // here is optional, so a struct would be ceremony around a pure string builder;
 // the clump stays a parameter list until a ninth input appears.
 #[allow(clippy::too_many_arguments)]
-fn client_config(
+pub(crate) fn client_config(
     name: &str,
     addresses: &[String],
     networks: &[String],
