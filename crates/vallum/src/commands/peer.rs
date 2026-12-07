@@ -2432,6 +2432,10 @@ fn peer_dns(config_path: &Path) -> Vec<String> {
         .unwrap_or_default()
 }
 
+fn toml_str(value: &str) -> String {
+    toml::Value::String(value.to_owned()).to_string()
+}
+
 // Eight parameters, all of them facts about one config: the peer's name, the
 // addresses and networks it was given, the server's line, the endpoint, the
 // resolvers, the PSK and the shaping preset. They travel together and nothing
@@ -2462,22 +2466,25 @@ pub(crate) fn client_config(
              that differ early."
         );
     }
-    body.push_str(&format!("name = \"{interface}\"\n"));
-    body.push_str(&format!("private_key = \"{name}.key\"\n"));
+    body.push_str(&format!("name = {}\n", toml_str(&interface)));
+    body.push_str(&format!(
+        "private_key = {}\n",
+        toml_str(&format!("{name}.key"))
+    ));
     // Every address the peer was given, so a dual-stack tunnel puts both on the
     // interface. With only the v4 address the client has no v6 source, and a
     // `::/0` claim then routes v6 around the tunnel instead of through it.
     let widened = widen_to_tunnel(addresses, networks);
     let quoted = widened
         .iter()
-        .map(|address| format!("\"{address}\""))
+        .map(|address| toml_str(address))
         .collect::<Vec<_>>()
         .join(", ");
     body.push_str(&format!("addresses = [{quoted}]\n"));
     body.push_str("listen = \"0.0.0.0:0\"\n");
     body.push_str(&format!(
-        "control = \"{}/{interface}.sock\"\n",
-        vallum_config::RUNTIME_DIR
+        "control = {}\n",
+        toml_str(&format!("{}/{interface}.sock", vallum_config::RUNTIME_DIR))
     ));
     // This is a full-tunnel config (allowed_ips is 0.0.0.0/0 below), so the
     // default route moves to a policy table. The mark is what lets the daemon's
@@ -2489,7 +2496,7 @@ pub(crate) fn client_config(
     if !dns.is_empty() {
         let list = dns
             .iter()
-            .map(|server| format!("\"{server}\""))
+            .map(|server| toml_str(server))
             .collect::<Vec<_>>()
             .join(", ");
         body.push_str(&format!("dns = [{list}]\n"));
@@ -2497,8 +2504,8 @@ pub(crate) fn client_config(
     body.push_str("table = \"auto\"\n");
     body.push_str("\n[[peer]]\n");
     body.push_str("name = \"server\"\n");
-    body.push_str(&format!("public_key = \"{server_line}\"\n"));
-    body.push_str(&format!("endpoint = \"{endpoint}\"\n"));
+    body.push_str(&format!("public_key = {}\n", toml_str(server_line)));
+    body.push_str(&format!("endpoint = {}\n", toml_str(endpoint)));
     // Claim only the families the tunnel carries. `::/0` on a tunnel with no
     // IPv6 does not create a v6 route — it asserts that v6 belongs to the
     // tunnel, and when that route cannot be installed the traffic falls through
@@ -2516,7 +2523,7 @@ pub(crate) fn client_config(
     body.push_str(&format!("allowed_ips = {allowed}\n"));
     body.push_str("persistent_keepalive = 25\n");
     if let Some(psk) = psk {
-        body.push_str(&format!("preshared_key = \"{psk}\"\n"));
+        body.push_str(&format!("preshared_key = {}\n", toml_str(psk)));
     }
     // `[[peer.shaping]]` tables append to the `[[peer]]` above them, so the
     // preset's blocks belong after every scalar field of that peer.
