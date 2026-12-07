@@ -541,7 +541,7 @@ fn draw_empty_state(frame: &mut Frame<'_>, area: Rect) {
             " 2 ",
             "The client",
             "it connects to a server (key stays on this machine)",
-            "sudo vallum join vallum1-join:…   (or --remote / --client <file>.vallum-bundle)",
+            "sudo vallum join vallum1-join:…   (or --client <file>.vallum-bundle)",
         ),
     ] {
         text.push(Line::from(vec![

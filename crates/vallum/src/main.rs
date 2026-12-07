@@ -183,7 +183,12 @@ struct CompletionsArgs {
 }
 
 fn main() -> ExitCode {
-    let cli = Cli::parse();
+    let raw_args: Vec<String> = std::env::args().collect();
+    if let Some(signpost) = setup::removed_remote_signpost(&raw_args) {
+        eprintln!("error: {signpost}");
+        return ExitCode::from(2);
+    }
+    let cli = Cli::parse_from(raw_args);
     let Some(command) = cli.command else {
         // A wall of twenty subcommands is not an answer to "what now?".
         // A wall of twenty subcommands is not an answer to "what now?" - and
@@ -245,8 +250,6 @@ fn main() -> ExitCode {
             address: None,
             listen: "0.0.0.0:51820".to_owned(),
             name: args.name.clone(),
-            remote: None,
-            remote_config: None,
             join: Some(args.ticket.clone()),
             key: args.key.clone(),
             suite: args.suite.clone(),

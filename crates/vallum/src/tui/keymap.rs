@@ -92,8 +92,8 @@ pub const COMMANDS: &[Command] = &[
     Command {
         action: Action::SetupClient,
         category: "SETUP",
-        name: "join a network (ticket / ssh)…",
-        keywords: "setup client bundle join onboarding connect import enroll ticket ssh",
+        name: "join a network (ticket)…",
+        keywords: "setup client bundle join onboarding connect import enroll ticket",
     },
     Command {
         action: Action::CloseEnrollment,

@@ -64,8 +64,8 @@
 #
 #   ./scripts/verify-remote.sh user@vps.example.com
 #
-# It enrols one client per enrolment transport — bundle, ssh (`setup --remote`),
-# token (`peer invite` + `setup --join`) — and proves each carries traffic. A
+# It enrols one client per enrolment transport — bundle, token (`peer invite`
+# + `setup --join`) — and proves each carries traffic. A pass records the commit
 # pass records the commit in ~/.local/state/vallum/remote-verified, which
 # scripts/release.sh requires before it will build a release.
 #
@@ -222,7 +222,7 @@ REJECT_WINDOW=180
 # neither.
 RECOVERY_BUDGET=150
 NAMESPACED=1
-TRANSPORTS="bundle ssh token"
+TRANSPORTS="bundle token"
 TARGET=""
 
 say(){ printf '── %s\n' "$*"; }
@@ -948,41 +948,6 @@ enrol_bundle() {
     fi
     as_owner "$dir" "$VALLUM import-bundle '$dir/$name.vallum-bundle' --output-dir '$dir' \
         --allow-shipped-key" >/dev/null || bad "import-bundle (--allow-shipped-key)"
-}
-
-enrol_ssh() {
-    local name=$1 dir=$2
-    # `setup --remote` runs `sudo vallum peer enroll` over there, so the binary
-    # must be installed.
-    #
-    # On a host that already has a deployment this installs OVER production
-    # binaries — a gate run would leave the tree's build at /usr/bin/vallum,
-    # which the next `systemctl restart` would then run. So an existing binary is
-    # moved aside first and put back by cleanup, and the run says so. Scratch
-    # mode used to delete /usr/bin/vallum outright on the way out, which was
-    # worse in a different direction (it removed a deployment's binary); this is
-    # the version that neither keeps nor destroys what was there.
-    if [ "$PRODUCT" != 1 ]; then
-        if rsh "sudo test -e /usr/bin/vallum" 2>/dev/null; then
-            # A leftover .pre-verify-remote means a previous run was interrupted before
-            # it restored: /usr/bin/vallum may be that run's gate build, not production.
-            # Copying it aside as "production" would launder the gate's binary into the
-            # backup (premortem 2026-11-19, mode 3). Refuse instead of poisoning it.
-            if rsh "sudo test -e /usr/bin/vallum.pre-verify-remote" 2>/dev/null; then
-                bad "a previous verify-remote run left /usr/bin/vallum.pre-verify-remote on $TARGET — the host may run that run's gate build; restore /usr/bin/vallum{,-quick} from those backups manually, then re-run"
-            fi
-            rsh "sudo cp -p /usr/bin/vallum /usr/bin/vallum.pre-verify-remote \
-                 && sudo cp -p /usr/bin/vallum-quick /usr/bin/vallum-quick.pre-verify-remote" 2>/dev/null \
-                || bad "could not set the host's own binaries aside"
-            BINARY_RESTORE=1
-            note "the host already has /usr/bin/vallum — set aside, restored by cleanup"
-        fi
-        rsh "sudo install -m0755 $REMOTE_DIR/vallum /usr/bin/vallum" || bad "install vallum on the remote"
-        BINARY_INSTALLED=1
-        note "installed vallum to /usr/bin on the remote for the ssh transport"
-    fi
-    as_owner "$dir" "$VALLUM setup --remote $TARGET --remote-config $CONFIG --name $name" > "$dir/setup.log" 2>&1 \
-        || { cat "$dir/setup.log"; bad "setup --remote ($name)"; }
 }
 
 enrol_token() {
@@ -1958,9 +1923,9 @@ for kind in $TRANSPORTS; do
     say "transport: $kind"
     case "$kind" in
         bundle) enrol_bundle "$name" "$dir" ;;
-        ssh)    enrol_ssh "$name" "$dir" ;;
+        ssh)    bad "the ssh transport (setup --remote) was removed in ADR-0060" ;;
         token)  enrol_token "$name" "$dir" ;;
-        *) bad "unknown transport: $kind (bundle, ssh, token)" ;;
+        *) bad "unknown transport: $kind (bundle, token)" ;;
     esac
     ok "$kind: client config produced"
     prove_client "$name" "$dir"

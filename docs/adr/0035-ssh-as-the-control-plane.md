@@ -1,7 +1,7 @@
 # ADR-0035: SSH is the control plane — the mesh's coordination plane is not a new service
 
 **Date:** 2026-11-12
-**Status:** proposed
+**Status:** proposed (enrolment half superseded by [ADR-0060](0060-ssh-enrolment-leaves-the-product.md); mesh half stands)
 **Deciders:** the maintainer
 **Relates to:** ADR-0027 (mesh as an external agent), ADR-0034 (the file is the enrolment), ADR-0013 (server provisioning is a CLI)
 **Answers:** the maintainer's question — "you would connect via peers and keys, right? SSH should be used for the mesh plugin we made, I think around ADR-0028?"

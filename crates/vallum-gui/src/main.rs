@@ -108,9 +108,9 @@ fn setup_server(
 }
 
 #[tauri::command]
-fn close_enrollment(console: State<'_, Arc<Console>>, ssh_target: String) -> Result<Done, String> {
+fn close_enrollment(console: State<'_, Arc<Console>>) -> Result<Done, String> {
     let socket = console.current_socket();
-    close_enrollment_at(socket.as_deref(), &ssh_target)
+    close_enrollment_at(socket.as_deref())
 }
 
 #[tauri::command]

@@ -1723,8 +1723,8 @@ fn the_first_screen_asks_what_the_machine_is_and_shows_both_commands() {
     assert!(text.contains("The client"), "no client role");
     assert!(text.contains("vallum setup --server"), "no server command");
     assert!(
-        text.contains("vallum join") && text.contains("--remote"),
-        "no client command: {text}"
+        text.contains("vallum join") && !text.contains("--remote"),
+        "client command must use join without --remote: {text}"
     );
 }
 
@@ -1772,11 +1772,10 @@ fn the_palette_offers_both_setup_roles() {
 #[test]
 fn invite_form_collects_name_ttl_and_optional_pin() {
     let form = Form::invite_peer();
-    assert_eq!(form.fields.len(), 4);
+    assert_eq!(form.fields.len(), 3);
     assert_eq!(form.field("name"), "");
     assert_eq!(form.field("TTL (minutes)"), "15");
     assert_eq!(form.field("pinned public line"), "");
-    assert_eq!(form.field("remote SSH (optional)"), "");
     // The pinned field must not be masked — it is a public line, not a secret.
     assert!(!form.fields[2].masked);
 }
@@ -2485,7 +2484,7 @@ const JOIN_TOKEN: &str = "0123456789abcdef0123456789abcdef";
 #[test]
 fn the_join_form_carries_the_account_token_into_the_privileged_join() {
     let mut form = Form::join_network();
-    set_form_field(&mut form, "ticket or user@host", JOIN_TICKET);
+    set_form_field(&mut form, "invite ticket", JOIN_TICKET);
     set_form_field(&mut form, "account token (optional)", JOIN_TOKEN);
     set_form_field(
         &mut form,
@@ -2510,7 +2509,7 @@ fn the_join_form_carries_the_account_token_into_the_privileged_join() {
 #[test]
 fn the_join_form_without_an_account_keeps_the_ticket_only_payload() {
     let mut form = Form::join_network();
-    set_form_field(&mut form, "ticket or user@host", JOIN_TICKET);
+    set_form_field(&mut form, "invite ticket", JOIN_TICKET);
     let request = super::actions::join_request(&form).expect("a valid join request");
     assert_eq!(request.ops_args, vec!["join".to_owned()]);
     assert_eq!(request.stdin.as_deref(), Some(JOIN_TICKET));
@@ -2520,7 +2519,7 @@ fn the_join_form_without_an_account_keeps_the_ticket_only_payload() {
 #[test]
 fn the_join_form_refuses_a_malformed_account_token() {
     let mut form = Form::join_network();
-    set_form_field(&mut form, "ticket or user@host", JOIN_TICKET);
+    set_form_field(&mut form, "invite ticket", JOIN_TICKET);
     set_form_field(&mut form, "account token (optional)", "not-32-hex");
     let error = super::actions::join_request(&form).expect_err("a malformed token");
     assert_eq!(error.field, Some("account token (optional)"));
@@ -2529,7 +2528,7 @@ fn the_join_form_refuses_a_malformed_account_token() {
 #[test]
 fn the_join_form_refuses_a_bad_desk_endpoint() {
     let mut form = Form::join_network();
-    set_form_field(&mut form, "ticket or user@host", JOIN_TICKET);
+    set_form_field(&mut form, "invite ticket", JOIN_TICKET);
     set_form_field(&mut form, "account token (optional)", JOIN_TOKEN);
     // Off loopback the token would cross a network in cleartext.
     set_form_field(
@@ -2541,7 +2540,7 @@ fn the_join_form_refuses_a_bad_desk_endpoint() {
     assert_eq!(error.field, Some("desk endpoint (optional)"));
     // An endpoint without a token has no account to belong to.
     let mut form = Form::join_network();
-    set_form_field(&mut form, "ticket or user@host", JOIN_TICKET);
+    set_form_field(&mut form, "invite ticket", JOIN_TICKET);
     set_form_field(
         &mut form,
         "desk endpoint (optional)",
@@ -2552,18 +2551,10 @@ fn the_join_form_refuses_a_bad_desk_endpoint() {
 }
 
 #[test]
-fn the_ssh_join_path_carries_no_desk_account() {
+fn the_join_form_refuses_an_ssh_target_after_r3() {
     let mut form = Form::join_network();
-    set_form_field(&mut form, "ticket or user@host", "user@vpn.example.com");
-    let request = super::actions::join_request(&form).expect("a valid SSH enrolment");
-    assert_eq!(
-        request.ops_args,
-        vec!["setup-remote".to_owned(), "user@vpn.example.com".to_owned()]
-    );
-    assert!(request.stdin.is_none());
-    assert!(request.env.is_empty());
-    // A token pasted beside an SSH target cannot be recorded — say so.
-    set_form_field(&mut form, "account token (optional)", JOIN_TOKEN);
-    let error = super::actions::join_request(&form).expect_err("a token without a ticket");
-    assert_eq!(error.field, Some("account token (optional)"));
+    set_form_field(&mut form, "invite ticket", "user@vpn.example.com");
+    let error = super::actions::join_request(&form).expect_err("SSH enrolment must be refused");
+    assert_eq!(error.field, Some("invite ticket"));
+    assert!(error.message.contains("ADR-0060"), "{}", error.message);
 }

@@ -101,7 +101,7 @@ pub struct AddArgs {
     ///
     /// A bundle carries a *private* key, so it needs `--ship-key`: a server
     /// that generates a client's key means a server compromise is a client
-    /// compromise. Prefer `--public-key`, `peer invite`, or `setup --remote`.
+    /// compromise. Prefer `--public-key`, `--public-key-file`, or `peer invite`.
     #[arg(
         long,
         value_name = "FILE",

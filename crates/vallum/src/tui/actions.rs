@@ -122,10 +122,6 @@ fn invite_peer(app: &mut App, form: &super::app::Form) -> FormResult {
             .map_err(|e| field_error("pinned public line", e.to_string()))?;
         Some(pinned_raw.to_owned())
     };
-    let ssh_target = form.field("remote SSH (optional)").trim();
-    if !ssh_target.is_empty() {
-        return invite_via_ssh(app, ssh_target, name, ttl_mins, pinned.as_deref());
-    }
     let interface_name = app
         .current()
         .map_or_else(|| "vallum0".to_owned(), |iface| iface.name.clone());
@@ -1580,71 +1576,8 @@ fn run_privileged_with_env(
     })
 }
 
-/// Mint the invite on a remote server over SSH — for an operator running this
-/// console on a client laptop. Prints the join ticket into a QR modal.
-fn invite_via_ssh(
-    app: &mut App,
-    ssh_target: &str,
-    name: &str,
-    ttl_mins: u64,
-    pinned: Option<&str>,
-) -> FormResult {
-    if ssh_target.starts_with('-')
-        || !ssh_target
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '@' | ':'))
-    {
-        return Err(field_error(
-            "remote SSH (optional)",
-            "SSH host may only contain letters, digits, '.', '_', '-', '@', or ':'",
-        ));
-    }
-    let mut remote = format!("sudo -n /usr/bin/vallum peer invite '{name}' --ttl {ttl_mins}");
-    if let Some(pin) = pinned {
-        remote.push_str(&format!(" --public-key '{pin}'"));
-    }
-    let output = Command::new("ssh")
-        .args([
-            "-o",
-            "BatchMode=yes",
-            "-o",
-            "ConnectTimeout=10",
-            ssh_target,
-            &remote,
-        ])
-        .output()
-        .map_err(|error| form_error(None, format!("cannot run ssh to {ssh_target}: {error}")))?;
-    let combined = format!(
-        "{}\n{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    if !output.status.success() {
-        return Err(form_error(
-            None,
-            format!(
-                "remote invite on `{ssh_target}` failed: {}",
-                combined.trim()
-            ),
-        ));
-    }
-    let Some(ticket) = combined
-        .split_whitespace()
-        .find(|token| token.starts_with("vallum1-join:") && token.len() > 40)
-    else {
-        return Err(form_error(
-            None,
-            format!(
-                "`{ssh_target}` returned no vallum1-join ticket: {}",
-                combined.trim()
-            ),
-        ));
-    };
-    show_invite(app, name, ticket, ssh_target)
-}
-
-/// Copy the join ticket and open the QR modal — shared by the local, privileged,
-/// and remote-SSH invite paths.
+/// Copy the join ticket and open the QR modal — shared by the local and privileged
+/// invite paths.
 fn show_invite(app: &mut App, name: &str, ticket: &str, responder_label: &str) -> FormResult {
     let join_cmd = format!("sudo vallum join {ticket}");
     let _ = copy_to_clipboard(&join_cmd);
@@ -1674,98 +1607,64 @@ pub(crate) struct JoinRequest {
 
 /// Validate the join form and build the privileged invocation's channels.
 pub(crate) fn join_request(form: &super::app::Form) -> Result<JoinRequest, FormError> {
-    let target = form.field("ticket or user@host").trim();
+    let target = form.field("invite ticket").trim();
     if target.is_empty() {
         return Err(field_error(
-            "ticket or user@host",
-            "paste a `vallum1-join:` ticket or enter user@host",
+            "invite ticket",
+            "paste a `vallum1-join:` or `vallum2-join:` invite ticket",
         ));
     }
-    let name = form.field("device name (optional)").trim();
-    if !name.is_empty()
-        && !name
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
-    {
+    let Some(ticket) = target
+        .split_whitespace()
+        .find(|token| token.starts_with("vallum1-join:") || token.starts_with("vallum2-join:"))
+    else {
         return Err(field_error(
-            "device name (optional)",
-            "letters, digits, '.', '_', '-' only",
+            "invite ticket",
+            "paste a `vallum1-join:` or `vallum2-join:` ticket (SSH enrolment was removed in ADR-0060)",
         ));
-    }
+    };
     let account = form.field("account token (optional)").trim();
     let desk = form.field("desk endpoint (optional)").trim();
-    if let Some(ticket) = target
-        .split_whitespace()
-        .find(|token| token.starts_with("vallum1-join:"))
-    {
-        if !account.is_empty() && !vallum_config::valid_account_token(account) {
-            return Err(field_error(
-                "account token (optional)",
-                "the account number is 32 or 64 lowercase hex characters",
-            ));
-        }
-        if !desk.is_empty() {
-            if account.is_empty() {
-                return Err(field_error(
-                    "account token (optional)",
-                    "a desk endpoint needs an account token",
-                ));
-            }
-            crate::commands::account::parse_desk_endpoint(desk)
-                .map_err(|e| field_error("desk endpoint (optional)", e.to_string()))?;
-        }
-        // The ticket rides stdin line 1, the token line 2, the desk origin
-        // line 3. All three ride stdin because the sudo path strips the
-        // environment (sudoers grants the dispatcher only, no SETENV): an
-        // env-only endpoint never reached `vallum join`. The dispatcher
-        // re-exports line 2 as VALLUM_ACCOUNT and line 3 as
-        // VALLUM_DESK_ENDPOINT (ADR-0046, #32).
-        let mut stdin = ticket.to_owned();
-        if !account.is_empty() {
-            stdin.push('\n');
-            stdin.push_str(account);
-            if !desk.is_empty() {
-                stdin.push('\n');
-                stdin.push_str(desk);
-            }
-        }
-        Ok(JoinRequest {
-            ops_args: vec!["join".to_owned()],
-            stdin: Some(stdin),
-            env: Vec::new(),
-        })
-    } else {
-        if !account.is_empty() {
-            return Err(field_error(
-                "account token (optional)",
-                "a desk account token rides with a vallum1-join: ticket, not an SSH target",
-            ));
-        }
-        if target.starts_with('-')
-            || !target
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '@' | ':'))
-        {
-            return Err(field_error(
-                "ticket or user@host",
-                "not a ticket — enter a valid SSH host (user@host or alias)",
-            ));
-        }
-        let mut args = vec!["setup-remote".to_owned(), target.to_owned()];
-        if !name.is_empty() {
-            args.push(name.to_owned());
-        }
-        Ok(JoinRequest {
-            ops_args: args,
-            stdin: None,
-            env: Vec::new(),
-        })
+    if !account.is_empty() && !vallum_config::valid_account_token(account) {
+        return Err(field_error(
+            "account token (optional)",
+            "the account number is 32 or 64 lowercase hex characters",
+        ));
     }
+    if !desk.is_empty() {
+        if account.is_empty() {
+            return Err(field_error(
+                "account token (optional)",
+                "a desk endpoint needs an account token",
+            ));
+        }
+        crate::commands::account::parse_desk_endpoint(desk)
+            .map_err(|e| field_error("desk endpoint (optional)", e.to_string()))?;
+    }
+    // The ticket rides stdin line 1, the token line 2, the desk origin
+    // line 3. All three ride stdin because the sudo path strips the
+    // environment (sudoers grants the dispatcher only, no SETENV): an
+    // env-only endpoint never reached `vallum join`. The dispatcher
+    // re-exports line 2 as VALLUM_ACCOUNT and line 3 as
+    // VALLUM_DESK_ENDPOINT (ADR-0046, #32).
+    let mut stdin = ticket.to_owned();
+    if !account.is_empty() {
+        stdin.push('\n');
+        stdin.push_str(account);
+        if !desk.is_empty() {
+            stdin.push('\n');
+            stdin.push_str(desk);
+        }
+    }
+    Ok(JoinRequest {
+        ops_args: vec!["join".to_owned()],
+        stdin: Some(stdin),
+        env: Vec::new(),
+    })
 }
 
-/// Join this machine to a network: a pasted `vallum1-join:` ticket goes to
-/// `vallum-ops join` on stdin (never in argv); anything else is an SSH target
-/// for zero-custody enrolment via `vallum-ops setup-remote`.
+/// Join this machine to a network: a pasted `vallum1-join:` / `vallum2-join:`
+/// ticket goes to `vallum-ops join` on stdin (never in argv).
 fn join_network(_app: &mut App, form: &super::app::Form) -> FormResult {
     let request = join_request(form)?;
     let args: Vec<&str> = request.ops_args.iter().map(String::as_str).collect();

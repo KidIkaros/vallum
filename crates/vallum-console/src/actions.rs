@@ -42,17 +42,13 @@ pub struct InviteFields {
     pub name: String,
     pub ttl_minutes: String,
     pub pinned: String,
-    pub ssh_target: String,
 }
 
-/// The fields of the client network join form (ticket or SSH enrolment).
+/// The fields of the client network join form.
 #[derive(Clone, Debug, Default, Deserialize, serde::Serialize)]
 #[serde(default)]
 pub struct JoinFields {
-    pub mode: String,
     pub ticket: String,
-    pub ssh_target: String,
-    pub name: String,
     /// A `vallum://join` deep link's desk account token — 32 or 64 lowercase hex
     /// (native account number or OIP-1 blind service hash, #50).
     /// Empty on a plain ticket join; carried to `vallum join` over the same
@@ -486,29 +482,6 @@ pub fn validate_peer_name(raw: &str) -> Result<&str, String> {
     Ok(name)
 }
 
-/// Validate an SSH destination (`user@host`, hostname, or `~/.ssh/config` alias)
-/// so it cannot inject flags (`-oProxyCommand=...`) into `ssh`.
-pub fn validate_ssh_target(raw: &str) -> Result<&str, String> {
-    let target = raw.trim();
-    if target.is_empty() {
-        return Err(
-            "SSH host is required (e.g. user@vpn.example.com or an ~/.ssh/config alias)".to_owned(),
-        );
-    }
-    if target.starts_with('-') {
-        return Err("SSH host must not start with `-`".to_owned());
-    }
-    if !target
-        .chars()
-        .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-' | '@' | ':'))
-    {
-        return Err(
-            "SSH host may only contain letters, digits, '.', '_', '-', '@', or ':'".to_owned(),
-        );
-    }
-    Ok(target)
-}
-
 /// Extract and validate a `vallum1-join:`/`vallum2-join:` ticket from raw
 /// user input (tolerating a pasted `sudo vallum join vallum2-join:...`
 /// command). The join itself is the authoritative parser (enroll.rs
@@ -573,81 +546,6 @@ pub fn validate_server_setup_fields(fields: &ServerSetupFields) -> Result<(), St
         }
     }
     Ok(())
-}
-
-/// Mint an invite on a remote server over SSH (`sudo -n /usr/bin/vallum peer invite <name>`)
-/// so an operator running the console on a client laptop can onboard colleagues
-/// without opening a terminal.
-pub fn invite_remote(fields: &InviteFields) -> Result<Done, String> {
-    let target = validate_ssh_target(&fields.ssh_target)?;
-    let name = validate_peer_name(&fields.name)?;
-    const DEFAULT_TTL_MINUTES: u64 = 60;
-    let minutes: u64 = if fields.ttl_minutes.trim().is_empty() {
-        DEFAULT_TTL_MINUTES
-    } else {
-        fields
-            .ttl_minutes
-            .trim()
-            .parse()
-            .map_err(|_| "TTL must be a whole number of minutes".to_owned())?
-    };
-    if !(1..=10_080).contains(&minutes) {
-        return Err("TTL must be between 1 and 10080 minutes (7 days)".to_owned());
-    }
-    let pinned = match fields.pinned.trim() {
-        "" => None,
-        text => {
-            keys::decode_public(text).map_err(|error| format!("pinned public line: {error}"))?;
-            Some(text.to_owned())
-        }
-    };
-    let mut remote_cmd = format!("sudo -n /usr/bin/vallum peer invite '{name}' --ttl {minutes}");
-    if let Some(pin) = &pinned {
-        if !pin
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, ':' | '-' | '_' | '+' | '/' | '='))
-        {
-            return Err("invalid characters in pinned public key".to_owned());
-        }
-        remote_cmd.push_str(&format!(" --public-key '{pin}'"));
-    }
-    let output = std::process::Command::new("ssh")
-        .args([
-            "-o",
-            "BatchMode=yes",
-            "-o",
-            "ConnectTimeout=10",
-            target,
-            &remote_cmd,
-        ])
-        .output()
-        .map_err(|error| format!("cannot run ssh to {target}: {error}"))?;
-    let combined = format!(
-        "{}\n{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    if !output.status.success() {
-        return Err(format!(
-            "remote invite on `{target}` failed: {}",
-            combined.trim()
-        ));
-    }
-    let ticket = combined
-        .split_whitespace()
-        .find(|token| token.starts_with("vallum1-join:") && token.len() > 40)
-        .ok_or_else(|| {
-            format!(
-                "remote server `{target}` did not return a `vallum1-join:` ticket: {}",
-                combined.trim()
-            )
-        })?;
-    Ok(Done {
-        message: format!(
-            "invite minted for `{name}` on `{target}` (UDP 51821 responder started on server)"
-        ),
-        command: Some(format!("sudo vallum join {ticket}")),
-    })
 }
 
 /// Add a peer to the running device.
@@ -1944,7 +1842,6 @@ public_key = "{old}"
             name: "../bad name".to_owned(),
             ttl_minutes: "15".to_owned(),
             pinned: String::new(),
-            ssh_target: String::new(),
         };
         let err = invite("vallum0", None, None, "", &bad_name).expect_err("bad name rejected");
         assert!(err.contains("peer name"), "{err}");
@@ -1954,7 +1851,6 @@ public_key = "{old}"
                 name: "phone".to_owned(),
                 ttl_minutes: bad_ttl.to_owned(),
                 pinned: String::new(),
-                ssh_target: String::new(),
             };
             assert!(
                 invite("vallum0", None, None, "", &bad).is_err(),
@@ -2035,15 +1931,6 @@ public_key = "{old}"
             "f".repeat(32)
         ))
         .is_err()); // odd-length fingerprint refused
-
-        assert!(validate_ssh_target("").is_err());
-        assert!(validate_ssh_target("-oProxyCommand=evil").is_err());
-        assert!(validate_ssh_target("user@host;id").is_err());
-        assert_eq!(
-            validate_ssh_target("buffy@203.0.113.5").unwrap(),
-            "buffy@203.0.113.5"
-        );
-        assert_eq!(validate_ssh_target("wingman-vps").unwrap(), "wingman-vps");
 
         assert!(validate_server_setup_fields(&ServerSetupFields::default()).is_err());
         assert!(validate_server_setup_fields(&ServerSetupFields {

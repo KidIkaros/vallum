@@ -12,18 +12,18 @@ mutually authenticated key confirmation. It is configured by a TOML file; the
 daemon owns the tunnel, the TUN interface and the UDP socket, and nothing else.
 .SH COMMANDS
 .TP
-.B "setup [--server | --client FILE | --remote USER@HOST | --join TICKET|HOST:PORT [--invite-id HEX --token TOKEN]]"
+.B "setup [--server | --client FILE | --join TICKET|HOST:PORT [--invite-id HEX --token TOKEN]]"
 The one entry point: asks what this machine is and runs only that role's
 steps. \fB--server\fR is \fBserver init\fR plus the offer to enrol a first
 client; \fB--client FILE\fR is \fBimport-bundle --install\fR. With no flags
 it prompts, and without a terminal it prints the paths and changes nothing.
 .PP
-\fB--remote\fR and \fB--join\fR enrol without a bundle and without ever
-sending this machine's private key: \fB--remote\fR uses SSH, \fB--join\fR
-uses a single-use token. \fB--token -\fR reads the token from stdin so it
-stays out of shell history. \fB--expect FINGERPRINT\fR refuses a server whose
-fingerprint does not match the invite. Either way, enrolment finishes by
-waiting for a real handshake and pinging the server's tunnel address.
+\fB--join\fR enrols without a bundle and without ever sending this machine's
+private key: it uses a single-use token over the enrolment responder.
+\fB--token -\fR reads the token from stdin so it stays out of shell history.
+\fB--expect FINGERPRINT\fR refuses a server whose fingerprint does not match
+the invite. Either way, enrolment finishes by waiting for a real handshake
+and pinging the server's tunnel address.
 .TP
 .B "join TICKET"
 The shortest enrolment: one argument carries the responder endpoint, invite

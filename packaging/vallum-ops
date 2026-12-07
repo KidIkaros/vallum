@@ -10,7 +10,6 @@
 #   vallum-ops revert [iface]        # panic, restore split config, restart unit
 #   vallum-ops join                  # redeem a ticket or vallum://join URI on stdin
 #   vallum-ops remove <name>         # reverse join: stop the client, drop config+key
-#   vallum-ops setup-remote <u@h>    # SSH enrolment against a remote server
 #   vallum-ops setup-server [..]     # initialise this host as a server
 #   vallum-ops invite <name> [..]    # mint an invite + start the responder
 #   vallum-ops enroll-off [iface]    # close the UDP 51821 enrolment responder
@@ -50,7 +49,6 @@ vallum-ops — the named, audited privileged operations:
   revert [iface]          panic, restore split config, restart unit
   join                    redeem a ticket or vallum://join URI on stdin
   remove <name>           reverse join: stop the client, drop config+key
-  setup-remote <u@h> [name]   SSH enrolment against a remote server
   setup-server [addr] [listen] [endpoint]   initialise this host as a server
   invite <name> [ttl] [iface] [pinned]      mint an invite + start the responder
   enroll-off [iface]      close the UDP 51821 enrolment responder
@@ -270,30 +268,6 @@ remove)
     fi
     require_vallum 1.12.0
     exec "$VALLUM_BIN" client teardown --config "$target_conf" --purge
-    ;;
-setup-remote)
-    # Enrol this client over SSH against a remote Vallum server.
-    remote=${2:-}
-    name=${3:-}
-    case "$remote" in
-        ""|*[!A-Za-z0-9._@:-]*|-*)
-            echo "vallum-ops: invalid SSH target '$remote'" >&2
-            exit 2
-            ;;
-    esac
-    # This ssh can never prompt - no tty under sudo/pkexec - so force batch
-    # behaviour and a fast failure on unreachable hosts. SSH_ASKPASS/force
-    # covers vallum builds that predate VALLUM_SSH_OPTS; the timeout bounds
-    # even a connect() that waits out the kernel's full retry window.
-    export VALLUM_SSH_OPTS="-o BatchMode=yes -o ConnectTimeout=10"
-    export SSH_ASKPASS=/bin/false SSH_ASKPASS_REQUIRE=force
-    require_vallum 1.6.0
-    if [ -n "$name" ]; then
-        require_iface "$name"
-        exec timeout 120 /usr/bin/vallum setup --remote "$remote" --name "$name"
-    else
-        exec timeout 120 /usr/bin/vallum setup --remote "$remote"
-    fi
     ;;
 setup-server)
     # Initialize this host as a Vallum server.

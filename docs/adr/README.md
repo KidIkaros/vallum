@@ -59,3 +59,6 @@
 | [0055](0055-deterministic-seed-import-for-vault-custody.md) | Deterministic seed import as the sole external key-custody ingress | accepted — operator ratified in-session | 2026-12-05 |
 | [0056](0056-account-tenancy-as-desk-owned-address-slices.md) | Account tenancy as desk-owned address slices compiled to host forwarding rules | agent default — pending operator ratification | 2026-12-05 |
 | [0057](0057-carrier-wire-overhead-and-the-auto-fanout-contract.md) | Carrier wire overhead in the outer budget, and the auto fanout contract | agent default — pending operator ratification | 2026-12-05 |
+| [0058](0058-the-console-core-is-a-crate-and-its-webkit-free-transport-a-binary.md) | The console core is a crate, and its WebKit-free transport is a binary | agent default — pending operator ratification | 2026-12-05 |
+| [0059](0059-vallum-is-the-protocol-the-vpn-is-a-product.md) | Vallum is the protocol; the VPN is a product | agent default — pending operator ratification | 2026-12-09 |
+| [0060](0060-ssh-enrolment-leaves-the-product.md) | SSH enrolment leaves the product (reverses enrolment half of ADR-0035) | agent default — pending operator ratification | 2026-12-06 |

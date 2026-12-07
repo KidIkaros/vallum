@@ -636,8 +636,7 @@ pub(crate) fn init(args: &InitArgs) -> Result<(), Error> {
     // The modern paths first: a bundle needs `--ship-key`, because it carries
     // a private key the server generated.
     let next = format!(
-        "on the client: sudo vallum setup --remote you@<this-host>\n\
-         \x20  or here:       sudo vallum peer invite laptop   (one-time token)\n\
+        "here:          sudo vallum peer invite laptop   (one-time token)\n\
          \x20  a bundle:      vallum peer add laptop --config {} --ship-key \
          --bundle-out laptop.vallum-bundle",
         args.config.display()

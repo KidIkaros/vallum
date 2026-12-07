@@ -716,12 +716,6 @@ impl Form {
                     masked: false,
                     placeholder: "optional vallum1:... to bind token to one key",
                 },
-                Field {
-                    label: "remote SSH (optional)",
-                    value: String::new(),
-                    masked: false,
-                    placeholder: "user@host or ~/.ssh/config alias — mint on that server",
-                },
             ],
             focus: 0,
             cursor: 0,
@@ -730,34 +724,26 @@ impl Form {
         }
     }
 
-    /// First-contact client onboarding: paste a `vallum1-join:` ticket, or an
-    /// SSH target (`user@host` / config alias) for zero-custody enrolment.
-    /// Both paths keep this device's private key on the device. A desk
-    /// account token (and its desk origin) may ride along with a ticket, so
-    /// a manual join records `[account]` the way the `vallum://` URI does
-    /// (ADR-0046).
+    /// First-contact client onboarding: paste a `vallum1-join:` or `vallum2-join:`
+    /// ticket. This device's private key stays on this device. A desk account
+    /// token (and its desk origin) may ride along with the ticket, so a manual
+    /// join records `[account]` the way the `vallum://` URI does (ADR-0046).
     #[must_use]
     pub fn join_network() -> Self {
         Self {
             title: "Join a network".to_owned(),
             fields: vec![
                 Field {
-                    label: "ticket or user@host",
+                    label: "invite ticket",
                     value: String::new(),
                     masked: false,
-                    placeholder: "vallum1-join:... ticket, or user@vpn.example.com",
-                },
-                Field {
-                    label: "device name (optional)",
-                    value: String::new(),
-                    masked: false,
-                    placeholder: "SSH enrolment only — empty picks hostname",
+                    placeholder: "vallum1-join:... or vallum2-join:... ticket",
                 },
                 Field {
                     label: "account token (optional)",
                     value: String::new(),
                     masked: true,
-                    placeholder: "desk account number (32 or 64 hex) — rides with a ticket only",
+                    placeholder: "desk account number (32 or 64 hex)",
                 },
                 Field {
                     label: "desk endpoint (optional)",

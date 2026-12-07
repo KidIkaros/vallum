@@ -92,7 +92,7 @@ pub fn import(args: &ImportArgs) -> Result<(), Error> {
     if args.allow_shipped_key {
         say!();
         say!("note: this key was generated on the server and travelled in the bundle.");
-        say!("      `vallum setup --remote` and `vallum setup --join` never do that —");
+        say!("      `vallum setup --join` never does that —");
         say!("      the key is generated here and only its public line leaves.");
     }
 

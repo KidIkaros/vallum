@@ -151,7 +151,7 @@ export function NextSteps({
           toast.success((await disableUnits()).message)
           break
         case "CloseEnrolment":
-          toast.success((await closeEnrollment("")).message)
+          toast.success((await closeEnrollment()).message)
           break
         case "SyncHost":
           toast.success((await syncHost()).message)

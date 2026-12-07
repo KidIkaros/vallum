@@ -377,9 +377,6 @@ pub fn finalize_at(socket: &std::path::Path, name: &str) -> Result<Done, String>
 pub fn invite_at(socket: &std::path::Path, fields: &InviteFields) -> Result<Done, String> {
     // Both transports pass here; the gate lives with the write, not the route.
     crate::hostfacts::write_gate(socket)?;
-    if !fields.ssh_target.trim().is_empty() {
-        return actions::invite_remote(fields);
-    }
     let interface = socket
         .file_stem()
         .and_then(|stem| stem.to_str())
@@ -442,7 +439,7 @@ pub fn invite_at(socket: &std::path::Path, fields: &InviteFields) -> Result<Done
             });
             if has_remote_peer && error.contains("public_endpoint") {
                 Err(format!(
-                    "{error}\n\nThis machine is a client connected to a remote server. Enter your server's SSH host in 'Remote server SSH' above to mint the invite on the server."
+                    "{error}\n\nThis machine is a client connected to a remote server. Run `vallum peer invite <name>` on the server to mint an invite."
                 ))
             } else {
                 Err(error)
@@ -452,54 +449,38 @@ pub fn invite_at(socket: &std::path::Path, fields: &InviteFields) -> Result<Done
 }
 
 pub fn join_network_at(console: &Arc<Console>, fields: &JoinFields) -> Result<Done, String> {
-    let mode = fields.mode.trim();
-    let output = if mode == "ssh"
-        || (fields.ticket.trim().is_empty() && !fields.ssh_target.trim().is_empty())
-    {
-        let target = actions::validate_ssh_target(&fields.ssh_target)?;
-        let mut args = vec!["setup-remote", target];
-        let name_trimmed = fields.name.trim();
-        if !name_trimmed.is_empty() {
-            let valid_name = actions::validate_peer_name(name_trimmed)?;
-            args.push(valid_name);
-        }
-        run_ops_with_stdin(&args, None)?
+    let ticket = actions::extract_join_ticket(&fields.ticket)?;
+    // A desk account token rides the same stdin channel as the ticket —
+    // `vallum-ops join` reads it as a second line and exports it for
+    // `vallum join` as VALLUM_ACCOUNT. Env cannot cross sudo/pkexec, and
+    // argv would put the credential in ps.
+    let account = fields.account.trim();
+    let desk = fields.desk.trim();
+    let stdin_payload = if account.is_empty() {
+        ticket.to_owned()
     } else {
-        let ticket = actions::extract_join_ticket(&fields.ticket)?;
-        // A desk account token rides the same stdin channel as the ticket —
-        // `vallum-ops join` reads it as a second line and exports it for
-        // `vallum join` as VALLUM_ACCOUNT. Env cannot cross sudo/pkexec, and
-        // argv would put the credential in ps.
-        let account = fields.account.trim();
-        let desk = fields.desk.trim();
-        let stdin_payload = if account.is_empty() {
-            ticket.to_owned()
+        if !vallum_config::valid_account_token(account) {
+            return Err("the account number is 32 or 64 lowercase hex characters".to_owned());
+        }
+        // Line 3 is the desk origin — `vallum-ops join` re-validates the
+        // charset before re-exporting it, so it is bounded here the same
+        // way (`vallum-ops`: [A-Za-z0-9.:/\[\]_-], no leading dash).
+        if !desk.is_empty()
+            && (desk.starts_with('-')
+                || !desk.chars().all(|c| {
+                    c.is_ascii_alphanumeric()
+                        || matches!(c, '.' | ':' | '/' | '[' | ']' | '_' | '-')
+                }))
+        {
+            return Err("the desk endpoint has characters the ops dispatcher refuses".to_owned());
+        }
+        if desk.is_empty() {
+            format!("{ticket}\n{account}")
         } else {
-            if !vallum_config::valid_account_token(account) {
-                return Err("the account number is 32 or 64 lowercase hex characters".to_owned());
-            }
-            // Line 3 is the desk origin — `vallum-ops join` re-validates the
-            // charset before re-exporting it, so it is bounded here the same
-            // way (`vallum-ops`: [A-Za-z0-9.:/\[\]_-], no leading dash).
-            if !desk.is_empty()
-                && (desk.starts_with('-')
-                    || !desk.chars().all(|c| {
-                        c.is_ascii_alphanumeric()
-                            || matches!(c, '.' | ':' | '/' | '[' | ']' | '_' | '-')
-                    }))
-            {
-                return Err(
-                    "the desk endpoint has characters the ops dispatcher refuses".to_owned(),
-                );
-            }
-            if desk.is_empty() {
-                format!("{ticket}\n{account}")
-            } else {
-                format!("{ticket}\n{account}\n{desk}")
-            }
-        };
-        run_ops_with_stdin(&["join"], Some(&stdin_payload))?
+            format!("{ticket}\n{account}\n{desk}")
+        }
     };
+    let output = run_ops_with_stdin(&["join"], Some(&stdin_payload))?;
     if console.current_socket().is_none() {
         if let Some(found) = discover_socket() {
             select_path(console, found.display().to_string());
@@ -538,35 +519,7 @@ pub fn setup_server_at(console: &Arc<Console>, fields: &ServerSetupFields) -> Re
     })
 }
 
-pub fn close_enrollment_at(
-    socket: Option<&std::path::Path>,
-    ssh_target: &str,
-) -> Result<Done, String> {
-    let target = ssh_target.trim();
-    if !target.is_empty() {
-        let valid_target = actions::validate_ssh_target(target)?;
-        let output = std::process::Command::new("ssh")
-            .args([
-                "-o",
-                "BatchMode=yes",
-                "-o",
-                "ConnectTimeout=10",
-                valid_target,
-                "sudo -n /usr/bin/vallum server enroll --disable",
-            ])
-            .output()
-            .map_err(|e| format!("cannot run ssh to {valid_target}: {e}"))?;
-        if !output.status.success() {
-            return Err(format!(
-                "closing enrollment on `{valid_target}` failed: {}",
-                String::from_utf8_lossy(&output.stderr).trim()
-            ));
-        }
-        return Ok(Done {
-            message: format!("closed UDP 51821 enrollment responder on `{valid_target}`"),
-            command: None,
-        });
-    }
+pub fn close_enrollment_at(socket: Option<&std::path::Path>) -> Result<Done, String> {
     let iface = socket
         .and_then(|s| s.file_stem())
         .and_then(|s| s.to_str())
@@ -709,9 +662,8 @@ pub fn dispatch(
             return answer(setup_server_at(console, &fields)?);
         }
         "close_enrollment" => {
-            let ssh_target = text("sshTarget")?;
             let socket = console.current_socket();
-            return answer(close_enrollment_at(socket.as_deref(), &ssh_target)?);
+            return answer(close_enrollment_at(socket.as_deref())?);
         }
         "qr_frame" => {
             let index = body

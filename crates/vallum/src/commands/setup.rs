@@ -68,7 +68,7 @@ pub struct SetupArgs {
     /// The key never leaves this device, which is the whole point of the file
     /// path - so the device must already have it, and this command says so if
     /// it does not.
-    #[arg(long, value_name = "FILE", conflicts_with_all = ["server", "client", "remote"])]
+    #[arg(long, value_name = "FILE", conflicts_with_all = ["server", "client"])]
     pub client_config: Option<PathBuf>,
 
     /// Do not install the systemd units; place the files and say how to run it.
@@ -88,23 +88,13 @@ pub struct SetupArgs {
     #[arg(long)]
     pub allow_shipped_key: bool,
 
-    /// Enrol this machine against a server over SSH, which needs no bundle and
-    /// never sends this machine's private key anywhere.
-    #[arg(long, value_name = "USER@HOST", conflicts_with_all = ["server", "client", "join", "token"])]
-    pub remote: Option<String>,
-
-    /// The server config to edit when enrolling with `--remote` (for a server
-    /// whose instance is not `vallum0`).
-    #[arg(long, value_name = "FILE", requires = "remote")]
-    pub remote_config: Option<PathBuf>,
-
-    /// Enrol with a single-use token, for machines that cannot SSH to the
-    /// server. Takes the `vallum1-join:…` ticket `vallum peer invite` prints,
-    /// or a bare `host:port` together with --invite-id and --token.
+    /// Enrol with a single-use token. Takes the `vallum1-join:…` or
+    /// `vallum2-join:…` ticket `vallum peer invite` prints, or a bare
+    /// `host:port` together with --invite-id and --token.
     ///
     /// `-` reads the ticket from stdin, which keeps the token it carries out
     /// of `ps` and out of the shell's history.
-    #[arg(long, value_name = "TICKET|HOST:PORT|-", conflicts_with_all = ["server", "client", "remote"])]
+    #[arg(long, value_name = "TICKET|HOST:PORT|-", conflicts_with_all = ["server", "client"])]
     pub join: Option<String>,
 
     /// Enrol with a key this device already generated (`vallum keygen`),
@@ -193,15 +183,48 @@ const DEFAULT_ADDRESS: &str = "10.7.0.1/20";
 /// # Errors
 ///
 /// Whatever the command it dispatches to fails with.
+/// Signpost error when a caller invokes the removed `setup --remote` / `--remote-config` flags.
+#[must_use]
+pub fn removed_remote_signpost(argv: &[String]) -> Option<&'static str> {
+    let mut subcommand_idx = None;
+    for (idx, arg) in argv.iter().enumerate().skip(1) {
+        if arg == "--" {
+            break;
+        }
+        if !arg.starts_with('-') {
+            subcommand_idx = Some(idx);
+            break;
+        }
+    }
+    let idx = subcommand_idx?;
+    if argv[idx] != "setup" {
+        return None;
+    }
+    for arg in &argv[idx + 1..] {
+        if arg == "--" {
+            break;
+        }
+        if arg == "--remote"
+            || arg == "--remote-config"
+            || arg.starts_with("--remote=")
+            || arg.starts_with("--remote-config=")
+        {
+            return Some(
+                "`vallum setup --remote` has been removed (ADR-0060): SSH enrolment crossed trust boundaries by invoking sudo over SSH and pulling a remote config.\n\
+                 Use a one-time invite ticket instead: `vallum peer invite <name>` on the server, then `sudo vallum join <ticket>` on the client.\n\
+                 Operators composing SSH enrolment in their own trust domain can still use the primitives directly: `vallum keygen`, `vallum peer add --public-key-file`, and `vallum setup --client-config`.",
+            );
+        }
+    }
+    None
+}
+
 pub fn setup(args: &SetupArgs) -> Result<(), Error> {
     if args.server {
         return as_server(args);
     }
     if let Some(bundle) = &args.client {
         return as_client(bundle, args.dry_run, false, args.allow_shipped_key);
-    }
-    if let Some(remote) = &args.remote {
-        return as_remote(remote, args);
     }
     if let Some(config) = &args.client_config {
         return as_client_config(config, args);
@@ -232,22 +255,12 @@ enum Role {
 fn as_interactive_client(args: &SetupArgs) -> Result<(), Error> {
     say!();
     say!("How will this client enrol with the server?");
-    say!("  1) Over SSH — generates the key here; nothing secret leaves (recommended)");
-    say!("  2) With a one-time invite token (`vallum peer invite` on the server)");
-    say!("  3) From a .vallum-bundle file (offline / air-gapped)");
+    say!("  1) With a one-time invite ticket (`vallum peer invite` on the server)");
+    say!("  2) From a .vallum-bundle file (offline / air-gapped)");
     say!();
     loop {
-        match prompt("Choose 1, 2, or 3", Some("1"))?.as_str() {
-            "1" | "ssh" | "remote" => {
-                let remote = prompt("The server's SSH target (e.g. you@vpn.example.com)", None)?;
-                if remote.is_empty() {
-                    return Err(Error::Usage(
-                        "give an SSH target like you@vpn.example.com".to_owned(),
-                    ));
-                }
-                return as_remote(&remote, args);
-            }
-            "2" | "token" | "join" => {
+        match prompt("Choose 1 or 2", Some("1"))?.as_str() {
+            "1" | "token" | "join" => {
                 let ticket = prompt(
                     "Paste the join ticket (`vallum1-join:…` from `vallum peer invite`)",
                     None,
@@ -259,8 +272,6 @@ fn as_interactive_client(args: &SetupArgs) -> Result<(), Error> {
                     expect_server: None,
                     server: false,
                     client: None,
-                    remote: None,
-                    remote_config: None,
                     join: Some(ticket.clone()),
                     key: args.key.clone(),
                     suite: args.suite.clone(),
@@ -281,11 +292,11 @@ fn as_interactive_client(args: &SetupArgs) -> Result<(), Error> {
                 };
                 return as_join(&ticket, &joined);
             }
-            "3" | "bundle" => {
+            "2" | "bundle" => {
                 let bundle = ask_bundle()?;
                 return as_client(&bundle, args.dry_run, true, args.allow_shipped_key);
             }
-            other => say!("`{other}` is not one of the three. Type 1, 2, or 3."),
+            other => say!("`{other}` is not one of the two. Type 1 or 2."),
         }
     }
 }
@@ -433,9 +444,9 @@ fn as_server(args: &SetupArgs) -> Result<(), Error> {
     };
     if !add_client {
         say!();
-        say!("Next: enrol a client — on that machine, run");
-        say!("   sudo vallum setup --remote you@<this-host>");
-        say!("or mint a one-time token here with `sudo vallum peer invite <name>`.");
+        say!("Next: mint a one-time invite ticket here with");
+        say!("   sudo vallum peer invite <name>");
+        say!("then on the client, run `sudo vallum join <ticket>`.");
         return Ok(());
     }
 
@@ -822,224 +833,6 @@ fn as_client_config(path: &Path, args: &SetupArgs) -> Result<(), Error> {
     say!("or re-run this with sudo to install it as a service.");
     let _ = args;
     Ok(())
-}
-
-/// Name what actually went wrong when the SSH leg of an enrolment fails.
-///
-/// Three different causes arrive as one exit status, and the old message called
-/// all of them "the server refused the enrolment" - which is wrong twice over:
-/// the server refused nothing, and the causes need different remedies. A sudo
-/// that wants a password, a `vallum` that is not installed, and an ssh
-/// connection that failed are three different problems, and the user can only
-/// fix the one they are actually having.
-/// Quote a value for a POSIX shell.
-///
-/// ssh passes the remote command to the remote's shell, so a value that is
-/// interpolated into that command is shell input. Single quotes make
-/// everything inside literal; the only thing that cannot appear inside them
-/// is a single quote, so one is closed, escaped and reopened.
-fn shell_quote(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "'\\''"))
-}
-
-fn ssh_failure(code: Option<i32>, stderr: &str, remote: &str, name: &str) -> String {
-    let text = stderr.to_ascii_lowercase();
-    let (reason, remedy) = if code == Some(127) || text.contains("command not found") {
-        (
-            "the server has no `vallum` on that user's PATH",
-            "install it there first (the same installer: sudo ./scripts/install.sh), then enrol again".to_owned(),
-        )
-    } else if text.contains("terminal is required")
-        || text.contains("no tty")
-        || text.contains("askpass")
-        || text.contains("a password is required")
-    {
-        (
-            "the server's sudo wants a password, and this command runs with no terminal to ask on",
-            format!(
-                "give that user passwordless sudo for `vallum peer enroll`, or enrol with a \
-                 bundle instead: vallum peer add {name} --ship-key --bundle-out {name}.vallum-bundle"
-            ),
-        )
-    } else if code == Some(255) {
-        (
-            "the ssh connection itself failed",
-            format!("check the login first: ssh {remote} true"),
-        )
-    } else {
-        (
-            "the server refused the enrolment",
-            "the server's own words are below".to_owned(),
-        )
-    };
-    format!(
-        "the enrolment of `{name}` over SSH did not work: {reason}.\n\
-         {remedy}\n\
-         \n   the server said: {stderr}"
-    )
-}
-
-/// Enrol this machine against a server over SSH.
-///
-/// The key is generated here and stays here; only the public line travels, over
-/// the SSH channel the operator already trusts. The server hands back its own
-/// public line and the address it allocated — nothing secret either way.
-fn as_remote(remote: &str, args: &SetupArgs) -> Result<(), Error> {
-    let name = args
-        .name
-        .clone()
-        .or_else(hostname)
-        .unwrap_or_else(|| "client".to_owned());
-    if args.dry_run {
-        say!("would generate a key here and enrol `{name}` on {remote} over SSH");
-        say!("   nothing secret would leave this machine");
-        return Ok(());
-    }
-
-    // Already enrolled here? Then this run is about installing or starting it,
-    // not about enrolling again: a second enrolment would present a new key and
-    // the server would rightly refuse it.
-    if let Some(existing) = existing_enrolment(&name, crate::host::paths::config_dir()) {
-        say!("already enrolled: {}", existing.display());
-        return start_existing(&existing, &name);
-    }
-
-    let seed = crate::entropy::seed();
-    let mint_suite_id = crate::commands::keys::parse_suite(&args.suite)?;
-    let secret = crate::keys::new_secret(mint_suite_id, false, seed);
-    let suite = SdkSuite::from_id(secret.suite).map_err(|error| Error::Suite(error.to_string()))?;
-    let identity = crate::keys::identity(&suite, &secret)?;
-    let public_line = crate::keys::encode_public(secret.suite, &identity.to_peer());
-    say!("generated a key here; the private half does not leave this machine");
-
-    let config_flag = match &args.remote_config {
-        Some(path) => format!(" --config {}", shell_quote(&path.display().to_string())),
-        None => String::new(),
-    };
-    // ssh runs the remote command through the REMOTE'S SHELL, so every value
-    // that goes into it is shell input, not an argument. An unquoted name -
-    // which comes from `--name`, and can be anything - was an injection into
-    // the host being enrolled: `x; id` ran a second command there, and the
-    // config path was the same.
-    let remote_command = format!(
-        "sudo vallum peer enroll {}{config_flag} --public-key-file /dev/stdin --json",
-        shell_quote(&name)
-    );
-    // `VALLUM_SSH_OPTS` is split on whitespace and passed as literal
-    // arguments, never through a shell. `vallum-ops` sets it so the enrolment
-    // it runs cannot prompt or hang; sudo/pkexec reset the caller's
-    // environment, so a user cannot inject flags into the privileged run.
-    // Without these, a direct `vallum setup --remote` — no vallum-ops in the
-    // middle — runs ssh with no options at all, and a host that does not
-    // resolve or a key that needs a passphrase hangs the enrolment on a
-    // prompt nobody is watching. vallum-ops sets the variable itself, so the
-    // defaults only fill the gap the environment leaves.
-    let ssh_opts: Vec<String> = match std::env::var("VALLUM_SSH_OPTS") {
-        Ok(opts) if !opts.trim().is_empty() => opts.split_whitespace().map(String::from).collect(),
-        _ => ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10"]
-            .iter()
-            .map(|flag| flag.to_string())
-            .collect(),
-    };
-    let mut child = std::process::Command::new("ssh")
-        .args(&ssh_opts)
-        // `--` ends ssh's options: a remote that starts with a dash is a
-        // hostname, not an option.
-        .arg("--")
-        .arg(remote)
-        .arg(&remote_command)
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .map_err(|source| Error::IoPath {
-            action: "run ssh",
-            path: PathBuf::from("ssh"),
-            source,
-        })?;
-    if let Some(stdin) = child.stdin.as_mut() {
-        use std::io::Write as _;
-        stdin
-            .write_all(public_line.as_bytes())
-            .map_err(|error| Error::Usage(format!("could not send the public line: {error}")))?;
-    }
-    let output = child
-        .wait_with_output()
-        .map_err(|error| Error::Usage(format!("ssh: {error}")))?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(Error::Precondition(ssh_failure(
-            output.status.code(),
-            stderr.trim(),
-            remote,
-            &name,
-        )));
-    }
-    let report: serde_json::Value = serde_json::from_slice(&output.stdout)
-        .map_err(|error| Error::Usage(format!("the server's answer was not JSON: {error}")))?;
-    let config_text = report
-        .get("config")
-        .and_then(|config| config.as_str())
-        .ok_or_else(|| Error::Usage("the server's answer had no config".to_owned()))?;
-    let address = report
-        .get("address")
-        .and_then(|a| a.as_str())
-        .unwrap_or("?");
-    let endpoint = report
-        .get("endpoint")
-        .and_then(|e| e.as_str())
-        .unwrap_or("?");
-
-    let server_address = report
-        .get("server_address")
-        .and_then(|address| address.as_str());
-    // The server tells us whether the peer was actually applied to the running
-    // daemon. Ignoring that verdict is how a client ends up holding a config
-    // that can never handshake: the enrolment "succeeds", the file is written,
-    // and the failure surfaces 35 seconds later as "no handshake within 35s",
-    // which points at the client rather than at the server.
-    let applied = report.get("applied").and_then(|a| a.as_bool());
-    if applied == Some(false) {
-        return Err(Error::Precondition(
-            "the server accepted the peer but did NOT apply it to the running daemon.\n\
-             Its own report says: applied no. The most common cause is that the\n\
-             server's vallum daemon is not running, or was started with --no-service.\n\
-             On the server: sudo systemctl start vallum@<interface>\n\
-             Then enrol the device again."
-                .to_owned(),
-        ));
-    }
-    // Before anything is written: is this the server the invite named?
-    if let Some(expect) = &args.expect {
-        let server_line = config_text
-            .lines()
-            .find_map(|line| line.trim().strip_prefix("public_key = \""))
-            .and_then(|rest| rest.split('"').next())
-            .ok_or_else(|| {
-                Error::Usage("the answer had no server public line to check".to_owned())
-            })?;
-        let got = crate::keys::fingerprint(server_line);
-        if !got.eq_ignore_ascii_case(expect.trim()) {
-            return Err(Error::Precondition(format!(
-                "this is not the server the invite named.\n\
-                 \x20 expected {}\n\
-                 \x20 answered {}\n\
-                 Nothing was written. If the server was rebuilt, mint a new invite; \
-                 if not, treat this as an attack.",
-                expect.trim(),
-                got
-            )));
-        }
-        say!("   ok    server fingerprint {got}");
-    }
-    place_config(
-        &name,
-        config_text,
-        &secret,
-        address,
-        endpoint,
-        server_address,
-    )
 }
 
 /// The six facts a client config may take from a server's enrolment answer.
@@ -1984,69 +1777,6 @@ fn as_join(server: &str, args: &SetupArgs) -> Result<(), Error> {
     )
 }
 
-/// An already-enrolled config: `<name>.toml` whose `<name>.key` also exists,
-/// checked under the system config directory and the working directory.
-/// Either alone is not an enrolment — a config with a missing key would only
-/// have setup tried again anyway, and a bare key could be anything.
-fn existing_enrolment(name: &str, config_dir: &Path) -> Option<PathBuf> {
-    [
-        config_dir.join(format!("{name}.toml")),
-        PathBuf::from(format!("{name}.toml")),
-    ]
-    .into_iter()
-    .find(|path| path.is_file() && path.with_extension("key").is_file())
-}
-
-/// Finish a machine that is already enrolled: install the service, or say how
-/// to run it.
-fn start_existing(config: &std::path::Path, name: &str) -> Result<(), Error> {
-    let root = nix::unistd::Uid::effective().is_root();
-    let in_etc = config.starts_with(crate::host::paths::config_dir());
-    if root && in_etc {
-        crate::commands::server::install_service(name, false)?;
-        say!("Check it with `vallum doctor`, then watch it with `vallum tui`.");
-        return Ok(());
-    }
-    if root && !in_etc {
-        // The unit reads /etc/vallum/<name>.toml, so move it there.
-        let target = crate::host::paths::config_dir().join(format!("{name}.toml"));
-        let key = config.with_extension("key");
-        let key_target = crate::host::paths::config_dir().join(format!("{name}.key"));
-        if let Some(parent) = target.parent() {
-            std::fs::create_dir_all(parent).map_err(|source| Error::IoPath {
-                action: "create",
-                path: parent.to_path_buf(),
-                source,
-            })?;
-        }
-        std::fs::rename(config, &target).map_err(|source| Error::IoPath {
-            action: "move the config",
-            path: config.to_path_buf(),
-            source,
-        })?;
-        std::fs::rename(&key, &key_target).map_err(|source| Error::IoPath {
-            action: "move the key",
-            path: key,
-            source,
-        })?;
-        // The units drop capabilities, which means root loses CAP_DAC_OVERRIDE
-        // and cannot read a 0600 file owned by anyone else. A file moved in
-        // from a user's directory keeps its owner, so hand it to root.
-        for path in [&target, &key_target] {
-            let _ = std::os::unix::fs::chown(path, Some(0), Some(0));
-        }
-        say!("moved it to {}", target.display());
-        crate::commands::server::install_service(name, false)?;
-        return Ok(());
-    }
-    say!(
-        "Run it with `sudo vallum run --config {}`,",
-        config.display()
-    );
-    say!("or re-run this with sudo to install it as a service.");
-    Ok(())
-}
-
 /// This machine's short hostname, for naming the device on the server.
 fn hostname() -> Option<String> {
     std::fs::read_to_string("/proc/sys/kernel/hostname")
@@ -2075,7 +1805,6 @@ pub fn guidance_text() -> String {
     text.push_str(
         "   sudo vallum setup --client-config laptop.toml   (a config the server wrote)\n",
     );
-    text.push_str("   sudo vallum setup --remote you@<server>        (over SSH instead)\n");
     text.push_str("   sudo vallum join vallum1-join:…                (a one-time token)\n");
     text.push_str("   sudo vallum setup --client <file>.vallum-bundle (a bundle file)\n\n");
     text.push_str("Every one of these keeps this machine's private key here.\n");
@@ -2494,28 +2223,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// An existing `<name>.toml` + `<name>.key` pair means "already enrolled":
-    /// `setup --remote` must not generate a second identity over the first —
-    /// the server still knows the first, and the new one is unknown_peer.
-    #[test]
-    fn an_enrolled_config_and_key_count_as_existing() {
-        let dir = std::env::temp_dir().join(format!("vallum-enrol-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let name = format!("t-{}", std::process::id());
-        let toml = dir.join(format!("{name}.toml"));
-        let key = dir.join(format!("{name}.key"));
-        // Neither half alone is an enrolment.
-        assert!(existing_enrolment(&name, &dir).is_none());
-        std::fs::write(&toml, "[interface]\n").unwrap();
-        assert!(existing_enrolment(&name, &dir).is_none());
-        std::fs::write(&key, "seed").unwrap();
-        assert_eq!(existing_enrolment(&name, &dir), Some(toml));
-        std::fs::remove_file(&key).unwrap();
-        assert!(existing_enrolment(&name, &dir).is_none());
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
     /// The bare `host:port` path has no fingerprint to check, and it used to
     /// say nothing about that.
     #[test]
@@ -2632,35 +2339,6 @@ mod tests {
         assert!(error.contains("not a join link"), "{error}");
     }
 
-    /// A name is shell input, not an argument: it reaches the remote's
-    /// shell through ssh.
-    #[test]
-    fn a_name_is_quoted_for_the_remote_shell() {
-        assert_eq!(shell_quote("laptop"), "'laptop'");
-        assert_eq!(shell_quote("x; id"), "'x; id'");
-        assert_eq!(shell_quote("a b"), "'a b'");
-        // A single quote is the one character that cannot be inside single
-        // quotes, so it is closed, escaped and reopened.
-        assert_eq!(shell_quote("it's"), "'it'\\''s'");
-        assert_eq!(shell_quote("$(id)"), "'$(id)'");
-        assert_eq!(shell_quote("`id`"), "'`id`'");
-    }
-
-    /// The whole command line, as ssh would receive it.
-    #[test]
-    fn the_enrol_command_cannot_carry_a_second_command() {
-        let name = "laptop; rm -rf /tmp/x";
-        let config = format!(" --config {}", shell_quote("/etc/vallum/a b.toml"));
-        let command = format!(
-            "sudo vallum peer enroll {}{config} --public-key-file /dev/stdin --json",
-            shell_quote(name)
-        );
-        // Every value that could end the command is inside single quotes, so
-        // the remote shell sees one command and no more.
-        assert!(command.contains("'laptop; rm -rf /tmp/x'"), "{command}");
-        assert!(command.contains("'/etc/vallum/a b.toml'"), "{command}");
-    }
-
     /// A client config carries the server's public line, and that line is the
     /// trust anchor the operator can check against the server itself.
     #[test]
@@ -2725,58 +2403,49 @@ mod tests {
         );
     }
 
-    /// Three causes, three different remedies. The old message called all of
-    /// them "the server refused the enrolment".
-    #[test]
-    fn the_ssh_failure_names_the_cause_that_actually_applies() {
-        let sudo = ssh_failure(
-            Some(1),
-            "sudo: a terminal is required to read the password",
-            "vpn.example.com",
-            "laptop",
-        );
-        assert!(sudo.contains("sudo wants a password"), "{sudo}");
-
-        let missing = ssh_failure(
-            Some(127),
-            "sudo: vallum: command not found",
-            "vpn.example.com",
-            "laptop",
-        );
-        assert!(
-            missing.contains("no `vallum` on that user's PATH"),
-            "{missing}"
-        );
-
-        let transport = ssh_failure(
-            Some(255),
-            "Host key verification failed.",
-            "vpn.example.com",
-            "laptop",
-        );
-        assert!(
-            transport.contains("ssh connection itself failed"),
-            "{transport}"
-        );
-
-        for message in [sudo, missing, transport] {
-            assert!(
-                message.contains("vpn.example.com") || message.contains("laptop"),
-                "every message names something to act on: {message}"
-            );
-        }
-    }
-
-    /// The guidance is one text, and it leads with the file path.
+    /// The guidance is one text, and it leads with the file path while naming no `--remote`.
     #[test]
     fn the_guidance_leads_with_the_file_path() {
         let text = guidance_text();
         let file = text
             .find("--client-config")
             .expect("the file path is named");
-        let ssh = text.find("--remote").expect("ssh is named");
         let token = text.find("vallum1-join").expect("the token is named");
-        assert!(file < ssh && ssh < token, "the order is the order: {text}");
+        assert!(file < token, "the order is the order: {text}");
+        assert!(
+            !text.contains("--remote"),
+            "SSH enrolment left in R3: {text}"
+        );
+    }
+
+    #[test]
+    fn setup_remote_returns_signpost_error() {
+        let argv = |extra: &[&str]| -> Vec<String> {
+            let mut out = vec!["vallum".to_owned(), "setup".to_owned()];
+            out.extend(extra.iter().map(|s| (*s).to_owned()));
+            out
+        };
+
+        for bad in [
+            &["--remote", "user@vpn.example.com"][..],
+            &["--remote=user@vpn.example.com"][..],
+            &["--remote-config", "/etc/vallum/vallum0.toml"][..],
+            &["--remote-config=/etc/vallum/vallum0.toml"][..],
+        ] {
+            let msg = removed_remote_signpost(&argv(bad))
+                .expect("removed setup --remote flags must emit signpost");
+            assert!(msg.contains("ADR-0060"), "{msg}");
+            assert!(msg.contains("vallum join"), "{msg}");
+            assert!(msg.contains("peer add --public-key-file"), "{msg}");
+        }
+
+        assert!(removed_remote_signpost(&argv(&["--join", "vallum1-join:foo"])).is_none());
+        let join_cmd = vec![
+            "vallum".to_owned(),
+            "join".to_owned(),
+            "--remote".to_owned(),
+        ];
+        assert!(removed_remote_signpost(&join_cmd).is_none());
     }
 
     #[test]

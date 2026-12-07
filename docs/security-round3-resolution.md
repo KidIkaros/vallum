@@ -172,6 +172,8 @@ trip against a real CLI in a container.
 
 ## R3 — SSH enrolment leaves the product (fixes R3-3, and unblocks the funnel)
 
+> **Status: implemented 2026-12-06 (ADR-0060)** — removed `--remote` / `--remote-config` from `SetupArgs` and shell completions and intercepted them at CLI entry (`crates/vallum/src/main.rs` + `setup::removed_remote_signpost`) with a signpost error pointing to `vallum peer invite` / `vallum join` and primitives `keygen`, `peer add --public-key-file`, `setup --client-config`, deleted `as_remote` / `ssh_failure` / `shell_quote`, removed `setup-remote` from `packaging/vallum-ops` and re-signed `packaging/vallum-ops.sig`, removed TUI/console/GUI SSH modes (`validate_ssh_target`, `invite_remote`, `invite_via_ssh`, SSH `close_enrollment` variant, React SSH forms), dropped `ssh` from `scripts/verify-remote.sh`, and recorded ADR-0060 partially superseding ADR-0035.
+
 ### Mechanism
 
 Subtraction, in three places, plus the replacement flow it demands:

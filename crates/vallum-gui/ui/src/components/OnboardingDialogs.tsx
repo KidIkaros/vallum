@@ -20,18 +20,16 @@ import {
   type ServerSetupFields,
 } from "@/lib/actions"
 import {
-  preflight,
   recordAccount,
   recordedAccount,
   takeUriIntent,
   type JoinUriIntent,
   type UriIntent,
-  type Preflight,
 } from "@/lib/bridge"
-import { formatError, nameProblem } from "@/lib/validate"
+import { formatError } from "@/lib/validate"
 
-// First-contact onboarding: join a network as a client (ticket or SSH
-// enrolment) or initialise this machine as a server. These run before any
+// First-contact onboarding: join a network as a client (one-time invite
+// ticket) or initialise this machine as a server. These run before any
 // tunnel exists, so they do not need a selected interface — the backend runs
 // them through the privileged `vallum-ops` dispatcher (sudo -n / pkexec) and
 // never passes an invite ticket on a command line.
@@ -60,72 +58,19 @@ function Field({
   )
 }
 
-function useSshHosts(open: boolean) {
-  const [hosts, setHosts] = useState<NonNullable<Preflight["ssh_hosts"]>>([])
-  useEffect(() => {
-    if (!open) return
-    preflight()
-      .then((facts) => setHosts(facts.ssh_hosts ?? []))
-      .catch(() => setHosts([]))
-  }, [open])
-  return hosts
-}
-
-function HostChips({
-  hosts,
-  active,
-  onPick,
-}: {
-  hosts: NonNullable<Preflight["ssh_hosts"]>
-  active: string
-  onPick: (alias: string) => void
-}) {
-  if (hosts.length === 0) return null
-  return (
-    <div className="mt-1 flex flex-wrap gap-1">
-      {hosts.map((host) => (
-        <button
-          key={host.alias}
-          type="button"
-          title={host.hostname !== host.alias ? `${host.user ? `${host.user}@` : ""}${host.hostname}` : undefined}
-          onClick={() => onPick(host.alias)}
-          className={`cursor-pointer rounded border px-2 py-0.5 font-mono text-[11px] transition-colors ${
-            active === host.alias
-              ? "border-signal/60 bg-signal/15 text-signal font-semibold"
-              : "border-border/60 bg-background/40 text-muted-foreground hover:border-signal/40 hover:text-foreground"
-          }`}
-        >
-          {host.alias}
-        </button>
-      ))}
-    </div>
-  )
-}
-
-/** Join an existing network: paste a `vallum1-join:` ticket, or enrol over
- *  SSH against the server. Both paths keep the private key on this device. */
+/** Join an existing network: paste a `vallum1-join:` or `vallum2-join:` ticket.
+ *  This device generates and keeps its private key locally. */
 export function JoinNetworkDialog({ blocked }: { blocked?: string }) {
   const [open, setOpen] = useState(false)
   const [busy, setBusy] = useState(false)
   const [fields, setFields] = useState<JoinFields>({
-    mode: "ticket",
     ticket: "",
-    ssh_target: "",
-    name: "",
   })
   const [touched, setTouched] = useState(false)
-  const hosts = useSshHosts(open)
 
-  const ticketMode = fields.mode !== "ssh"
-  const ticketOk = fields.ticket.includes("vallum1-join:")
-  const sshProblem =
-    fields.ssh_target.trim() === ""
-      ? "enter user@host or pick a saved SSH host"
-      : fields.ssh_target.trim().startsWith("-")
-        ? "host must not start with -"
-        : null
-  const nameProblem_ = fields.name.trim() === "" ? null : nameProblem(fields.name)
-  const valid = ticketMode ? ticketOk : sshProblem === null && nameProblem_ === null
+  const ticketOk =
+    fields.ticket.includes("vallum1-join:") || fields.ticket.includes("vallum2-join:")
+  const valid = ticketOk
 
   return (
     <Dialog
@@ -133,7 +78,7 @@ export function JoinNetworkDialog({ blocked }: { blocked?: string }) {
       onOpenChange={(next) => {
         setOpen(next)
         if (!next) {
-          setFields({ mode: "ticket", ticket: "", ssh_target: "", name: "" })
+          setFields({ ticket: "" })
           setTouched(false)
         }
       }}
@@ -162,89 +107,29 @@ export function JoinNetworkDialog({ blocked }: { blocked?: string }) {
               .then((done) => {
                 toast.success(done.message)
                 setOpen(false)
-                setFields({ mode: "ticket", ticket: "", ssh_target: "", name: "" })
+                setFields({ ticket: "" })
                 setTouched(false)
               })
               .catch((error) => toast.error(formatError(error), { duration: 10000 }))
               .finally(() => setBusy(false))
           }}
         >
-          <div className="border-border/70 bg-background/50 inline-flex w-fit rounded-lg border p-0.5 text-xs">
-            {(
-              [
-                ["ticket", "Invite ticket"],
-                ["ssh", "SSH enrolment"],
-              ] as const
-            ).map(([id, label]) => (
-              <button
-                key={id}
-                type="button"
-                aria-pressed={ticketMode === (id === "ticket")}
-                onClick={() => setFields((f) => ({ ...f, mode: id }))}
-                className={`min-h-0 cursor-pointer rounded-md px-3 py-1 font-medium transition-colors ${
-                  ticketMode === (id === "ticket")
-                    ? "bg-secondary text-foreground"
-                    : "text-muted-foreground hover:text-foreground"
-                }`}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-
-          {ticketMode ? (
-            <Field
-              label="invite ticket"
-              hint="paste the `vallum1-join:…` ticket — the whole `sudo vallum join …` line works too"
-              error={touched && !ticketOk ? "paste a `vallum1-join:` ticket" : null}
-            >
-              <Textarea
-                id="join-ticket"
-                value={fields.ticket}
-                onChange={(e) => setFields((f) => ({ ...f, ticket: e.target.value }))}
-                placeholder="vallum1-join:vpn.example.com:51821/name/id/token/fp"
-                rows={3}
-                autoFocus
-                className="font-mono text-xs"
-                aria-invalid={touched && !ticketOk}
-              />
-            </Field>
-          ) : (
-            <>
-              <Field
-                label="server SSH host"
-                hint="user@host or an alias from your ~/.ssh/config — enrols this device over SSH"
-                error={touched ? sshProblem : null}
-              >
-                <Input
-                  id="join-ssh-target"
-                  value={fields.ssh_target}
-                  onChange={(e) => setFields((f) => ({ ...f, ssh_target: e.target.value }))}
-                  placeholder="user@vpn.example.com"
-                  autoFocus
-                  aria-invalid={touched && sshProblem !== null}
-                />
-                <HostChips
-                  hosts={hosts}
-                  active={fields.ssh_target}
-                  onPick={(alias) => setFields((f) => ({ ...f, ssh_target: alias }))}
-                />
-              </Field>
-              <Field
-                label="device name (optional)"
-                hint="the peer name this device joins as — empty picks the hostname"
-                error={touched ? nameProblem_ : null}
-              >
-                <Input
-                  value={fields.name}
-                  onChange={(e) => setFields((f) => ({ ...f, name: e.target.value }))}
-                  placeholder="laptop"
-                  maxLength={15}
-                  aria-invalid={touched && nameProblem_ !== null}
-                />
-              </Field>
-            </>
-          )}
+          <Field
+            label="invite ticket"
+            hint="paste the `vallum1-join:…` or `vallum2-join:…` ticket — the whole `sudo vallum join …` line works too"
+            error={touched && !ticketOk ? "paste a `vallum1-join:` or `vallum2-join:` ticket" : null}
+          >
+            <Textarea
+              id="join-ticket"
+              value={fields.ticket}
+              onChange={(e) => setFields({ ticket: e.target.value })}
+              placeholder="vallum1-join:vpn.example.com:51821/name/id/token/fp"
+              rows={3}
+              autoFocus
+              className="font-mono text-xs"
+              aria-invalid={touched && !ticketOk}
+            />
+          </Field>
 
           <DialogFooter showCloseButton>
             <Button type="submit" size="sm" disabled={!valid || busy}>
@@ -526,10 +411,7 @@ export function JoinUriBridge() {
             onClick={() => {
               setBusy(true)
               joinNetwork({
-                mode: "ticket",
                 ticket: join.ticket,
-                ssh_target: "",
-                name: "",
                 account: join.account,
                 desk: join.desk,
               })
