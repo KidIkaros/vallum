@@ -7,7 +7,7 @@
 use std::net::IpAddr;
 
 use vallum_config::Config;
-use vallum_core::Prefix;
+use vallum_protocol::Prefix;
 
 /// Returns `true` when `ip` is a private/link-local LAN resolver address
 /// (RFC 1918 / RFC 3927 / RFC 4193 / fe80::/10).

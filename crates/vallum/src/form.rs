@@ -13,7 +13,7 @@
 
 use std::net::{SocketAddr, ToSocketAddrs};
 
-use vallum_tunnel::Prefix;
+use vallum_protocol::tunnel::Prefix;
 
 use crate::keys;
 

@@ -18,7 +18,7 @@ use clap::Args;
 use std::path::Path;
 
 use ipnet::IpNet;
-use vallum_crypto_sdk::SdkSuite;
+use vallum_protocol::Suite;
 
 use crate::commands::import::ImportArgs;
 use crate::commands::server::InitArgs;
@@ -1619,7 +1619,7 @@ fn join_identity(
             crate::keys::new_secret(suite_id, false, crate::entropy::seed())
         }
     };
-    let suite = SdkSuite::from_id(secret.suite).map_err(|error| Error::Suite(error.to_string()))?;
+    let suite = Suite::from_id(secret.suite).map_err(|error| Error::Suite(error.to_string()))?;
     let identity = crate::keys::identity(&suite, &secret)?;
     let public_line = crate::keys::encode_public(secret.suite, &identity.to_peer());
     Ok((secret, public_line))

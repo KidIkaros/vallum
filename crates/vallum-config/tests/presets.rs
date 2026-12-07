@@ -107,7 +107,7 @@ fn every_documented_preset_is_the_named_preset_it_claims_to_be() {
         // parsed, and every parameter is one the library accepts.
         let machines: Vec<_> = peer.shaping.iter().map(ShapingSpec::machine).collect();
         assert_eq!(machines.len(), peer.shaping.len());
-        let shaper = vallum_core::Shaper::new(machines);
+        let shaper = vallum_protocol::sans_io::core::Shaper::new(machines);
         assert!(
             shaper.wake_after().is_some(),
             "preset `{}` installs nothing time-driven, so it hides less than it claims",

@@ -14,7 +14,7 @@
 //! other's.
 
 use qrcode::{EcLevel, QrCode};
-use vallum_crypto::CryptoSuite;
+use vallum_protocol::sans_io::crypto::CryptoSuite;
 
 const HEADER: &str = "VALLUM1";
 const MAX_FRAMES: usize = 16;
@@ -47,7 +47,7 @@ pub struct Grid {
 /// If even the smallest chunk cannot be encoded, or the frame count exceeds
 /// the bound — the caller falls back to the `.vallum-bundle` file.
 pub fn encode(data: &str) -> Result<Frames, String> {
-    let suite = vallum_crypto_sdk::SdkSuite::tri_hybrid();
+    let suite = vallum_protocol::Suite::TriHybrid;
     let hash = suite.hash(b"vallum/bundle/v1", data.as_bytes());
     let hash = crate::keys::hex_encode(&hash[..8]);
     for chunk_size in [320usize, 240, 180, 500, 700, 900] {

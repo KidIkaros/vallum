@@ -60,8 +60,8 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
-use vallum_core::identity::{PeerIdentity, StaticIdentity};
-use vallum_crypto::{CryptoSuite, KemPublicKey, SharedSecret, SignPublicKey};
+use vallum_protocol::sans_io::core::identity::{PeerIdentity, StaticIdentity, PUBLIC_LINE_TAG};
+use vallum_protocol::sans_io::crypto::{CryptoSuite, SharedSecret, SignPublicKey};
 
 use crate::error::Error;
 
@@ -69,7 +69,7 @@ use crate::error::Error;
 pub const KEY_FILE_VERSION: u32 = 1;
 
 /// The tag on a public-key line.
-pub const PUBLIC_TAG: &str = "vallum1";
+pub const PUBLIC_TAG: &str = PUBLIC_LINE_TAG;
 
 /// A suite's operator-facing name, for generated comments and log lines.
 #[must_use]
@@ -80,6 +80,7 @@ pub fn describe_suite(suite_id: u16) -> &'static str {
         0x0003 => "x25519+sntrup761+ml-kem-768",
         0x0004 => "x25519+sntrup761+hqc-128",
         0x0006 => "x25519+sntrup761+hqc-128+dual-kdf",
+        0x0007 => "decaf448+sntrup761+hqc-128+dual-kdf",
         _ => "unknown",
     }
 }
@@ -431,11 +432,7 @@ pub fn permission_warning(path: &Path) -> Option<String> {
 /// Encode a peer's public identity as one pasteable line.
 #[must_use]
 pub fn encode_public(suite_id: u16, identity: &PeerIdentity) -> String {
-    let kem = hex_encode(identity.kem().as_bytes());
-    let signing = identity
-        .signing()
-        .map_or_else(|| "-".to_owned(), |pk| hex_encode(pk.as_bytes()));
-    format!("{PUBLIC_TAG}:{suite_id:04x}:{kem}:{signing}")
+    identity.to_public_line(suite_id)
 }
 
 /// A public line, and the suite it names.
@@ -450,51 +447,8 @@ pub type DecodedPublic = (u16, PeerIdentity);
 ///
 /// If the tag, the field count, the suite, or either key is wrong.
 pub fn decode_public(text: &str) -> Result<DecodedPublic, Error> {
-    // Every field is hex, and hex contains no whitespace, so removing it cannot
-    // change the meaning of a well-formed line — it can only rescue one that was
-    // wrapped by an editor.
-    let compact: String = text.chars().filter(|c| !c.is_whitespace()).collect();
-    let text = compact.as_str();
-    let fields: Vec<&str> = text.split(':').collect();
-    if fields.len() != 4 {
-        return Err(key_error(
-            "public key line has the wrong number of fields",
-            format!(
-                "expected `{PUBLIC_TAG}:<suite>:<kem>:<signing|->`, found {} fields",
-                fields.len()
-            ),
-        ));
-    }
-    if fields[0] != PUBLIC_TAG {
-        return Err(key_error(
-            "public key line has the wrong tag",
-            format!("expected `{PUBLIC_TAG}`, found `{}`", fields[0]),
-        ));
-    }
-    let suite = u16::from_str_radix(fields[1], 16)
-        .map_err(|why| key_error("public key suite field is not hex", why.to_string()))?;
-    let kem_bytes =
-        hex_decode(fields[2]).map_err(|why| key_error("public key KEM field is not hex", why))?;
-    if kem_bytes.is_empty() {
-        return Err(key_error("public key KEM field is empty", "no key bytes"));
-    }
-    let identity = if fields[3] == "-" {
-        PeerIdentity::kem_only(KemPublicKey::new(kem_bytes))
-    } else {
-        let signing_bytes = hex_decode(fields[3])
-            .map_err(|why| key_error("public key signing field is not hex", why))?;
-        if signing_bytes.is_empty() {
-            return Err(key_error(
-                "public key signing field is empty",
-                "no key bytes",
-            ));
-        }
-        PeerIdentity::with_signing(
-            KemPublicKey::new(kem_bytes),
-            SignPublicKey::new(signing_bytes),
-        )
-    };
-    Ok((suite, identity))
+    PeerIdentity::from_public_line(text)
+        .map_err(|why| key_error("invalid public key line", why.to_string()))
 }
 
 /// Resolve the signing key an issuer reference names.
@@ -551,7 +505,7 @@ pub fn fingerprint(public_line: &str) -> String {
     // Any suite object would do — every suite hashes with SHA3-256 — but the
     // always-compiled, feature-gate-free one is the honest choice for a
     // fingerprint that must not depend on build flags.
-    let suite = vallum_crypto_sdk::SdkSuite::x25519_sntrup761();
+    let suite = vallum_protocol::Suite::X25519Sntrup761;
     let hash = suite.hash(b"vallum/peer/fingerprint/v1", public_line.as_bytes());
     hex_encode(&hash[..6])
 }
@@ -595,6 +549,7 @@ mod tests {
     #![allow(clippy::expect_used, clippy::unwrap_used)]
 
     use super::*;
+    use vallum_protocol::sans_io::crypto::KemPublicKey;
 
     #[test]
     fn hex_round_trips_and_rejects_junk() {

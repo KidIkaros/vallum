@@ -637,7 +637,7 @@ mod tests {
         assert!(validate_peer_name("too-long-peer-name").is_err());
 
         let secret = keys::new_secret(3, false, [7u8; 32]);
-        let suite = vallum_crypto_sdk::SdkSuite::from_id(secret.suite).unwrap();
+        let suite = vallum_protocol::Suite::from_id(secret.suite).unwrap();
         let id = keys::identity(&suite, &secret).unwrap();
         let valid_pub = keys::encode_public(secret.suite, &id.to_peer());
         assert!(validate_public_key(&valid_pub).is_ok());
@@ -736,7 +736,7 @@ mod tests {
         };
 
         let secret = keys::new_secret(3, false, [8u8; 32]);
-        let suite = vallum_crypto_sdk::SdkSuite::from_id(secret.suite).unwrap();
+        let suite = vallum_protocol::Suite::from_id(secret.suite).unwrap();
         let id = keys::identity(&suite, &secret).unwrap();
         let publine = keys::encode_public(secret.suite, &id.to_peer());
 

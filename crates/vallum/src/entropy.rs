@@ -10,7 +10,7 @@
 //! predictable key — so the process stops rather than handing the transport a
 //! constant.
 
-use vallum_tunnel::Randomness;
+use vallum_protocol::tunnel::Randomness;
 
 /// The operating system's random source.
 #[derive(Debug, Clone, Copy, Default)]

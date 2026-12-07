@@ -4,7 +4,7 @@
 //!
 //! Reuses `vallum-core`'s 3-message hybrid-PQ handshake and committing AEAD data
 //! plane (`Sender` / `Receiver`) over an outer TCP or TLS 1.3 stream carrier
-//! (`vallum_tunnel::stream`) without opening `/dev/net/tun` or requiring root /
+//! (`vallum_protocol::carrier::stream`) without opening `/dev/net/tun` or requiring root /
 //! `CAP_NET_ADMIN`.
 //!
 //! Because outbound connections at the server are dialed via native OS TCP
@@ -21,15 +21,15 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use rustls::{ClientConnection, ServerConnection};
-use vallum_core::data::{establish, Receiver, Sender};
-use vallum_core::handshake::{
+use vallum_protocol::carrier::stream::{frame, FrameReader};
+use vallum_protocol::sans_io::core::data::{establish, Receiver, Sender};
+use vallum_protocol::sans_io::core::handshake::{
     initiator_hello, initiator_process_resp, responder_process_conf, responder_process_init,
 };
-use vallum_core::identity::{PeerIdentity, StaticIdentity};
-use vallum_core::Role;
-use vallum_crypto::CryptoSuite;
-use vallum_crypto_sdk::SdkSuite;
-use vallum_tunnel::stream::{frame, FrameReader};
+use vallum_protocol::sans_io::core::identity::{PeerIdentity, StaticIdentity};
+use vallum_protocol::sans_io::core::Role;
+use vallum_protocol::sans_io::crypto::CryptoSuite;
+use vallum_protocol::Suite;
 
 use crate::clock::{SystemClock, TimeSource};
 use crate::tls_quic::{build_tls_configs, server_name_for};
@@ -57,7 +57,7 @@ const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(20);
 /// Outer stream carrier for `vallum forward`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConduitCarrierKind {
-    /// Raw TCP with 2-byte length-prefixed framing (`vallum_tunnel::stream`).
+    /// Raw TCP with 2-byte length-prefixed framing (`vallum_protocol::carrier::stream`).
     Tcp,
     /// Outer TLS 1.3 tunnel via `rustls` wrapping the length-prefixed stream.
     Tls,
@@ -157,7 +157,7 @@ fn random_u32() -> Result<u32, Error> {
 }
 
 fn suite_from_id(suite_id: u16) -> Result<Arc<dyn CryptoSuite>, Error> {
-    let suite = SdkSuite::from_id(suite_id)
+    let suite = Suite::from_id(suite_id)
         .map_err(|e| Error::Suite(format!("suite 0x{suite_id:04x}: {e}")))?;
     Ok(Arc::new(suite))
 }

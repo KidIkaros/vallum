@@ -25,10 +25,10 @@ use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use vallum_core::identity::{PeerIdentity, StaticIdentity};
-use vallum_crypto::KemPublicKey;
-use vallum_crypto::{CryptoSuite, SharedSecret};
-use vallum_tunnel::{Device, PeerConfig};
+use vallum_protocol::sans_io::core::identity::{PeerIdentity, StaticIdentity};
+use vallum_protocol::sans_io::crypto::KemPublicKey;
+use vallum_protocol::sans_io::crypto::{CryptoSuite, SharedSecret};
+use vallum_protocol::tunnel::{Device, PeerConfig};
 
 use crate::run::{Input, Shutdown};
 use crate::uapi::errno::{EADDRINUSE, EADDRNOTAVAIL, EEXIST, EINVAL, ENOENT, EPERM, ETIMEDOUT};
@@ -83,7 +83,7 @@ pub struct ControlContext {
     /// The kernel interface name.
     pub interface: String,
     /// The interface addresses.
-    pub addresses: Vec<vallum_tunnel::Prefix>,
+    pub addresses: Vec<vallum_protocol::tunnel::Prefix>,
     /// The bound address, for the configured carrier.
     pub listen: SocketAddr,
     /// The transport, so a rebind binds the same one.
@@ -621,7 +621,10 @@ fn snapshot(device: &Device, context: &ControlContext) -> uapi::DeviceState {
         private_key_path: context.private_key_path.display().to_string(),
         public_key: device.public_key().as_bytes().to_vec(),
         public_line: crate::keys::encode_public(device.suite_id(), &device.identity().to_peer()),
-        fingerprint: vallum_core::peer_hint(&*context.suite, device.public_key()),
+        fingerprint: vallum_protocol::sans_io::core::peer_hint(
+            &*context.suite,
+            device.public_key(),
+        ),
         listen: context.listen,
         carrier: context.carrier,
         control: context
@@ -701,7 +704,7 @@ fn apply(device: &mut Device, context: &mut ControlContext, set: Set) -> Result<
         // then filled, and the FIRST refusal returned - so one bad peer left
         // the daemon with no peers at all, and the reply said "failed" while
         // the tunnel had lost every peer it had.
-        let previous: Vec<vallum_tunnel::PeerConfig> =
+        let previous: Vec<vallum_protocol::tunnel::PeerConfig> =
             device.peers().map(|(_, config)| config.clone()).collect();
         device.remove_all_peers();
         for peer in set.peers {
@@ -760,7 +763,7 @@ fn apply_peer(device: &mut Device, update: uapi::Peer, expected_key_len: usize) 
     };
     if update.remove {
         if let Some(id) = existing {
-            device.remove_peer(id);
+            device.remove_peer(id).map_err(|_| ENOENT)?;
         }
         return Ok(());
     }
@@ -805,27 +808,31 @@ fn apply_peer(device: &mut Device, update: uapi::Peer, expected_key_len: usize) 
     // syncconf changes nothing.
     if let Some(previous) = &update.previous_public_key {
         if previous.is_empty() {
-            device.finalize_identity(id);
+            device.finalize_identity(id).map_err(|_| ENOENT)?;
         } else {
             let new = PeerIdentity::kem_only(KemPublicKey::new(public_key.to_vec()));
-            device.rotate_identity(id, new);
+            device.rotate_identity(id, new).map_err(|_| ENOENT)?;
         }
     }
 
     if let Some(name) = update.name {
-        device.set_name(id, name);
+        device.set_name(id, name).map_err(|_| ENOENT)?;
     }
     if let Some(endpoint) = update.endpoint {
-        device.set_endpoint(id, endpoint);
+        device.set_endpoint(id, endpoint).map_err(|_| ENOENT)?;
     }
     if let Some(keepalive) = update.keepalive {
-        device.set_keepalive(
-            id,
-            (keepalive > 0).then(|| Duration::from_secs(u64::from(keepalive))),
-        );
+        device
+            .set_persistent_keepalive(
+                id,
+                (keepalive > 0).then(|| Duration::from_secs(u64::from(keepalive))),
+            )
+            .map_err(|_| ENOENT)?;
     }
     if let Some(psk) = update.preshared_key {
-        device.set_preshared_key(id, psk.map(SharedSecret::new));
+        device
+            .set_preshared_key(id, psk.map(SharedSecret::new))
+            .map_err(|_| ENOENT)?;
     }
     if update.replace_allowed_ips {
         device
@@ -844,7 +851,7 @@ fn apply_peer(device: &mut Device, update: uapi::Peer, expected_key_len: usize) 
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicBool, AtomicUsize};
-    use vallum_tunnel::Randomness;
+    use vallum_protocol::tunnel::Randomness;
 
     struct ZeroRng;
     impl Randomness for ZeroRng {
@@ -879,7 +886,7 @@ mod tests {
 
     #[test]
     fn a_set_adds_a_peer_and_get_reports_it() {
-        let suite: Arc<dyn CryptoSuite> = Arc::new(vallum_crypto_sdk::SdkSuite::tri_hybrid());
+        let suite: Arc<dyn CryptoSuite> = Arc::new(vallum_protocol::Suite::TriHybrid);
         let me = StaticIdentity::generate(&*suite, &[0x01; 32]).expect("identity");
         let peer = StaticIdentity::generate(&*suite, &[0x02; 32]).expect("identity");
         let mut rng = ZeroRng;
@@ -904,7 +911,7 @@ mod tests {
         // The bug: `replace_peers` wiped the table and then filled it, and
         // the first refusal returned - so one bad peer left the daemon with
         // NO peers, while the reply said the set had failed.
-        let suite: Arc<dyn CryptoSuite> = Arc::new(vallum_crypto_sdk::SdkSuite::tri_hybrid());
+        let suite: Arc<dyn CryptoSuite> = Arc::new(vallum_protocol::Suite::TriHybrid);
         let me = StaticIdentity::generate(&*suite, &[0x01; 32]).expect("identity");
         let peer = StaticIdentity::generate(&*suite, &[0x02; 32]).expect("identity");
         let mut rng = ZeroRng;
@@ -945,7 +952,7 @@ mod tests {
         // ADR-0048's read role made real: a `vallum`-group member connects but
         // is not the socket owner — `get` answers the snapshot with keys
         // elided, `set` and `stop` are refused rather than answered.
-        let suite: Arc<dyn CryptoSuite> = Arc::new(vallum_crypto_sdk::SdkSuite::tri_hybrid());
+        let suite: Arc<dyn CryptoSuite> = Arc::new(vallum_protocol::Suite::TriHybrid);
         let me = StaticIdentity::generate(&*suite, &[0x01; 32]).expect("identity");
         let peer = StaticIdentity::generate(&*suite, &[0x02; 32]).expect("identity");
         let mut rng = ZeroRng;
@@ -996,7 +1003,7 @@ mod tests {
     fn a_runtime_key_change_is_reported_as_the_key_in_use() {
         // The bug: the device got the new identity and the context kept the
         // old seed, so `get` answered with a key that was not in use.
-        let suite: Arc<dyn CryptoSuite> = Arc::new(vallum_crypto_sdk::SdkSuite::tri_hybrid());
+        let suite: Arc<dyn CryptoSuite> = Arc::new(vallum_protocol::Suite::TriHybrid);
         let me = StaticIdentity::generate(&*suite, &[0x01; 32]).expect("identity");
         let mut rng = ZeroRng;
         let mut device =
@@ -1023,7 +1030,7 @@ mod tests {
 
     #[test]
     fn a_remove_marks_the_peer_gone() {
-        let suite: Arc<dyn CryptoSuite> = Arc::new(vallum_crypto_sdk::SdkSuite::tri_hybrid());
+        let suite: Arc<dyn CryptoSuite> = Arc::new(vallum_protocol::Suite::TriHybrid);
         let me = StaticIdentity::generate(&*suite, &[0x03; 32]).expect("identity");
         let peer = StaticIdentity::generate(&*suite, &[0x04; 32]).expect("identity");
         let mut rng = ZeroRng;
@@ -1046,7 +1053,7 @@ mod tests {
 
     #[test]
     fn a_listen_port_change_rebinds_the_socket() {
-        let suite: Arc<dyn CryptoSuite> = Arc::new(vallum_crypto_sdk::SdkSuite::tri_hybrid());
+        let suite: Arc<dyn CryptoSuite> = Arc::new(vallum_protocol::Suite::TriHybrid);
         let me = StaticIdentity::generate(&*suite, &[0x07; 32]).expect("identity");
         let mut rng = ZeroRng;
         let mut device =
@@ -1062,7 +1069,7 @@ mod tests {
 
     #[test]
     fn an_update_only_peer_that_is_absent_is_enoent() {
-        let suite: Arc<dyn CryptoSuite> = Arc::new(vallum_crypto_sdk::SdkSuite::tri_hybrid());
+        let suite: Arc<dyn CryptoSuite> = Arc::new(vallum_protocol::Suite::TriHybrid);
         let me = StaticIdentity::generate(&*suite, &[0x05; 32]).expect("identity");
         let peer = StaticIdentity::generate(&*suite, &[0x06; 32]).expect("identity");
         let mut rng = ZeroRng;
@@ -1084,7 +1091,7 @@ mod tests {
     /// like an ordinary syncconf — no remove-then-add, no replacement row.
     #[test]
     fn a_rotation_apply_swaps_the_identity_and_opens_a_window() {
-        let suite: Arc<dyn CryptoSuite> = Arc::new(vallum_crypto_sdk::SdkSuite::tri_hybrid());
+        let suite: Arc<dyn CryptoSuite> = Arc::new(vallum_protocol::Suite::TriHybrid);
         let me = StaticIdentity::generate(&*suite, &[0x11; 32]).expect("identity");
         let old = StaticIdentity::generate(&*suite, &[0x12; 32]).expect("identity");
         let new = StaticIdentity::generate(&*suite, &[0x13; 32]).expect("identity");
@@ -1133,7 +1140,7 @@ mod tests {
     /// rotation sent twice installs once, and the row keeps one window.
     #[test]
     fn re_applying_a_rotation_leaves_the_row_unchanged() {
-        let suite: Arc<dyn CryptoSuite> = Arc::new(vallum_crypto_sdk::SdkSuite::tri_hybrid());
+        let suite: Arc<dyn CryptoSuite> = Arc::new(vallum_protocol::Suite::TriHybrid);
         let me = StaticIdentity::generate(&*suite, &[0x14; 32]).expect("identity");
         let old = StaticIdentity::generate(&*suite, &[0x15; 32]).expect("identity");
         let new = StaticIdentity::generate(&*suite, &[0x16; 32]).expect("identity");
@@ -1173,7 +1180,7 @@ mod tests {
     /// peer again.
     #[test]
     fn a_finalize_apply_closes_the_window() {
-        let suite: Arc<dyn CryptoSuite> = Arc::new(vallum_crypto_sdk::SdkSuite::tri_hybrid());
+        let suite: Arc<dyn CryptoSuite> = Arc::new(vallum_protocol::Suite::TriHybrid);
         let me = StaticIdentity::generate(&*suite, &[0x17; 32]).expect("identity");
         let old = StaticIdentity::generate(&*suite, &[0x18; 32]).expect("identity");
         let new = StaticIdentity::generate(&*suite, &[0x19; 32]).expect("identity");
@@ -1216,7 +1223,7 @@ mod tests {
     /// window, instead of failing `update_only` or building a peerless window.
     #[test]
     fn a_rotation_update_can_arrive_at_a_cold_daemon() {
-        let suite: Arc<dyn CryptoSuite> = Arc::new(vallum_crypto_sdk::SdkSuite::tri_hybrid());
+        let suite: Arc<dyn CryptoSuite> = Arc::new(vallum_protocol::Suite::TriHybrid);
         let me = StaticIdentity::generate(&*suite, &[0x1a; 32]).expect("identity");
         let old = StaticIdentity::generate(&*suite, &[0x1b; 32]).expect("identity");
         let new = StaticIdentity::generate(&*suite, &[0x1c; 32]).expect("identity");

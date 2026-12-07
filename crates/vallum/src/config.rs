@@ -4,7 +4,7 @@
 //!
 //! TOML, because an operator edits this by hand and a VPN's config should not
 //! require a parser to read. Everything is validated here and nowhere else, and
-//! the peer table is handed to [`vallum_tunnel::Device`] to apply *its* rules —
+//! the peer table is handed to [`vallum_protocol::tunnel::Device`] to apply *its* rules —
 //! overlap, duplicate identity — rather than re-implementing them, so there is
 //! one definition of an ambiguous routing table.
 //!
@@ -37,9 +37,11 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use vallum_core::identity::{IdentityDocument, PeerIdentity, StaticIdentity, Validity};
-use vallum_crypto::{CryptoSuite, SharedSecret};
-use vallum_tunnel::{PeerConfig, Prefix};
+use vallum_protocol::sans_io::core::identity::{
+    IdentityDocument, PeerIdentity, StaticIdentity, Validity,
+};
+use vallum_protocol::sans_io::crypto::{CryptoSuite, SharedSecret};
+use vallum_protocol::tunnel::{PeerConfig, Prefix};
 
 pub use vallum_config::{
     Carrier, Config, ConfigError, Interface, Log, PeerEntry, Quick, ShapingSpec,
@@ -49,7 +51,7 @@ use crate::error::Error;
 use crate::keys::{self, SecretFile};
 use crate::logging::Level;
 use crate::tun::{DATA_OVERHEAD, DEFAULT_MTU, MIN_MTU};
-use vallum_tunnel::segment::MAX_OUTER_DATAGRAM;
+use vallum_protocol::carrier::segment::MAX_OUTER_DATAGRAM;
 
 /// The port a Vallum daemon listens on unless told otherwise. The same number
 /// WireGuard chose, so a firewall rule is memorable rather than arbitrary.
@@ -68,7 +70,7 @@ pub const DEFAULT_OUTER_MTU: u16 = 1500;
 pub const IPV6_MIN_MTU: u16 = 1280;
 
 /// A configuration that has been checked, with a key file read and a peer table
-/// that [`vallum_tunnel::Device`] will accept.
+/// that [`vallum_protocol::tunnel::Device`] will accept.
 pub struct Resolved {
     /// The interface name, or `None` to let the kernel pick.
     pub interface_name: Option<String>,
@@ -891,7 +893,7 @@ fn now_unix() -> u64 {
 fn resolve_peer_identity(
     entry: &vallum_config::PeerEntry,
     suite: &dyn CryptoSuite,
-    issuer: Option<&vallum_crypto::SignPublicKey>,
+    issuer: Option<&vallum_protocol::sans_io::crypto::SignPublicKey>,
     now: u64,
     path: &Path,
     where_: &dyn Fn() -> String,
@@ -921,7 +923,7 @@ fn resolve_identity(
     identity_file: Option<&Path>,
     label: &str,
     suite: &dyn CryptoSuite,
-    issuer: Option<&vallum_crypto::SignPublicKey>,
+    issuer: Option<&vallum_protocol::sans_io::crypto::SignPublicKey>,
     now: u64,
     path: &Path,
     where_: &dyn Fn() -> String,
@@ -1009,7 +1011,7 @@ pub fn resolve_key_path(config_path: &Path, declared: &Path) -> PathBuf {
 #[allow(clippy::expect_used, clippy::unwrap_used)]
 mod tests {
     use super::*;
-    use vallum_crypto::SharedSecret;
+    use vallum_protocol::sans_io::crypto::SharedSecret;
 
     /// The privacy contract the whole logging layer leans on: `Resolved`'s
     /// `Debug` lists field names an operator can see and relies on
@@ -1018,8 +1020,8 @@ mod tests {
     /// log line is a finding, not a style issue.
     #[test]
     fn resolved_debug_never_carries_key_material() {
-        let suite: std::sync::Arc<dyn vallum_crypto::CryptoSuite> =
-            std::sync::Arc::new(vallum_crypto_sdk::SdkSuite::tri_hybrid());
+        let suite: std::sync::Arc<dyn vallum_protocol::sans_io::crypto::CryptoSuite> =
+            std::sync::Arc::new(vallum_protocol::Suite::TriHybrid);
         let seed = [0xABu8; 32];
         let resolved = Resolved {
             interface_name: Some("vallum0".to_owned()),

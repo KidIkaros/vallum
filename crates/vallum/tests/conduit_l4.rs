@@ -15,8 +15,9 @@ use vallum::conduit::{
     ConduitCarrierKind, ConduitClientConfig, ConduitServerConfig, RunningConduitClient,
     RunningConduitServer,
 };
-use vallum_core::identity::StaticIdentity;
-use vallum_crypto_sdk::{SdkSuite, SUITE_POST_LATTICE};
+use vallum_protocol::sans_io::core::identity::StaticIdentity;
+use vallum_protocol::sans_io::crypto_sdk::SUITE_POST_LATTICE;
+use vallum_protocol::Suite;
 
 fn spawn_echo_server() -> (SocketAddr, Arc<AtomicBool>, thread::JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind echo server");
@@ -60,7 +61,7 @@ fn spawn_echo_server() -> (SocketAddr, Arc<AtomicBool>, thread::JoinHandle<()>) 
 
 #[test]
 fn l4_port_forward_suite_0004_over_tls_multiplexed_and_large_payload() {
-    let suite = SdkSuite::post_lattice();
+    let suite = Suite::PostLattice;
     let server_id = Arc::new(StaticIdentity::generate(&suite, &[0x11u8; 32]).unwrap());
     let client_id = Arc::new(StaticIdentity::generate(&suite, &[0x22u8; 32]).unwrap());
 
@@ -124,7 +125,7 @@ fn l4_port_forward_suite_0004_over_tls_multiplexed_and_large_payload() {
 
 #[test]
 fn l4_socks5_suite_0004_over_tcp_and_allowlist_refusal() {
-    let suite = SdkSuite::post_lattice();
+    let suite = Suite::PostLattice;
     let server_id = Arc::new(StaticIdentity::generate(&suite, &[0x31u8; 32]).unwrap());
     let client_id = Arc::new(StaticIdentity::generate(&suite, &[0x42u8; 32]).unwrap());
 
@@ -203,7 +204,7 @@ fn l4_socks5_suite_0004_over_tcp_and_allowlist_refusal() {
 
 #[test]
 fn l4_rejects_mismatched_peer_key() {
-    let suite = SdkSuite::post_lattice();
+    let suite = Suite::PostLattice;
     let server_id = Arc::new(StaticIdentity::generate(&suite, &[0x51u8; 32]).unwrap());
     let client_id = Arc::new(StaticIdentity::generate(&suite, &[0x62u8; 32]).unwrap());
     let wrong_peer = StaticIdentity::generate(&suite, &[0x99u8; 32])

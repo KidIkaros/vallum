@@ -19,5 +19,4 @@ serde_json = "1"
 toml_edit = "0.25"
 
 [dev-dependencies]
-vallum-core.workspace = true
-vallum-crypto.workspace = true
+vallum-protocol = { workspace = true, default-features = false }

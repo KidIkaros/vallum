@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 use clap::{Args, Subcommand};
 use ipnet::IpNet;
 use serde::Serialize;
-use vallum_crypto_sdk::SdkSuite;
+use vallum_protocol::Suite;
 
 use crate::config::Config;
 use crate::{control, entropy, hostnet, keys, Error};
@@ -774,8 +774,7 @@ pub(crate) fn enroll_port(config: &vallum_config::Config) -> Result<u16, Error> 
 fn ensure_key(path: &Path, dry_run: bool, mint_suite: &str) -> Result<(String, bool), Error> {
     if path.exists() {
         let file = keys::load_secret(path)?;
-        let suite =
-            SdkSuite::from_id(file.suite).map_err(|error| Error::Suite(error.to_string()))?;
+        let suite = Suite::from_id(file.suite).map_err(|error| Error::Suite(error.to_string()))?;
         let identity = keys::identity(&suite, &file)?;
         return Ok((keys::encode_public(file.suite, &identity.to_peer()), false));
     }
@@ -783,8 +782,8 @@ fn ensure_key(path: &Path, dry_run: bool, mint_suite: &str) -> Result<(String, b
         return Ok(("(would generate a key)".to_owned(), true));
     }
     let suite_id = crate::commands::keys::parse_suite(mint_suite)?;
-    let suite = SdkSuite::from_id(suite_id)
-        .map_err(|e| Error::Suite(format!("suite `{mint_suite}`: {e}")))?;
+    let suite =
+        Suite::from_id(suite_id).map_err(|e| Error::Suite(format!("suite `{mint_suite}`: {e}")))?;
     let file = keys::new_secret(suite_id, false, entropy::seed());
     keys::save_secret(path, &file)?;
     let identity = keys::identity(&suite, &file)?;

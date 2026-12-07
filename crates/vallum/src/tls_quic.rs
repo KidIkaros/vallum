@@ -27,7 +27,7 @@ use rustls::{
     ClientConfig, ClientConnection, DigitallySignedStruct, ServerConfig, ServerConnection,
     SignatureScheme,
 };
-use vallum_tunnel::stream::{frame, FrameReader};
+use vallum_protocol::carrier::stream::{frame, FrameReader};
 
 use crate::net::{bind_udp_socket, dial, listen_socket, wake_addr, DatagramSocket, CARRIER_QUEUE};
 

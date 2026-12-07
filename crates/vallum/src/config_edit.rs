@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 
 use ipnet::IpNet;
 use toml_edit::{Array, ArrayOfTables, DocumentMut, Item, Table, Value};
-use vallum_core::identity::{IdentityDocument, Validity};
+use vallum_protocol::sans_io::core::identity::{IdentityDocument, Validity};
 
 use crate::Error;
 

@@ -30,7 +30,7 @@
 use std::fmt;
 use std::io;
 
-use vallum_tunnel::segment::MAX_OUTER_DATAGRAM;
+use vallum_protocol::carrier::segment::MAX_OUTER_DATAGRAM;
 
 /// The default inner MTU. See the module docs for the arithmetic.
 pub const DEFAULT_MTU: u16 = 1380;
@@ -46,7 +46,7 @@ pub const MIN_MTU: u16 = 576;
 /// `HEADER_LEN(8) + 4 + COUNTER(8) + 4 + PAYLOAD_LEN(2) + tag(32)`: the fixed
 /// header, the counter TLV, the ciphertext TLV, the authenticated length prefix
 /// inside the AEAD, and the tag. The tag is the one term a suite supplies, which
-/// is why [`vallum_tunnel::segment`] caps the *datagram* rather than trusting this
+/// is why [`vallum_protocol::carrier::segment`] caps the *datagram* rather than trusting this
 /// number: a padded or larger-tagged message that overruns the budget is fragmented
 /// instead of put on the wire too big.
 pub const DATA_OVERHEAD: usize = 58;
@@ -100,7 +100,7 @@ pub struct InterfaceSpec {
     /// command at all. Both families may be present: a dual-stack tunnel names
     /// one of each, and every address is assigned over netlink after the device
     /// exists.
-    pub addresses: Vec<vallum_tunnel::Prefix>,
+    pub addresses: Vec<vallum_protocol::tunnel::Prefix>,
     /// The inner MTU.
     pub mtu: u16,
 }
@@ -223,7 +223,7 @@ mod platform {
     /// Pure, so the layout is testable without `CAP_NET_ADMIN`: both bugs this
     /// gate found were here — the family and flags were hard-coded to IPv6, and
     /// `IFA_ADDRESS` was missing, which the v4 kernel rejects with `ERANGE`.
-    fn address_request(net: &vallum_tunnel::Prefix, index: u32) -> Vec<u8> {
+    fn address_request(net: &vallum_protocol::tunnel::Prefix, index: u32) -> Vec<u8> {
         use netlink_packet_core::{
             NetlinkHeader, NetlinkMessage, NetlinkPayload, NLM_F_ACK, NLM_F_CREATE, NLM_F_EXCL,
             NLM_F_REQUEST,
@@ -291,7 +291,7 @@ mod platform {
     /// normal prefix they are the same address, and the v4 kernel path requires
     /// the second (`ERANGE` otherwise). `IFA_F_NODAD` is set for IPv6 only —
     /// see the comment on `flags` below.
-    fn assign_address(name: &str, net: &vallum_tunnel::Prefix) -> io::Result<()> {
+    fn assign_address(name: &str, net: &vallum_protocol::tunnel::Prefix) -> io::Result<()> {
         use netlink_packet_core::{NetlinkMessage, NetlinkPayload};
         use netlink_packet_route::RouteNetlinkMessage;
         use netlink_sys::{protocols::NETLINK_ROUTE, Socket};
@@ -546,11 +546,11 @@ pub mod mock {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::DATA_OVERHEAD;
-    use vallum_core::keys::COUNTER_SIZE;
-    use vallum_core::wire::{FIELD_HEADER_LEN, HEADER_LEN};
-    use vallum_core::PAYLOAD_LEN_SIZE;
-    use vallum_crypto::CryptoSuite;
-    use vallum_crypto_sdk::SdkSuite;
+    use vallum_protocol::sans_io::core::keys::COUNTER_SIZE;
+    use vallum_protocol::sans_io::core::wire::{FIELD_HEADER_LEN, HEADER_LEN};
+    use vallum_protocol::sans_io::core::PAYLOAD_LEN_SIZE;
+    use vallum_protocol::sans_io::crypto::CryptoSuite;
+    use vallum_protocol::Suite;
 
     #[test]
     fn the_data_overhead_is_the_protocols_own_arithmetic() {
@@ -560,7 +560,7 @@ mod tests {
         // constant must equal that sum for every shipped suite, so a change to
         // the tag size or counter width cannot drift silently.
         for id in [0x0001u16, 0x0002, 0x0003] {
-            let Ok(suite) = SdkSuite::from_id(id) else {
+            let Ok(suite) = Suite::from_id(id) else {
                 continue;
             };
             let expected = HEADER_LEN

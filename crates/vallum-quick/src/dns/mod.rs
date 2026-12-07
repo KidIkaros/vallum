@@ -14,7 +14,7 @@ use std::thread;
 use std::time::Duration;
 
 use vallum_config::Config;
-use vallum_core::Prefix;
+use vallum_protocol::Prefix;
 
 /// Which DNS mechanism this host actually has.
 ///

@@ -38,9 +38,9 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
-use vallum_core::cookie::{CookieSecret, COOKIE_ROTATION_SECONDS, COOKIE_SIZE};
-use vallum_crypto::{frame, CryptoSuite, KemPublicKey, KemRole};
-use vallum_crypto_sdk::SdkSuite;
+use vallum_protocol::sans_io::core::cookie::{CookieSecret, COOKIE_ROTATION_SECONDS, COOKIE_SIZE};
+use vallum_protocol::sans_io::crypto::{frame, CryptoSuite, KemPublicKey, KemRole};
+use vallum_protocol::Suite;
 
 use crate::error::Error;
 use crate::keys::write_private;
@@ -64,9 +64,9 @@ const MAX_OFFERS: usize = 4;
 /// first; SHA3-only post-lattice remains the compatibility posture; tri-hybrid
 /// is the legacy-interop floor — VEN2 clients know nothing else.
 const SERVER_CEREMONY_SUITES: &[u16] = &[
-    vallum_crypto_sdk::SUITE_POST_LATTICE_DUAL,
-    vallum_crypto_sdk::SUITE_POST_LATTICE,
-    vallum_crypto_sdk::SUITE_TRI_HYBRID,
+    vallum_protocol::sans_io::crypto_sdk::SUITE_POST_LATTICE_DUAL,
+    vallum_protocol::sans_io::crypto_sdk::SUITE_POST_LATTICE,
+    vallum_protocol::sans_io::crypto_sdk::SUITE_TRI_HYBRID,
 ];
 
 /// The suite a ceremony will run: the client's first offer when usable (its
@@ -129,15 +129,15 @@ const INVITE_VERSION: u32 = 2;
 /// `0x0004`, with `0x0003` as the legacy floor). Cookie MACs and a few tests
 /// only need a deterministic KDF/MAC flavor, so they use this tri-hybrid
 /// fallback through `suite_by_id` when no negotiated suite exists yet.
-fn suite() -> SdkSuite {
-    SdkSuite::tri_hybrid()
+fn suite() -> Suite {
+    Suite::TriHybrid
 }
 
 /// Resolve the ceremony suite the negotiation settled on. Falls back to
 /// tri-hybrid primitives for suite-independent operations (cookie MACs) where
 /// the suite id only selects a KDF/MAC flavor.
-fn suite_by_id(id: u16) -> SdkSuite {
-    SdkSuite::from_id(id).unwrap_or_else(|_| SdkSuite::tri_hybrid())
+fn suite_by_id(id: u16) -> Suite {
+    Suite::from_id(id).unwrap_or(Suite::TriHybrid)
 }
 
 fn unix_now() -> u64 {
@@ -470,7 +470,7 @@ fn reply_key(
 }
 
 /// Combine the suite's per-leg secrets into one, as the handshake does.
-fn combine_legs(legs: &[vallum_crypto::SharedSecret]) -> Vec<u8> {
+fn combine_legs(legs: &[vallum_protocol::sans_io::crypto::SharedSecret]) -> Vec<u8> {
     let parts: Vec<&[u8]> = legs.iter().map(|leg| leg.as_bytes() as &[u8]).collect();
     frame(&parts)
 }
@@ -640,7 +640,7 @@ pub fn parse_hello(datagram: &[u8]) -> Option<Hello> {
         list
     } else {
         // VEN2 knows exactly one ceremony suite (ADR-0052).
-        vec![vallum_crypto_sdk::SUITE_TRI_HYBRID]
+        vec![vallum_protocol::sans_io::crypto_sdk::SUITE_TRI_HYBRID]
     };
     let id = crate::keys::hex_encode(datagram.get(offset..offset + ID_LEN)?);
     offset += ID_LEN;
@@ -847,7 +847,7 @@ pub fn open_reply(
     token: &Token,
     invite_id: &str,
     client_nonce: &[u8; NONCE_LEN],
-    ephemeral_sk: &vallum_crypto::KemSecretKey,
+    ephemeral_sk: &vallum_protocol::sans_io::crypto::KemSecretKey,
     datagram: &[u8],
 ) -> Option<(String, String)> {
     open_reply_suite(
@@ -867,7 +867,7 @@ pub fn open_reply_suite(
     token: &Token,
     invite_id: &str,
     client_nonce: &[u8; NONCE_LEN],
-    ephemeral_sk: &vallum_crypto::KemSecretKey,
+    ephemeral_sk: &vallum_protocol::sans_io::crypto::KemSecretKey,
     datagram: &[u8],
     ceremony_suite: u16,
 ) -> Option<(String, String)> {
@@ -1625,9 +1625,9 @@ pub fn join(
     // entirely, and the legacy VEN2 path takes over — see the fallback note
     // below for what that costs and what defends it.
     let offers: &[u16] = &[
-        vallum_crypto_sdk::SUITE_POST_LATTICE_DUAL,
-        vallum_crypto_sdk::SUITE_POST_LATTICE,
-        vallum_crypto_sdk::SUITE_TRI_HYBRID,
+        vallum_protocol::sans_io::crypto_sdk::SUITE_POST_LATTICE_DUAL,
+        vallum_protocol::sans_io::crypto_sdk::SUITE_POST_LATTICE,
+        vallum_protocol::sans_io::crypto_sdk::SUITE_TRI_HYBRID,
     ];
     match join_exchange(server, token, &invite_id, public_line, offers, true)? {
         JoinOutcome::Enrolled(report) => Ok(report),
@@ -1644,8 +1644,9 @@ pub fn join(
             let server_declared_v3 = suites_hint
                 .map(bitmask_suites)
                 .map(|suites| {
-                    suites.contains(&vallum_crypto_sdk::SUITE_POST_LATTICE_DUAL)
-                        || suites.contains(&vallum_crypto_sdk::SUITE_POST_LATTICE)
+                    suites.contains(&vallum_protocol::sans_io::crypto_sdk::SUITE_POST_LATTICE_DUAL)
+                        || suites
+                            .contains(&vallum_protocol::sans_io::crypto_sdk::SUITE_POST_LATTICE)
                 })
                 .unwrap_or(false);
             if server_declared_v3 {
@@ -1695,7 +1696,7 @@ fn join_exchange(
     let mut ceremony_suite = if v3 {
         offers[0]
     } else {
-        vallum_crypto_sdk::SUITE_TRI_HYBRID
+        vallum_protocol::sans_io::crypto_sdk::SUITE_TRI_HYBRID
     };
     let mut ephemeral = suite_by_id(ceremony_suite)
         .kem_keygen(&crate::entropy::seed(), KemRole::Ephemeral)
@@ -1962,9 +1963,9 @@ pub fn join_via_front(
     // server always fronts VEN3, and an operator advanced enough to front the
     // ceremony controls both ends (ADR-0052).
     let offers: &[u16] = &[
-        vallum_crypto_sdk::SUITE_POST_LATTICE_DUAL,
-        vallum_crypto_sdk::SUITE_POST_LATTICE,
-        vallum_crypto_sdk::SUITE_TRI_HYBRID,
+        vallum_protocol::sans_io::crypto_sdk::SUITE_POST_LATTICE_DUAL,
+        vallum_protocol::sans_io::crypto_sdk::SUITE_POST_LATTICE,
+        vallum_protocol::sans_io::crypto_sdk::SUITE_TRI_HYBRID,
     ];
     let client_nonce = server_nonce();
     let mut ceremony_suite = offers[0];
@@ -2078,9 +2079,9 @@ mod tests {
     fn ven3_roundtrip_recovers_the_offer_list() {
         let token = Token::generate();
         let offers = [
-            vallum_crypto_sdk::SUITE_POST_LATTICE_DUAL,
-            vallum_crypto_sdk::SUITE_POST_LATTICE,
-            vallum_crypto_sdk::SUITE_TRI_HYBRID,
+            vallum_protocol::sans_io::crypto_sdk::SUITE_POST_LATTICE_DUAL,
+            vallum_protocol::sans_io::crypto_sdk::SUITE_POST_LATTICE,
+            vallum_protocol::sans_io::crypto_sdk::SUITE_TRI_HYBRID,
         ];
         let datagram = v3_hello(&token, &offers);
         let hello = parse_hello(&datagram).expect("a v3 hello parses");
@@ -2103,7 +2104,10 @@ mod tests {
         .unwrap();
         let hello = parse_hello(&datagram).expect("a v2 hello parses");
         assert!(!hello.v3);
-        assert_eq!(hello.offers, vec![vallum_crypto_sdk::SUITE_TRI_HYBRID]);
+        assert_eq!(
+            hello.offers,
+            vec![vallum_protocol::sans_io::crypto_sdk::SUITE_TRI_HYBRID]
+        );
     }
 
     #[test]
@@ -2114,9 +2118,9 @@ mod tests {
         // server drops instead of negotiating down.
         let token = Token::generate();
         let offers = [
-            vallum_crypto_sdk::SUITE_POST_LATTICE_DUAL,
-            vallum_crypto_sdk::SUITE_POST_LATTICE,
-            vallum_crypto_sdk::SUITE_TRI_HYBRID,
+            vallum_protocol::sans_io::crypto_sdk::SUITE_POST_LATTICE_DUAL,
+            vallum_protocol::sans_io::crypto_sdk::SUITE_POST_LATTICE,
+            vallum_protocol::sans_io::crypto_sdk::SUITE_TRI_HYBRID,
         ];
         let mut datagram = v3_hello(&token, &offers);
         // The first offer's high byte sits at offset 6 (magic+type+flags) + 1
@@ -2131,9 +2135,9 @@ mod tests {
 
     #[test]
     fn negotiate_suite_prefers_the_clients_first_usable_offer() {
-        let dual = vallum_crypto_sdk::SUITE_POST_LATTICE_DUAL;
-        let post = vallum_crypto_sdk::SUITE_POST_LATTICE;
-        let tri = vallum_crypto_sdk::SUITE_TRI_HYBRID;
+        let dual = vallum_protocol::sans_io::crypto_sdk::SUITE_POST_LATTICE_DUAL;
+        let post = vallum_protocol::sans_io::crypto_sdk::SUITE_POST_LATTICE;
+        let tri = vallum_protocol::sans_io::crypto_sdk::SUITE_TRI_HYBRID;
         // First offer supported: zero-extra-round-trips case.
         assert_eq!(negotiate_suite(&[dual, post, tri]), (true, Some(dual)));
         assert_eq!(negotiate_suite(&[post, tri]), (true, Some(post)));
@@ -2147,10 +2151,10 @@ mod tests {
     #[test]
     fn suite_reject_roundtrips_and_authenticates() {
         let token = Token::generate();
-        let offers = [vallum_crypto_sdk::SUITE_POST_LATTICE];
+        let offers = [vallum_protocol::sans_io::crypto_sdk::SUITE_POST_LATTICE];
         let datagram = v3_hello(&token, &offers);
         let hello = parse_hello(&datagram).unwrap();
-        let suites = [vallum_crypto_sdk::SUITE_TRI_HYBRID];
+        let suites = [vallum_protocol::sans_io::crypto_sdk::SUITE_TRI_HYBRID];
         let reject = encode_suite_reject(&token, &hello, &suites).unwrap();
         assert_eq!(parse_suite_reject(&token, &reject), Some(suites.to_vec()));
 
@@ -2198,7 +2202,7 @@ mod tests {
         // The server's declared capability includes dual post-lattice — the bit the
         // fallback defense reads.
         assert!(bitmask_suites(server_ceremony_bitmask())
-            .contains(&vallum_crypto_sdk::SUITE_POST_LATTICE_DUAL));
+            .contains(&vallum_protocol::sans_io::crypto_sdk::SUITE_POST_LATTICE_DUAL));
 
         // A v2 ticket with a zero mask is nonsense, not a parse error shaped
         // like one.
@@ -2212,9 +2216,9 @@ mod tests {
     #[test]
     fn suite_bitmask_roundtrips_the_registry_low_bits() {
         let suites = [
-            vallum_crypto_sdk::SUITE_TRI_HYBRID,
-            vallum_crypto_sdk::SUITE_POST_LATTICE,
-            vallum_crypto_sdk::SUITE_POST_LATTICE_DUAL,
+            vallum_protocol::sans_io::crypto_sdk::SUITE_TRI_HYBRID,
+            vallum_protocol::sans_io::crypto_sdk::SUITE_POST_LATTICE,
+            vallum_protocol::sans_io::crypto_sdk::SUITE_POST_LATTICE_DUAL,
         ];
         let mask = suite_bitmask(&suites);
         assert_eq!(mask, 0b101100);
@@ -2438,7 +2442,11 @@ mod tests {
         let hello =
             encode_hello(&invite.id, &nonce(3), pk.as_bytes(), "line", None, &token).unwrap();
         let parsed = parse_hello(&hello).unwrap();
-        let (ct, shared) = ephemeral_answer(&parsed, vallum_crypto_sdk::SUITE_TRI_HYBRID).unwrap();
+        let (ct, shared) = ephemeral_answer(
+            &parsed,
+            vallum_protocol::sans_io::crypto_sdk::SUITE_TRI_HYBRID,
+        )
+        .unwrap();
         let reply = encode_reply(&token, &parsed, &ct, &shared, &nonce(4), "ok", "{}").unwrap();
 
         // The same reply under a different invite id must not open: the id is
@@ -2459,7 +2467,11 @@ mod tests {
         let hello =
             encode_hello(&invite.id, &nonce(5), pk.as_bytes(), "line", None, &token).unwrap();
         let parsed = parse_hello(&hello).unwrap();
-        let (ct, shared) = ephemeral_answer(&parsed, vallum_crypto_sdk::SUITE_TRI_HYBRID).unwrap();
+        let (ct, shared) = ephemeral_answer(
+            &parsed,
+            vallum_protocol::sans_io::crypto_sdk::SUITE_TRI_HYBRID,
+        )
+        .unwrap();
         let reply = encode_reply(&token, &parsed, &ct, &shared, &nonce(6), "ok", "secret").unwrap();
         assert!(open_reply(&token, &invite.id, &nonce(5), &sk, &reply).is_some());
 

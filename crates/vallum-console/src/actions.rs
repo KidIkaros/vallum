@@ -1667,17 +1667,15 @@ mod config_tests {
         let path = dir.join("vallum0.toml");
         let old = vallum::keys::encode_public(
             0x0003,
-            &vallum_core::PeerIdentity::kem_only(vallum_crypto::KemPublicKey::new(vec![
-                0xab;
-                1190
-            ])),
+            &vallum_protocol::sans_io::core::PeerIdentity::kem_only(
+                vallum_protocol::sans_io::crypto::KemPublicKey::new(vec![0xab; 1190]),
+            ),
         );
         let new = vallum::keys::encode_public(
             0x0003,
-            &vallum_core::PeerIdentity::kem_only(vallum_crypto::KemPublicKey::new(vec![
-                0xcd;
-                1190
-            ])),
+            &vallum_protocol::sans_io::core::PeerIdentity::kem_only(
+                vallum_protocol::sans_io::crypto::KemPublicKey::new(vec![0xcd; 1190]),
+            ),
         );
         // A peer and NO control socket: the apply cannot reach a daemon.
         std::fs::write(
@@ -1718,17 +1716,15 @@ public_key = "{old}"
         let path = dir.join("vallum0.toml");
         let old = vallum::keys::encode_public(
             0x0003,
-            &vallum_core::PeerIdentity::kem_only(vallum_crypto::KemPublicKey::new(vec![
-                0xab;
-                1190
-            ])),
+            &vallum_protocol::sans_io::core::PeerIdentity::kem_only(
+                vallum_protocol::sans_io::crypto::KemPublicKey::new(vec![0xab; 1190]),
+            ),
         );
         let new = vallum::keys::encode_public(
             0x0003,
-            &vallum_core::PeerIdentity::kem_only(vallum_crypto::KemPublicKey::new(vec![
-                0xcd;
-                1190
-            ])),
+            &vallum_protocol::sans_io::core::PeerIdentity::kem_only(
+                vallum_protocol::sans_io::crypto::KemPublicKey::new(vec![0xcd; 1190]),
+            ),
         );
         std::fs::write(
             &path,

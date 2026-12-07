@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 
 use clap::Args;
-use vallum_crypto_sdk::SdkSuite;
+use vallum_protocol::Suite;
 
 use crate::config::{Config, ResolveConfig};
 use crate::control;
@@ -317,7 +317,7 @@ pub fn doctor(args: &DoctorArgs, allow_insecure_key: bool) -> Result<(), Error> 
             .peers
             .iter()
             .filter(|peer| !peer.previous_identities().is_empty())
-            .map(vallum_tunnel::PeerConfig::name)
+            .map(vallum_protocol::tunnel::PeerConfig::name)
             .collect();
         if !rotating.is_empty() {
             checks.push(Check::new(
@@ -497,7 +497,7 @@ fn check_path_probe(resolved: &crate::config::Resolved) -> (Check, Option<bool>)
     let endpoints: Vec<std::net::SocketAddr> = resolved
         .peers
         .iter()
-        .filter_map(vallum_tunnel::PeerConfig::endpoint)
+        .filter_map(vallum_protocol::tunnel::PeerConfig::endpoint)
         .collect();
     probe_endpoints(
         resolved.carrier,
@@ -598,7 +598,7 @@ fn check_config(
 ) -> Result<(crate::config::Resolved, PathBuf), Error> {
     let config = Config::load(path)?;
     let suite_id = config.suite_id(path)?;
-    let suite = SdkSuite::from_id(suite_id)
+    let suite = Suite::from_id(suite_id)
         .map_err(|e| Error::Suite(format!("suite 0x{suite_id:04x}: {e}")))?;
     let resolved = config.resolve_with(path, &suite, allow_insecure_key)?;
     let key_path = crate::config::resolve_key_path(path, &config.interface.private_key);
@@ -2565,7 +2565,7 @@ mod tests {
 
         // A real peer key: the suite's public key is 2374 bytes, and a stub
         // is refused by the resolver before the warning is ever reached.
-        let suite = super::SdkSuite::from_id(0x0003).expect("the suite");
+        let suite = super::Suite::from_id(0x0003).expect("the suite");
         let secret = crate::keys::new_secret(0x0003, false, crate::entropy::seed());
         let identity = crate::keys::identity(&suite, &secret).expect("an identity");
         let peer_line = crate::keys::encode_public(0x0003, &identity.to_peer());

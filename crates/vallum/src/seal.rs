@@ -16,7 +16,7 @@
 //! Randomness and nonce are parameters so the composition is testable with exact
 //! vectors; callers pass CSPRNG bytes (`entropy::seed()`), never reused per key.
 
-use vallum_crypto::{CryptoSuite, KemPublicKey, KemSecretKey, SharedSecret};
+use vallum_protocol::sans_io::crypto::{CryptoSuite, KemPublicKey, KemSecretKey, SharedSecret};
 
 use crate::keys::{hex_decode, hex_encode};
 
@@ -42,7 +42,7 @@ fn seal_key<S: CryptoSuite + ?Sized>(
     aad: &[u8],
 ) -> Result<[u8; 32], String> {
     let mut key = [0u8; 32];
-    vallum_crypto::derive_combined_key(suite, aad, legs, SEAL_INFO, &mut key)
+    vallum_protocol::sans_io::crypto::derive_combined_key(suite, aad, legs, SEAL_INFO, &mut key)
         .map_err(|error| format!("seal kdf: {error}"))?;
     Ok(key)
 }
@@ -63,7 +63,7 @@ pub fn seal_ticket<S: CryptoSuite + ?Sized>(
         .map_err(|error| format!("seal encaps: {error}"))?;
     let mut key = seal_key(suite, &encapsulation.shared_secrets, aad)?;
     let ct = suite.aead_seal(&key, nonce, aad, ticket);
-    vallum_crypto::scrub(&mut key);
+    vallum_protocol::sans_io::crypto::scrub(&mut key);
     let ct = ct.map_err(|error| format!("seal aead: {error}"))?;
     Ok(SealedTicket {
         kem_ct: encapsulation.ciphertext.as_bytes().to_vec(),
@@ -85,7 +85,7 @@ pub fn open_ticket<S: CryptoSuite + ?Sized>(
         .map_err(|error| format!("open decaps: {error}"))?;
     let mut key = seal_key(suite, &legs, aad)?;
     let opened = suite.aead_open(&key, &sealed.nonce, aad, &sealed.ct);
-    vallum_crypto::scrub(&mut key);
+    vallum_protocol::sans_io::crypto::scrub(&mut key);
     opened.map_err(|error| format!("open aead: {error}"))
 }
 
@@ -125,11 +125,11 @@ impl SealedTicket {
 #[allow(clippy::expect_used)]
 mod tests {
     use super::*;
-    use vallum_crypto::KemRole;
-    use vallum_crypto_sdk::SdkSuite;
+    use vallum_protocol::sans_io::crypto::KemRole;
+    use vallum_protocol::Suite;
 
-    fn suite() -> SdkSuite {
-        SdkSuite::tri_hybrid()
+    fn suite() -> Suite {
+        Suite::TriHybrid
     }
 
     fn device_keypair(seed: &[u8; 32]) -> (KemPublicKey, KemSecretKey) {

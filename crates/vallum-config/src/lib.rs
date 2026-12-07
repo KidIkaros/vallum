@@ -12,7 +12,7 @@
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
-use vallum_core::shaping::Machine;
+use vallum_protocol::sans_io::core::shaping::Machine;
 
 mod migrate;
 mod preset;
@@ -1610,19 +1610,24 @@ cap = 4
 
         // A plain floor is armed for its own interval; the noisy one is armed for
         // the shortest of its drawn intervals, which is what the transport uses.
-        let shaper = vallum_core::Shaper::new(vec![machines[2].clone()]);
+        let shaper = vallum_protocol::sans_io::core::Shaper::new(vec![machines[2].clone()]);
         assert_eq!(shaper.wake_after(), Some(1000));
-        let shaper = vallum_core::Shaper::new(vec![machines[3].clone()]);
+        let shaper = vallum_protocol::sans_io::core::Shaper::new(vec![machines[3].clone()]);
         assert_eq!(shaper.wake_after(), Some(750));
         // And the window's own pause: clamped up from 200 ms to the rail.
-        let shaper = vallum_core::Shaper::new(vec![machines[5].clone()]);
-        assert_eq!(shaper.wake_after(), Some(vallum_core::VOLUME_MIN_WINDOW_MS));
+        let shaper = vallum_protocol::sans_io::core::Shaper::new(vec![machines[5].clone()]);
+        assert_eq!(
+            shaper.wake_after(),
+            Some(vallum_protocol::sans_io::core::VOLUME_MIN_WINDOW_MS)
+        );
         // The byte window is a window too, and it pads rather than only counting.
-        let shaper = vallum_core::Shaper::new(vec![machines[6].clone()]);
+        let shaper = vallum_protocol::sans_io::core::Shaper::new(vec![machines[6].clone()]);
         assert_eq!(shaper.wake_after(), Some(1000));
         let mut shaper = shaper;
         assert_eq!(
-            shaper.handle(vallum_core::Event::NormalSent, 0).len(),
+            shaper
+                .handle(vallum_protocol::sans_io::core::Event::NormalSent, 0)
+                .len(),
             1,
             "a byte window pads every packet"
         );
@@ -1714,7 +1719,7 @@ size = 1400
 "#;
         let config: Config = toml::from_str(text).expect("parses");
         let machine = config.peers[0].shaping[0].machine();
-        let shaper = vallum_core::Shaper::new(vec![machine]);
+        let shaper = vallum_protocol::sans_io::core::Shaper::new(vec![machine]);
         assert_eq!(shaper.wake_after(), Some(500));
     }
 

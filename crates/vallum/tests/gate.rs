@@ -39,10 +39,10 @@ use vallum::net::{DatagramSocket, MemoryNetwork, MemorySocket};
 use vallum::run::{self, LoopStats, Shutdown};
 use vallum::tun;
 use vallum::Error;
-use vallum_core::identity::PeerIdentity;
-use vallum_crypto::{CryptoSuite, KemPublicKey};
-use vallum_crypto_sdk::SdkSuite;
-use vallum_tunnel::Device;
+use vallum_protocol::sans_io::core::identity::PeerIdentity;
+use vallum_protocol::sans_io::crypto::{CryptoSuite, KemPublicKey};
+use vallum_protocol::tunnel::Device;
+use vallum_protocol::Suite;
 
 // ── fixtures ─────────────────────────────────────────────────────────
 
@@ -120,8 +120,8 @@ fn octets(dotted: &str) -> [u8; 4] {
     out
 }
 
-fn suite() -> SdkSuite {
-    SdkSuite::tri_hybrid()
+fn suite() -> Suite {
+    Suite::TriHybrid
 }
 
 fn socket_address(text: &str) -> SocketAddr {
@@ -1032,7 +1032,7 @@ fn two_peers_claiming_the_same_address_are_refused() {
         0,
     );
     match outcome {
-        Err(vallum_tunnel::ConfigError::OverlappingAllowedIps { .. }) => {}
+        Err(vallum_protocol::tunnel::ConfigError::OverlappingAllowedIps { .. }) => {}
         other => panic!("expected the peer table to refuse, got {other:?}"),
     }
 }
@@ -1053,7 +1053,7 @@ fn the_suite_is_taken_from_the_key_not_from_a_flag() {
     // that same file: it resolves, because there is nothing to disagree with.
     let secret = keys::new_secret(0x0001, false, A_SEED);
     keys::save_secret(&key_path, &secret).expect("write key file");
-    let identity = keys::identity(&SdkSuite::x25519_sntrup761(), &secret).expect("expand");
+    let identity = keys::identity(&Suite::X25519Sntrup761, &secret).expect("expand");
     let public = keys::encode_public(0x0001, &identity.to_peer());
 
     let text = config_text(
@@ -1079,7 +1079,7 @@ fn the_suite_is_taken_from_the_key_not_from_a_flag() {
 
     // Resolving against the key's own suite succeeds.
     let resolved = config
-        .resolve(&path, &SdkSuite::x25519_sntrup761())
+        .resolve(&path, &Suite::X25519Sntrup761)
         .expect("the key and the suite agree");
     assert_eq!(resolved.peers.len(), 1);
     let _ = CryptoSuite::suite_id(&suite());

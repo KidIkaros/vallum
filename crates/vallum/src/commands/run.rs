@@ -6,8 +6,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use clap::Args;
-use vallum_crypto_sdk::SdkSuite;
-use vallum_tunnel::Device;
+use vallum_protocol::tunnel::Device;
+use vallum_protocol::Suite;
 
 use crate::clock::{SystemClock, TimeSource};
 use crate::config::{self, Config, ResolveConfig};
@@ -49,7 +49,7 @@ pub fn run(args: &RunArgs, allow_insecure_key: bool) -> Result<(), Error> {
     // The suite is a property of the key, not of a flag: a seed is only a key
     // under the suite it was expanded with, so the key file is the one place it
     // can come from and the config cannot disagree with it.
-    let suite = SdkSuite::from_id(config.suite_id(&args.config)?)
+    let suite = Suite::from_id(config.suite_id(&args.config)?)
         .map_err(|e| Error::Suite(format!("key file names a suite this build cannot use: {e}")))?;
 
     let resolved = config.resolve_with(&args.config, &suite, allow_insecure_key)?;
@@ -232,7 +232,7 @@ pub fn run(args: &RunArgs, allow_insecure_key: bool) -> Result<(), Error> {
 
     let budget = outer_budget;
 
-    let suite: Arc<dyn vallum_crypto::CryptoSuite> = Arc::new(suite);
+    let suite: Arc<dyn vallum_protocol::sans_io::crypto::CryptoSuite> = Arc::new(suite);
 
     let device = Device::new(
         Arc::clone(&suite),

@@ -536,8 +536,7 @@ pub fn keygen(app: &mut App) {
         return;
     }
     match keys::identity(
-        &vallum_crypto_sdk::SdkSuite::from_id(suite)
-            .unwrap_or_else(|_| vallum_crypto_sdk::SdkSuite::tri_hybrid()),
+        &vallum_protocol::Suite::from_id(suite).unwrap_or(vallum_protocol::Suite::TriHybrid),
         &file,
     ) {
         Ok(identity) => {

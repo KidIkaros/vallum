@@ -20,11 +20,11 @@ use std::path::{Path, PathBuf};
 use clap::{Args, Subcommand};
 use ipnet::IpNet;
 use serde::Serialize;
-use vallum_core::identity::{IdentityDocument, Validity};
-use vallum_core::PeerIdentity;
-use vallum_crypto::CryptoSuite;
-use vallum_crypto_sdk::SdkSuite;
-use vallum_tunnel::Prefix;
+use vallum_protocol::sans_io::core::identity::{IdentityDocument, Validity};
+use vallum_protocol::sans_io::core::PeerIdentity;
+use vallum_protocol::sans_io::crypto::CryptoSuite;
+use vallum_protocol::tunnel::Prefix;
+use vallum_protocol::Suite;
 
 use crate::bundle::Bundle;
 use crate::commands::control::{syncconf_running, ApplyOutcome};
@@ -333,11 +333,11 @@ pub struct RemoveArgs {
 
 /// The server's own key, as provisioning needs it.
 struct Server {
-    suite: SdkSuite,
+    suite: Suite,
     suite_id: u16,
     public_line: String,
     /// The CA key every document must verify against, if one is configured.
-    issuer: Option<vallum_crypto::SignPublicKey>,
+    issuer: Option<vallum_protocol::sans_io::crypto::SignPublicKey>,
     /// `interface.public_endpoint`: the address `server init` remembered, which
     /// client bundles should dial before falling back to source-route detection.
     public_endpoint: Option<String>,
@@ -2132,7 +2132,7 @@ fn load_server(config_path: &Path) -> Result<Server, Error> {
     let config = Config::load(config_path)?;
     let key_path = config::resolve_key_path(config_path, &config.interface.private_key);
     let file = keys::load_secret(&key_path)?;
-    let suite = SdkSuite::from_id(file.suite).map_err(|error| Error::Suite(error.to_string()))?;
+    let suite = Suite::from_id(file.suite).map_err(|error| Error::Suite(error.to_string()))?;
     let identity = keys::identity(&suite, &file)?;
     let public_line = keys::encode_public(file.suite, &identity.to_peer());
     let issuer = match config.interface.identity_issuer.as_deref() {
@@ -2159,7 +2159,10 @@ fn load_server(config_path: &Path) -> Result<Server, Error> {
     })
 }
 
-fn validate_public_line(server: &Server, line: &str) -> Result<vallum_core::PeerIdentity, Error> {
+fn validate_public_line(
+    server: &Server,
+    line: &str,
+) -> Result<vallum_protocol::sans_io::core::PeerIdentity, Error> {
     let (suite, identity) = keys::decode_public(line)?;
     if suite != server.suite_id {
         return Err(Error::Usage(format!(
@@ -2850,7 +2853,7 @@ mod tests {
 
         // The device's public line, minted the way `keygen` + `pubkey` would.
         let device = keys::new_secret(0x0003, true, [0x77; 32]);
-        let suite = SdkSuite::from_id(3).unwrap();
+        let suite = Suite::from_id(3).unwrap();
         let line = keys::encode_public(3, &keys::identity(&suite, &device).unwrap().to_peer());
 
         let report = enroll_report(&EnrollArgs {

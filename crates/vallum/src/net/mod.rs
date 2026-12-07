@@ -4,7 +4,7 @@
 //!
 //! [`DatagramSocket`] is the whole interface the loop needs: send bytes to an
 //! address, receive bytes and the address they came from. That is also the exact
-//! shape of [`vallum_tunnel::Event::Datagram`], which is why the loop is a
+//! shape of [`vallum_protocol::tunnel::Event::Datagram`], which is why the loop is a
 //! straight-line translation and a test can substitute [`MemoryNetwork`] for the
 //! kernel.
 //!
@@ -24,10 +24,10 @@ use std::sync::{mpsc, Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use vallum_crypto_sdk::SdkSuite;
-use vallum_tunnel::lwo::{self, PacketEncoding};
-use vallum_tunnel::ss;
-use vallum_tunnel::stream::{frame, upgrade_request, FrameReader};
+use vallum_protocol::carrier::lwo::{self, PacketEncoding};
+use vallum_protocol::carrier::ss;
+use vallum_protocol::carrier::stream::{frame, upgrade_request, FrameReader};
+use vallum_protocol::Suite;
 
 use crate::config::Carrier;
 
@@ -346,7 +346,10 @@ impl DatagramSocket for UdpTransport {
     fn send_to(&self, bytes: &[u8], destination: SocketAddr) -> io::Result<()> {
         if self.is_lwo_peer(destination) {
             let mut masked = bytes.to_vec();
-            lwo::pad_and_mask_in_place(&mut masked, vallum_tunnel::segment::MAX_OUTER_DATAGRAM);
+            lwo::pad_and_mask_in_place(
+                &mut masked,
+                vallum_protocol::carrier::segment::MAX_OUTER_DATAGRAM,
+            );
             self.send_raw(&masked, destination)
         } else {
             self.send_raw(bytes, destination)
@@ -364,7 +367,7 @@ impl DatagramSocket for UdpTransport {
                 if self.is_lwo_peer(*destination) {
                     lwo::pad_and_mask_in_place(
                         &mut copy,
-                        vallum_tunnel::segment::MAX_OUTER_DATAGRAM,
+                        vallum_protocol::carrier::segment::MAX_OUTER_DATAGRAM,
                     );
                 }
                 (*destination, copy)
@@ -420,7 +423,10 @@ impl LwoTransport {
 impl DatagramSocket for LwoTransport {
     fn send_to(&self, bytes: &[u8], destination: SocketAddr) -> io::Result<()> {
         let mut masked = bytes.to_vec();
-        lwo::pad_and_mask_in_place(&mut masked, vallum_tunnel::segment::MAX_OUTER_DATAGRAM);
+        lwo::pad_and_mask_in_place(
+            &mut masked,
+            vallum_protocol::carrier::segment::MAX_OUTER_DATAGRAM,
+        );
         self.udp.send_raw(&masked, destination)
     }
 
@@ -429,7 +435,10 @@ impl DatagramSocket for LwoTransport {
             .iter()
             .map(|(destination, bytes)| {
                 let mut copy = bytes.clone();
-                lwo::pad_and_mask_in_place(&mut copy, vallum_tunnel::segment::MAX_OUTER_DATAGRAM);
+                lwo::pad_and_mask_in_place(
+                    &mut copy,
+                    vallum_protocol::carrier::segment::MAX_OUTER_DATAGRAM,
+                );
                 (*destination, copy)
             })
             .collect();
@@ -450,12 +459,12 @@ impl DatagramSocket for LwoTransport {
 /// Shadowsocks-style AEAD-obfuscated UDP transport (`carrier = "ss"`).
 ///
 /// Every outbound datagram is sealed with a fresh 24-byte random nonce and a
-/// committing 16-byte AEAD tag (`vallum_tunnel::ss`). Unauthenticated inbound
+/// committing 16-byte AEAD tag (`vallum_protocol::carrier::ss`). Unauthenticated inbound
 /// datagrams are dropped before reaching the tunnel state machine.
 pub struct SsTransport {
     udp: UdpTransport,
     key: [u8; 32],
-    suite: SdkSuite,
+    suite: Suite,
 }
 
 impl std::fmt::Debug for SsTransport {
@@ -469,7 +478,7 @@ impl std::fmt::Debug for SsTransport {
 impl SsTransport {
     /// Bind an AEAD-obfuscated UDP socket with an optional PSK.
     pub fn bind_with_psk(address: SocketAddr, fwmark: u32, psk: Option<&str>) -> io::Result<Self> {
-        let suite = SdkSuite::tri_hybrid();
+        let suite = Suite::TriHybrid;
         let key = ss::derive_ss_key(&suite, psk);
         Ok(Self {
             udp: UdpTransport::bind_with_fwmark(address, fwmark)?,
@@ -2212,7 +2221,7 @@ mod tests {
             .set_read_timeout(Some(Duration::from_secs(2)))
             .expect("set read timeout");
 
-        let req = vallum_tunnel::stream::upgrade_request("wingman.gold");
+        let req = vallum_protocol::carrier::stream::upgrade_request("wingman.gold");
         client.write_all(&req).expect("write upgrade request");
 
         let mut raw_resp = [0u8; 256];
@@ -2225,7 +2234,7 @@ mod tests {
             total += n;
         }
         assert!(
-            raw_resp[..total].starts_with(vallum_tunnel::stream::UPGRADE_RESPONSE),
+            raw_resp[..total].starts_with(vallum_protocol::carrier::stream::UPGRADE_RESPONSE),
             "expected HTTP/1.1 101 response, got {:?}",
             String::from_utf8_lossy(&raw_resp[..total])
         );
@@ -2291,7 +2300,8 @@ mod tests {
         srv_stream
             .set_read_timeout(Some(Duration::from_secs(2)))
             .expect("timeout");
-        let expected_req = vallum_tunnel::stream::upgrade_request("edge.wingman.gold:443");
+        let expected_req =
+            vallum_protocol::carrier::stream::upgrade_request("edge.wingman.gold:443");
         let mut wire = Vec::new();
         let mut chunk = [0u8; 512];
         while wire.len() < expected_req.len() + req_pkt.len() + 2 {
@@ -2441,7 +2451,7 @@ mod tests {
         // Build 4 fragments of an oversized handshake burst and transmit as a batch.
         let fragments: Vec<Vec<u8>> = (0..4u16)
             .map(|i| {
-                let hdr = vallum_tunnel::segment::Fragment {
+                let hdr = vallum_protocol::carrier::segment::Fragment {
                     message_id: 9001,
                     offset: i * 64,
                     total: 256,
@@ -2450,12 +2460,12 @@ mod tests {
                 f.extend(std::iter::repeat_n(0x40 + i as u8, 64));
                 if i == 0 {
                     // Overlay an InitHello header inside fragment 0 payload.
-                    f[vallum_tunnel::segment::FRAGMENT_HEADER_LEN] =
-                        vallum_core::wire::PROTOCOL_VERSION;
-                    f[vallum_tunnel::segment::FRAGMENT_HEADER_LEN + 1] =
-                        vallum_core::wire::MessageType::InitHello.code();
-                    f[vallum_tunnel::segment::FRAGMENT_HEADER_LEN + 4
-                        ..vallum_tunnel::segment::FRAGMENT_HEADER_LEN + 8]
+                    f[vallum_protocol::carrier::segment::FRAGMENT_HEADER_LEN] =
+                        vallum_protocol::sans_io::core::wire::PROTOCOL_VERSION;
+                    f[vallum_protocol::carrier::segment::FRAGMENT_HEADER_LEN + 1] =
+                        vallum_protocol::sans_io::core::wire::MessageType::InitHello.code();
+                    f[vallum_protocol::carrier::segment::FRAGMENT_HEADER_LEN + 4
+                        ..vallum_protocol::carrier::segment::FRAGMENT_HEADER_LEN + 8]
                         .copy_from_slice(&0xCAFE_BABEu32.to_be_bytes());
                 }
                 f
@@ -2490,8 +2500,8 @@ mod tests {
 
     #[test]
     fn auto_transport_rejects_forged_resp_hello_and_only_locks_on_authentic_response() {
-        use vallum_core::handshake::RESP_TAG_SIZE;
-        use vallum_core::wire::{
+        use vallum_protocol::sans_io::core::handshake::RESP_TAG_SIZE;
+        use vallum_protocol::sans_io::core::wire::{
             tag, MessageBuilder, MessageHeader, MessageType, CONFIRMATION_SIZE, PROTOCOL_VERSION,
             TIMESTAMP_SIZE,
         };

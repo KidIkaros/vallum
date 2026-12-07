@@ -13,9 +13,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use clap::{Args, Subcommand};
 use serde::Serialize;
-use vallum_core::identity::{IdentityDocument, Validity};
-use vallum_crypto::CryptoSuite;
-use vallum_crypto_sdk::SdkSuite;
+use vallum_protocol::sans_io::core::identity::{IdentityDocument, Validity};
+use vallum_protocol::sans_io::crypto::CryptoSuite;
+use vallum_protocol::Suite;
 
 use crate::commands::keys::parse_suite;
 use crate::{keys, say, Error};
@@ -189,8 +189,8 @@ fn window(not_before: Option<u64>, days: u64) -> Validity {
     Validity::new(start, start.saturating_add(days.saturating_mul(86_400)))
 }
 
-fn suite_of(suite_id: u16) -> Result<SdkSuite, Error> {
-    SdkSuite::from_id(suite_id).map_err(|error| Error::Suite(error.to_string()))
+fn suite_of(suite_id: u16) -> Result<Suite, Error> {
+    Suite::from_id(suite_id).map_err(|error| Error::Suite(error.to_string()))
 }
 
 fn fingerprint(suite: &dyn CryptoSuite, document: &[u8]) -> String {
@@ -288,7 +288,7 @@ fn self_sign(args: &SelfSignArgs) -> Result<(), Error> {
 
 #[allow(clippy::too_many_arguments)]
 fn emit(
-    suite: &SdkSuite,
+    suite: &Suite,
     document: &IdentityDocument,
     label: &str,
     days: u64,
@@ -338,7 +338,9 @@ fn emit(
 }
 
 /// The suite and signing key an issuer's `vallum1:` public line names.
-fn issuer_from_line(line: &str) -> Result<(SdkSuite, vallum_crypto::SignPublicKey), Error> {
+fn issuer_from_line(
+    line: &str,
+) -> Result<(Suite, vallum_protocol::sans_io::crypto::SignPublicKey), Error> {
     let (suite_id, identity) = keys::decode_public(line)?;
     let suite = suite_of(suite_id)?;
     let Some(signing) = identity.signing() else {
@@ -490,7 +492,7 @@ fn show(args: &ShowArgs) -> Result<(), Error> {
     Ok(())
 }
 
-fn encode(suite: &SdkSuite, document: &IdentityDocument) -> Result<Vec<u8>, Error> {
+fn encode(suite: &Suite, document: &IdentityDocument) -> Result<Vec<u8>, Error> {
     document
         .encode(suite.suite_id())
         .map_err(|error| Error::Identity(error.to_string()))

@@ -13,7 +13,7 @@ use std::fmt;
 use std::io;
 use std::path::PathBuf;
 
-use vallum_tunnel::ConfigError;
+use vallum_protocol::tunnel::ConfigError;
 
 /// Anything the daemon can fail at.
 #[derive(Debug)]
@@ -53,7 +53,7 @@ pub enum Error {
 
     /// The TOML parsed but does not describe a usable tunnel — a peer claims
     /// addresses another already claims, or the same identity is configured
-    /// twice. Refused rather than resolved, by [`vallum_tunnel::Device`].
+    /// twice. Refused rather than resolved, by [`vallum_protocol::tunnel::Device`].
     Routing(ConfigError),
 
     /// A configuration value is wrong in a way the type system cannot catch —

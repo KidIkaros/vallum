@@ -11,9 +11,9 @@
 use std::time::Instant;
 
 use clap::Args;
-use vallum_core::{Role, SessionKeys};
-use vallum_crypto::SharedSecret;
-use vallum_crypto_sdk::SdkSuite;
+use vallum_protocol::sans_io::core::{Role, SessionKeys};
+use vallum_protocol::sans_io::crypto::SharedSecret;
+use vallum_protocol::Suite;
 
 use crate::commands::keys::parse_suite;
 use crate::keys;
@@ -147,7 +147,7 @@ fn render(label: &str, dist: &Dist, bytes_per_packet: usize) {
 
 pub fn bench(args: &BenchArgs) -> Result<(), Error> {
     let suite_id = parse_suite(&args.suite)?;
-    let suite = SdkSuite::from_id(suite_id)
+    let suite = Suite::from_id(suite_id)
         .map_err(|e| Error::Suite(format!("suite `{}`: {e}", args.suite)))?;
     if args.bytes == 0 || args.iterations == 0 {
         return Err(Error::Usage(
@@ -169,10 +169,12 @@ pub fn bench(args: &BenchArgs) -> Result<(), Error> {
     let mut responder = base;
     responder.own_index = 2;
     responder.peer_index = 1;
-    let (mut sender, _) = vallum_core::establish(&suite, &initiator, Role::Initiator)
-        .map_err(|e| Error::Usage(format!("bench: {e}")))?;
-    let (_, mut receiver) = vallum_core::establish(&suite, &responder, Role::Responder)
-        .map_err(|e| Error::Usage(format!("bench: {e}")))?;
+    let (mut sender, _) =
+        vallum_protocol::sans_io::core::establish(&suite, &initiator, Role::Initiator)
+            .map_err(|e| Error::Usage(format!("bench: {e}")))?;
+    let (_, mut receiver) =
+        vallum_protocol::sans_io::core::establish(&suite, &responder, Role::Responder)
+            .map_err(|e| Error::Usage(format!("bench: {e}")))?;
     let payload = vec![0u8; args.bytes];
 
     for _ in 0..16 {

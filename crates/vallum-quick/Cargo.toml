@@ -16,7 +16,7 @@ workspace = true
 
 [dependencies]
 vallum-config = { path = "../vallum-config" }
-vallum-core.workspace = true
+vallum-protocol = { workspace = true, default-features = false, features = ["tunnel"] }
 ipnet = "2.12"
 clap = { version = "4", features = ["derive"] }
 

@@ -11,7 +11,7 @@
 //! The [`Segments`] envelope wraps the socket on both directions, so the device
 //! works in whole messages and no message depends on IP fragmentation: a
 //! tri-hybrid `InitHello` is 4 609 bytes, and a NAT cannot translate the IP
-//! fragments that would carry it. See `vallum_tunnel::segment`.
+//! fragments that would carry it. See `vallum_protocol::carrier::segment`.
 //!
 //! Only the main thread touches the [`Device`]. The two reader threads do one
 //! thing: block on their device and hand the bytes over. That is the whole reason
@@ -43,7 +43,8 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use vallum_tunnel::{Action, Clock, Device, Event, Randomness, Segments};
+use vallum_protocol::carrier::Segments;
+use vallum_protocol::tunnel::{Action, Clock, Device, Event, Randomness};
 
 use crate::clock::TimeSource;
 use crate::control::{self, ControlServer};
@@ -72,13 +73,13 @@ pub const PROBED_PATH_LIMIT: usize = 64;
 
 /// The largest datagram a UDP read will accept.
 ///
-/// One byte past [`vallum_core::wire::MAX_HANDSHAKE_MESSAGE`], not 65 535. No
+/// One byte past [`vallum_protocol::sans_io::core::wire::MAX_HANDSHAKE_MESSAGE`], not 65 535. No
 /// valid message is longer than the cap, so a datagram that *could* be valid
 /// always fits and is never truncated; a datagram one byte over the cap survives
 /// truncation as exactly `MAX + 1` bytes, which the parser refuses. Reading only
 /// this much bounds what one unauthenticated packet can make the daemon allocate
 /// to 16 KiB, instead of 64.
-pub const UDP_BUFFER: usize = vallum_core::wire::MAX_HANDSHAKE_MESSAGE + 1;
+pub const UDP_BUFFER: usize = vallum_protocol::sans_io::core::wire::MAX_HANDSHAKE_MESSAGE + 1;
 
 /// How many events may wait between the reader threads and the loop.
 ///
@@ -324,7 +325,7 @@ pub struct Attached {
     /// one of these unless [`Self::forward`] is set: anything else is refused
     /// by the peer's `allowed_ips` check, so sending it converts a local
     /// mistake into silent far-side loss.
-    pub addresses: Vec<vallum_tunnel::Prefix>,
+    pub addresses: Vec<vallum_protocol::tunnel::Prefix>,
     /// Whether this node is a gateway: a packet whose source is not an
     /// address here may still be relayed, because the far side's
     /// `allowed_ips` check is where a source claim is judged. See ADR-0020.
@@ -403,7 +404,7 @@ fn path_stalled(received_age_ms: u64, sent_age_ms: u64, keepalive_ms: u64) -> bo
 /// relay merely looks like one.
 fn outbound_allows(
     source: Option<std::net::IpAddr>,
-    addresses: &[vallum_tunnel::Prefix],
+    addresses: &[vallum_protocol::tunnel::Prefix],
     forwards: bool,
 ) -> bool {
     source.is_some_and(|ip| {
@@ -433,7 +434,7 @@ mod outbound_source_tests {
     use super::{is_link_local, outbound_allows};
     use std::net::IpAddr;
     use std::str::FromStr;
-    use vallum_tunnel::Prefix;
+    use vallum_protocol::tunnel::Prefix;
 
     fn addrs() -> Vec<Prefix> {
         vec![
@@ -907,7 +908,7 @@ pub fn run(
                 // no counter, no ICMP and no log. Declining it here turns a
                 // silent far-side loss into a local cause that names its
                 // address; a gateway declines only what no role legitimises.
-                let source = vallum_tunnel::packet_source(&packet);
+                let source = vallum_protocol::tunnel::packet_source(&packet);
                 let owned =
                     source.is_some_and(|ip| addresses.iter().any(|prefix| prefix.contains(&ip)));
                 if outbound_allows(source, &addresses, forward) {
@@ -1058,6 +1059,7 @@ pub fn run(
                         .map_or_else(|| peer.to_string(), |config| config.name().to_owned());
                     log_warn!(log, "peer `{name}`: {}", reason.as_str());
                 }
+                _ => {}
             }
         }
 
@@ -1309,7 +1311,10 @@ mod tests {
         // arrive as `MAX + 1` (and be refused) while never truncating a message
         // that could be valid. A regression to a larger buffer would not fail
         // any other test, so pin it.
-        assert_eq!(UDP_BUFFER, vallum_core::wire::MAX_HANDSHAKE_MESSAGE + 1);
+        assert_eq!(
+            UDP_BUFFER,
+            vallum_protocol::sans_io::core::wire::MAX_HANDSHAKE_MESSAGE + 1
+        );
     }
 
     #[test]

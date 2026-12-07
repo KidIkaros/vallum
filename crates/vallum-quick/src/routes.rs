@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use vallum_config::Config;
-pub(crate) use vallum_core::Prefix;
+pub(crate) use vallum_protocol::Prefix;
 
 /// The peer prefixes this host must route.
 ///

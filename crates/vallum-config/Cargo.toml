@@ -15,4 +15,4 @@ workspace = true
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 toml = "1.1"
-vallum-core.workspace = true
+vallum-protocol = { workspace = true, default-features = false }

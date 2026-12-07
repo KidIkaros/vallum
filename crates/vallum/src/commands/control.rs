@@ -9,8 +9,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use clap::Args;
-use vallum_crypto::SharedSecret;
-use vallum_crypto_sdk::SdkSuite;
+use vallum_protocol::sans_io::crypto::SharedSecret;
+use vallum_protocol::Suite;
 
 use crate::config::{self, Config, ResolveConfig};
 use crate::control;
@@ -275,7 +275,7 @@ pub fn show(args: &ShowArgs) -> Result<(), Error> {
         };
     };
     let suite =
-        SdkSuite::from_id(cfg.suite_id(config_path).map_err(|e| {
+        Suite::from_id(cfg.suite_id(config_path).map_err(|e| {
             Error::Suite(format!("key file names a suite this build cannot use: {e}"))
         })?)
         .map_err(|e| Error::Suite(format!("key file names a suite this build cannot use: {e}")))?;
@@ -357,7 +357,7 @@ fn print_field(reply: &str, name: &str) {
 }
 
 /// The peer lines of a `set=1` body.
-fn peer_lines(peer: &vallum_tunnel::PeerConfig) -> String {
+fn peer_lines(peer: &vallum_protocol::tunnel::PeerConfig) -> String {
     let mut out = String::new();
     out.push_str(&format!(
         "public_key={}\n",
@@ -411,7 +411,7 @@ fn peer_lines(peer: &vallum_tunnel::PeerConfig) -> String {
 
 fn resolve_config(config_path: &Path) -> Result<crate::config::Resolved, Error> {
     let config = Config::load(config_path)?;
-    let suite = SdkSuite::from_id(config.suite_id(config_path)?)
+    let suite = Suite::from_id(config.suite_id(config_path)?)
         .map_err(|e| Error::Suite(format!("key file names a suite this build cannot use: {e}")))?;
     config.resolve(config_path, &suite)
 }
@@ -478,7 +478,7 @@ fn peer_entry_field<'a>(peer: &'a [(String, String)], name: &str) -> Option<&'a 
         .map(|(_, v)| v.as_str())
 }
 
-fn peer_differs(peer: &vallum_tunnel::PeerConfig, current: &[(String, String)]) -> bool {
+fn peer_differs(peer: &vallum_protocol::tunnel::PeerConfig, current: &[(String, String)]) -> bool {
     let current_name = peer_entry_field(current, uapi_field::VALLUM_NAME).unwrap_or("");
     if peer.name() != current_name {
         return true;
@@ -739,13 +739,16 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
-    use vallum_core::identity::PeerIdentity;
-    use vallum_crypto::KemPublicKey;
+    use vallum_protocol::sans_io::core::identity::PeerIdentity;
+    use vallum_protocol::sans_io::crypto::KemPublicKey;
 
     const KEM_KEY_LEN: usize = 2374;
 
-    fn peer_with_previous(name: &str, previous: Option<&[u8]>) -> vallum_tunnel::PeerConfig {
-        let config = vallum_tunnel::PeerConfig::new(
+    fn peer_with_previous(
+        name: &str,
+        previous: Option<&[u8]>,
+    ) -> vallum_protocol::tunnel::PeerConfig {
+        let config = vallum_protocol::tunnel::PeerConfig::new(
             name,
             PeerIdentity::kem_only(KemPublicKey::new(vec![0x11; KEM_KEY_LEN])),
         );

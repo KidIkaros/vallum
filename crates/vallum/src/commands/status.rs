@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 
 use clap::Args;
 use vallum_config::Config;
-use vallum_core::timer::REJECT_AFTER_TIME_MS;
+use vallum_protocol::sans_io::core::timer::REJECT_AFTER_TIME_MS;
 
 use crate::control;
 use crate::error::Error;

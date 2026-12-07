@@ -22,7 +22,7 @@ use vallum::config::{Carrier, Config, ResolveConfig};
 use vallum::keys;
 use vallum::net::DatagramSocket;
 use vallum::tls_quic::QuicTransport;
-use vallum_crypto_sdk::SdkSuite;
+use vallum_protocol::Suite;
 
 const SUITE: u16 = 0x0003;
 static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
@@ -50,8 +50,8 @@ impl Drop for TempDir {
     }
 }
 
-fn suite() -> SdkSuite {
-    SdkSuite::tri_hybrid()
+fn suite() -> Suite {
+    Suite::TriHybrid
 }
 
 /// Resolve a minimal two-host config with `carrier` at `outer_mtu`, and return
@@ -86,12 +86,12 @@ fn derive(carrier: &str, outer_mtu: u16) -> (usize, u16) {
 #[test]
 fn ss_wire_overhead_matches_the_model() {
     let suite = suite();
-    let key = vallum_tunnel::ss::derive_ss_key(&suite, Some("overhead-test"));
-    let nonce = [7u8; vallum_tunnel::ss::SS_NONCE_LEN];
+    let key = vallum_protocol::carrier::ss::derive_ss_key(&suite, Some("overhead-test"));
+    let nonce = [7u8; vallum_protocol::carrier::ss::SS_NONCE_LEN];
     for payload_len in [64usize, 512, 1200] {
         let payload = vec![0xABu8; payload_len];
-        let wire =
-            vallum_tunnel::ss::seal_ss_packet(&suite, &key, &nonce, &payload).expect("seal ss");
+        let wire = vallum_protocol::carrier::ss::seal_ss_packet(&suite, &key, &nonce, &payload)
+            .expect("seal ss");
         assert_eq!(
             wire.len(),
             payload_len + Carrier::Ss.wire_overhead(),
@@ -102,7 +102,7 @@ fn ss_wire_overhead_matches_the_model() {
     // vallum-tunnel, the model in vallum-config, and neither names the other.
     assert_eq!(
         Carrier::Ss.wire_overhead(),
-        vallum_tunnel::ss::SS_OVERHEAD,
+        vallum_protocol::carrier::ss::SS_OVERHEAD,
         "the modelled ss overhead is the codec's SS_OVERHEAD"
     );
 }
@@ -111,7 +111,7 @@ fn ss_wire_overhead_matches_the_model() {
 fn stream_frame_overhead_matches_the_model() {
     for payload_len in [64usize, 512, 1200] {
         let payload = vec![0xCDu8; payload_len];
-        let wire = vallum_tunnel::stream::frame(&payload).expect("frame");
+        let wire = vallum_protocol::carrier::stream::frame(&payload).expect("frame");
         assert_eq!(
             wire.len(),
             payload_len + Carrier::Tcp.wire_overhead(),
@@ -120,12 +120,12 @@ fn stream_frame_overhead_matches_the_model() {
     }
     assert_eq!(
         Carrier::Tcp.wire_overhead(),
-        vallum_tunnel::stream::FRAME_LEN_SIZE,
+        vallum_protocol::carrier::stream::FRAME_LEN_SIZE,
         "the modelled tcp overhead is the frame prefix length"
     );
     assert_eq!(
         Carrier::Tls.wire_overhead(),
-        vallum_tunnel::stream::FRAME_LEN_SIZE,
+        vallum_protocol::carrier::stream::FRAME_LEN_SIZE,
         "tls carries the same frames inside its records"
     );
 }
@@ -139,7 +139,7 @@ fn lwo_is_zero_overhead_on_the_wire() {
     let mut packet = vec![0x42u8; 512];
     packet[0] = 1; // a vallum message type, so the mask applies
     let before = packet.len();
-    assert!(vallum_tunnel::lwo::mask_in_place(&mut packet));
+    assert!(vallum_protocol::carrier::lwo::mask_in_place(&mut packet));
     assert_eq!(
         packet.len(),
         before,

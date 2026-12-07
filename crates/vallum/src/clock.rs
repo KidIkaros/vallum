@@ -2,7 +2,7 @@
 
 //! Where the transport's two clocks come from.
 //!
-//! [`vallum_tunnel::Clock`] carries a monotonic millisecond count *and* a
+//! [`vallum_protocol::tunnel::Clock`] carries a monotonic millisecond count *and* a
 //! `Tai64n` wall stamp, and P6.3 keeps them apart on purpose: the monotonic clock
 //! drives every deadline that must be reproducible and is never stepped, while
 //! the wall clock appears in exactly one place — a fresh `InitHello` — because a
@@ -14,7 +14,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
-use vallum_core::Tai64n;
+use vallum_protocol::sans_io::core::Tai64n;
 
 /// The daemon's clock, and a test's.
 pub trait TimeSource: Send + Sync + 'static {

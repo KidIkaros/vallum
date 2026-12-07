@@ -10,8 +10,8 @@ use std::thread;
 use std::time::Duration;
 
 use clap::{Args, Subcommand};
-use vallum_core::identity::{PeerIdentity, StaticIdentity};
-use vallum_crypto_sdk::SdkSuite;
+use vallum_protocol::sans_io::core::identity::{PeerIdentity, StaticIdentity};
+use vallum_protocol::Suite;
 
 use crate::conduit::{
     ConduitCarrierKind, ConduitClientConfig, ConduitServerConfig, RunningConduitClient,
@@ -129,7 +129,7 @@ fn load_identity_and_peer(
         eprintln!("vallum: warning: {warning} (allowed by --allow-insecure-key-permissions)");
     }
     let secret = keys::load_secret(key_path)?;
-    let suite = SdkSuite::from_id(secret.suite)
+    let suite = Suite::from_id(secret.suite)
         .map_err(|e| Error::Suite(format!("key suite 0x{:04x}: {e}", secret.suite)))?;
     let identity = keys::identity(&suite, &secret)?;
 

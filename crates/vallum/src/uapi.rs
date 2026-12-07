@@ -11,8 +11,8 @@
 
 use std::net::SocketAddr;
 
-use vallum_crypto::SharedSecret;
-use vallum_tunnel::Prefix;
+use vallum_protocol::sans_io::crypto::SharedSecret;
+use vallum_protocol::tunnel::Prefix;
 
 use crate::keys::{hex_decode, hex_encode};
 

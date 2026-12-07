@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use clap::Args;
 use serde_json::{json, Value};
-use vallum_crypto_sdk::SdkSuite;
+use vallum_protocol::Suite;
 
 use crate::entropy;
 use crate::keys;
@@ -73,7 +73,7 @@ pub fn open_ticket(args: &OpenTicketArgs, allow_insecure_key: bool) -> Result<()
         eprintln!("vallum: warning: {warning} (allowed by --allow-insecure-key-permissions)");
     }
     let secret = keys::load_secret(&args.private_key)?;
-    let suite = SdkSuite::from_id(secret.suite)
+    let suite = Suite::from_id(secret.suite)
         .map_err(|e| Error::Suite(format!("key suite 0x{:04x}: {e}", secret.suite)))?;
     let identity = keys::identity(&suite, &secret)?;
     let text = match &args.sealed {
@@ -111,7 +111,7 @@ pub fn genpsk() -> Result<(), Error> {
 pub fn keygen(args: &KeygenArgs) -> Result<(), Error> {
     let suite_id = parse_suite(&args.suite)?;
     // Refuse to write a key for a suite this build cannot expand.
-    let suite = SdkSuite::from_id(suite_id)
+    let suite = Suite::from_id(suite_id)
         .map_err(|e| Error::Suite(format!("suite `{}`: {e}", args.suite)))?;
 
     let seed = if args.seed_stdin {
@@ -207,7 +207,7 @@ pub fn pubkey(args: &PubkeyArgs, allow_insecure_key: bool) -> Result<(), Error> 
         eprintln!("vallum: warning: {warning} (allowed by --allow-insecure-key-permissions)");
     }
     let file = keys::load_secret(&args.private_key)?;
-    let suite = SdkSuite::from_id(file.suite)
+    let suite = Suite::from_id(file.suite)
         .map_err(|e| Error::Suite(format!("key file names a suite this build cannot use: {e}")))?;
     let identity = keys::identity(&suite, &file)?;
     println!("{}", keys::encode_public(file.suite, &identity.to_peer()));

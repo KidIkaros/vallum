@@ -32,7 +32,7 @@
 //! # What this crate must not do
 //!
 //! The crypto boundary is `vallum-core`. Nothing here names a KEM, a signature
-//! scheme, or an AEAD: it asks [`vallum_crypto_sdk::SdkSuite`] for a suite by id
+//! scheme, or an AEAD: it asks [`vallum_protocol::Suite`] for a suite by id
 //! and hands the resulting `Arc<dyn CryptoSuite>` to the transport. When the SDK
 //! is replaced, nothing in this crate changes except the one line that builds the
 //! suite.
