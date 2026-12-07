@@ -1083,6 +1083,33 @@ pub(crate) fn require_installed_binaries() -> Result<(), Error> {
     )))
 }
 
+fn host_has_user(name: &str) -> bool {
+    Command::new("id")
+        .args(["-u", name])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+fn render_tmpfiles_for_host(raw: &str, desk_user_exists: bool) -> String {
+    if desk_user_exists {
+        return raw.to_owned();
+    }
+    let mut out = raw
+        .lines()
+        .filter(|line| {
+            let trimmed = line.trim();
+            trimmed.is_empty()
+                || trimmed.starts_with('#')
+                || !trimmed.split_whitespace().any(|tok| tok == "vallum-desk")
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    out.push('\n');
+    out
+}
+
 pub(crate) fn install_service(instance: &str, dry_run: bool) -> Result<String, Error> {
     if !Path::new("/run/systemd/system").exists() {
         return Ok(format!(
@@ -1110,7 +1137,8 @@ pub(crate) fn install_service(instance: &str, dry_run: bool) -> Result<String, E
     // window into a path it does not create. The package gets this from its
     // tmpfiles.d entry; a host that installed the binary directly gets it here.
     let tmpfiles = Path::new("/etc/tmpfiles.d/vallum.conf");
-    write_atomic(tmpfiles, TMPFILES, 0o644)?;
+    let tmpfiles_body = render_tmpfiles_for_host(TMPFILES, host_has_user("vallum-desk"));
+    write_atomic(tmpfiles, &tmpfiles_body, 0o644)?;
     let created = Command::new("systemd-tmpfiles")
         .args(["--create", "/etc/tmpfiles.d/vallum.conf"])
         .status()
@@ -1602,5 +1630,18 @@ mod tests {
         assert_eq!(keys::load_secret(&tri).unwrap().suite, 0x0003);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn render_tmpfiles_omits_desk_lines_when_user_absent() {
+        let minimal = render_tmpfiles_for_host(TMPFILES, false);
+        assert!(minimal.contains("/run/vallum"));
+        assert!(!minimal
+            .lines()
+            .filter(|l| !l.trim().is_empty() && !l.trim_start().starts_with('#'))
+            .any(|l| l.contains("vallum-desk")));
+
+        let full = render_tmpfiles_for_host(TMPFILES, true);
+        assert_eq!(full, TMPFILES);
     }
 }
