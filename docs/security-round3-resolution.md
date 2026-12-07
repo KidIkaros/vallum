@@ -101,6 +101,8 @@ fixture-hostile server proves the refusal end-to-end.
 
 ## R2 — The desk drops root (fixes R3-1)
 
+> **Status: implemented 2026-12-06** — implemented compiled Rust helper `vallum-desk-ops` (`crates/vallum/src/desk_ops.rs` + `src/bin/vallum-desk-ops.rs`) enforcing the closed 7-subcommand surface (`mint`, `remove`, `rotate`, `finalize`, `show`, `tenancy-inspect`, `tenancy-apply`), `O_NOFOLLOW` + canonicalized `/etc/vallum` and `/run/vallum/desk` / `/var/lib/vallum/desk` boundaries, strict `#[serde(deny_unknown_fields)]` schema check + `0600` root-owned temp re-serialization on `tenancy-apply`, wired into `service/vallum-desk` `DaemonCli --ops-helper` (`--tenancy-map /run/vallum/desk/%i.tenancy.json`), switched `packaging/vallum-desk@.service` to `User=vallum-desk`, and shipped `packaging/vallum-desk-ops-sudoers`.
+
 ### Mechanism
 
 The desk never needs root — it needs six operations, exactly:

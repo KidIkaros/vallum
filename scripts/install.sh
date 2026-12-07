@@ -426,6 +426,10 @@ install_binaries() {
     run install -d -m 0755 "$BIN_DIR" "$CONFIG_DIR" "$RUNTIME_DIR" "$UNIT_DIR" "$TMPFILES_DIR"
     run install -m 0755 "$SOURCE_DIR/vallum" "$BIN_DIR/vallum"
     run install -m 0755 "$SOURCE_DIR/vallum-quick" "$BIN_DIR/vallum-quick"
+    if [ -f "$SOURCE_DIR/vallum-desk-ops" ]; then
+        run install -d -m 0755 "$(dest /usr/local/sbin)"
+        run install -m 0755 "$SOURCE_DIR/vallum-desk-ops" "$(dest /usr/local/sbin/vallum-desk-ops)"
+    fi
     # The cockpit ships in the tarball and lands beside them when present —
     # optional, because a release can be GUI-less. It links WebKitGTK/GTK at
     # exec: the click surface needs a desktop, so a missing libwebkit is a
@@ -471,6 +475,22 @@ install_binaries() {
             # — socket replacement hands every console's set/setconf bodies
             # (private keys, peer PSKs) to an impostor (ADR-0048).
             run chmod 1770 "$RUNTIME_DIR"
+        fi
+    fi
+    if [ -z "${ROOT:-}" ]; then
+        if command -v useradd >/dev/null 2>&1; then
+            getent passwd vallum-desk >/dev/null 2>&1 || run useradd --system --no-create-home --shell /usr/sbin/nologin vallum-desk
+        fi
+        run install -d -m 1770 /var/lib/vallum
+        run install -d -m 0750 /var/lib/vallum/desk
+        run install -d -m 0750 "$RUNTIME_DIR/desk"
+        if getent passwd vallum-desk >/dev/null 2>&1; then
+            run chgrp vallum-desk /var/lib/vallum
+            run chown -R vallum-desk:vallum-desk /var/lib/vallum/desk "$RUNTIME_DIR/desk"
+            [ -f /var/lib/vallum/desk.sqlite ] && run chown vallum-desk:vallum-desk /var/lib/vallum/desk.sqlite
+            if [ -f "$CONFIG_DIR/desk-admin-token" ] && [ ! -f /var/lib/vallum/desk/admin-token ]; then
+                run install -m 0600 -o vallum-desk -g vallum-desk "$CONFIG_DIR/desk-admin-token" /var/lib/vallum/desk/admin-token
+            fi
         fi
     fi
 }
@@ -693,6 +713,20 @@ install_docs() {
         echo "  ships no sudoers template). To enable the passwordless ops path:" >&2
         echo "  echo 'YOUR_USER ALL=(root) NOPASSWD: /usr/local/sbin/vallum-ops' | sudo tee /etc/sudoers.d/vallum-ops" >&2
     fi
+    desk_sudoers_src=""
+    for candidate in "$SOURCE_DIR/vallum-desk-ops-sudoers" "packaging/vallum-desk-ops-sudoers"; do
+        [ -f "$candidate" ] && { desk_sudoers_src=$candidate; break; }
+    done
+    if [ -n "$desk_sudoers_src" ]; then
+        run mkdir -p "$(dest /etc/sudoers.d)"
+        run install -m 0440 "$desk_sudoers_src" "$(dest /etc/sudoers.d)/vallum-desk-ops"
+        if run visudo -cf "$(dest /etc/sudoers.d)/vallum-desk-ops" >/dev/null 2>&1; then
+            echo "   ok    vallum-desk sudoers rule installed for vallum-desk-ops"
+        else
+            run rm -f "$(dest /etc/sudoers.d)/vallum-desk-ops"
+            echo "note: sudoers validation failed — vallum-desk-ops rule not installed" >&2
+        fi
+    fi
     for unit in vallum-deadman@.service vallum-deadman@.timer; do
         if [ -f "$SOURCE_DIR/$unit" ]; then
             run install -D -m 0644 "$SOURCE_DIR/$unit" "$UNIT_DIR/$unit"
@@ -798,7 +832,8 @@ uninstall() {
     run systemctl disable --now vallum-desk-backup.timer 2>/dev/null || true
     run rm -f /usr/local/sbin/vallum-panic /usr/local/sbin/vallum-guard-deadman \
         /usr/local/sbin/vallum-cleanup /usr/local/sbin/vallum-heal-runtime-dir \
-        /usr/local/sbin/vallum-ops /etc/sudoers.d/vallum-ops
+        /usr/local/sbin/vallum-ops /usr/local/sbin/vallum-desk-ops \
+        /etc/sudoers.d/vallum-ops /etc/sudoers.d/vallum-desk-ops
     run rm -f /usr/local/lib/vallum/vallum-desk /usr/local/lib/vallum/vallum-desk-admin \
         /usr/local/lib/vallum/vallum-desk-backup \
         /usr/local/lib/vallum/vallum-uri /usr/local/lib/vallum/trial.sh \

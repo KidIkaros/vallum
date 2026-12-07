@@ -49,6 +49,7 @@ pub mod conduit;
 pub mod config;
 pub mod config_edit;
 pub mod control;
+pub mod desk_ops;
 pub mod enroll;
 pub mod entropy;
 pub mod error;

@@ -3654,5 +3654,128 @@ class TestOip1AccountBridge(DeskTestCase):
         self.assertEqual(code2, 200, ok2)
 
 
+class DaemonCliOpsHelperTests(unittest.TestCase):
+    """R2: when configured with --ops-helper, DaemonCli invokes vallum-desk-ops cleanly."""
+
+    def test_ops_helper_emits_expected_argv_and_sudo_prefix(self):
+        from unittest import mock
+
+        cli = desk_module.DaemonCli(
+            "/etc/vallum/vallum0.toml",
+            ops_helper="/usr/local/sbin/vallum-desk-ops",
+            use_sudo=True,
+        )
+        seen = []
+
+        def fake_run(argv, capture_output=True, text=True, timeout=60):
+            seen.append(argv)
+            if "mint" in argv:
+                return mock.Mock(
+                    returncode=0,
+                    stdout=json.dumps({
+                        "ticket": "vallum1-join:example:51821/p1/i/t/f",
+                        "sealed_ticket": {"kem_ct": "aa", "nonce": "bb", "ct": "cc"},
+                    }),
+                    stderr="",
+                )
+            if "tenancy-inspect" in argv:
+                return mock.Mock(returncode=0, stdout=json.dumps({"account_tenancy": True}), stderr="")
+            if "show" in argv:
+                return mock.Mock(
+                    returncode=0,
+                    stdout=json.dumps({"peers": [{"name": "u1-lap", "tx_bytes": 10, "rx_bytes": 5, "last_handshake": {"sec": 42}}]}),
+                    stderr="",
+                )
+            if "rotate" in argv:
+                return mock.Mock(returncode=0, stdout=json.dumps({"fingerprint": "fp1", "applied": True}), stderr="")
+            return mock.Mock(returncode=0, stdout="{}", stderr="")
+
+        with mock.patch.object(desk_module.subprocess, "run", side_effect=fake_run):
+            self.assertEqual(
+                cli.mint_ticket("u1-lap", public_key="vallum1:0003:aa:-", pools=["10.7.0.10-10.7.0.14"]),
+                "vallum1-join:example:51821/p1/i/t/f",
+            )
+            cli.mint_sealed_ticket("u1-lap", "vallum1:0003:aa:-", "acct||pk", pools=["10.7.0.10-10.7.0.14"])
+            cli.tenancy()
+            cli.apply_tenancy("/run/vallum/desk/vallum0.tenancy.json")
+            self.assertEqual(cli.counters(), {"u1-lap": 15})
+            self.assertEqual(cli.liveness(), {"u1-lap": 42})
+            cli.remove("u1-lap")
+            rot = cli.rotate("u1-lap", "vallum1:0003:bb:-")
+            self.assertTrue(rot["finalized"])
+
+        self.assertEqual(
+            seen[0],
+            ["sudo", "-n", "/usr/local/sbin/vallum-desk-ops", "mint", "--config", "/etc/vallum/vallum0.toml", "--peer", "u1-lap", "--public-key", "vallum1:0003:aa:-", "--pool", "10.7.0.10-10.7.0.14"],
+        )
+        self.assertEqual(
+            seen[1],
+            ["sudo", "-n", "/usr/local/sbin/vallum-desk-ops", "mint", "--config", "/etc/vallum/vallum0.toml", "--peer", "u1-lap", "--public-key", "vallum1:0003:aa:-", "--seal-aad", "acct||pk", "--pool", "10.7.0.10-10.7.0.14"],
+        )
+        self.assertEqual(
+            seen[2],
+            ["sudo", "-n", "/usr/local/sbin/vallum-desk-ops", "tenancy-inspect", "--config", "/etc/vallum/vallum0.toml"],
+        )
+        self.assertEqual(
+            seen[3],
+            ["sudo", "-n", "/usr/local/sbin/vallum-desk-ops", "tenancy-apply", "--config", "/etc/vallum/vallum0.toml", "--map", "/run/vallum/desk/vallum0.tenancy.json"],
+        )
+        self.assertEqual(
+            seen[4],
+            ["sudo", "-n", "/usr/local/sbin/vallum-desk-ops", "show", "--config", "/etc/vallum/vallum0.toml"],
+        )
+        self.assertEqual(
+            seen[5],
+            ["sudo", "-n", "/usr/local/sbin/vallum-desk-ops", "show", "--config", "/etc/vallum/vallum0.toml"],
+        )
+        self.assertEqual(
+            seen[6],
+            ["sudo", "-n", "/usr/local/sbin/vallum-desk-ops", "remove", "--config", "/etc/vallum/vallum0.toml", "--peer", "u1-lap"],
+        )
+        self.assertEqual(
+            seen[7],
+            ["sudo", "-n", "/usr/local/sbin/vallum-desk-ops", "rotate", "--config", "/etc/vallum/vallum0.toml", "--peer", "u1-lap", "--public-key", "vallum1:0003:bb:-"],
+        )
+        self.assertEqual(
+            seen[8],
+            ["sudo", "-n", "/usr/local/sbin/vallum-desk-ops", "finalize", "--config", "/etc/vallum/vallum0.toml", "--peer", "u1-lap"],
+        )
+
+    def test_desk_config_tenancy_map_overrides_tenancy_inspect_map_path(self):
+        with tempfile.TemporaryDirectory() as td:
+            override_path = os.path.join(td, "custom.tenancy.json")
+            cfg = DeskConfig(
+                state=os.path.join(td, "desk.sqlite"),
+                codes=os.path.join(td, "codes.txt"),
+                admin_token="admin",
+                trial_days=14,
+                trial_bytes=1000,
+                sweep_secs=300,
+                config="/etc/vallum/vallum0.toml",
+                bind="127.0.0.1",
+                port=0,
+                open_signup=True,
+                tenancy_map=override_path,
+            )
+            daemon = FakeDaemon()
+            daemon.tenancy = lambda: {
+                "account_tenancy": True,
+                "client_isolation": False,
+                "map_path": "/etc/vallum/vallum0.tenancy.json",
+                "addresses": ["10.7.0.1/24"],
+                "peers": [],
+            }
+            applied = []
+            daemon.apply_tenancy = lambda p: applied.append(p)
+            desk = Desk(cfg, daemon)
+            self.addCleanup(desk.db.close)
+            status, acct = desk.signup({})
+            self.assertEqual(status, 200, acct)
+            account = desk._account_by_token(acct["token"])
+            desk._tenancy_pools(account)
+            self.assertEqual(applied, [override_path])
+            self.assertTrue(os.path.exists(override_path))
+
+
 if __name__ == "__main__":
     unittest.main()

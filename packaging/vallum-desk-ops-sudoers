@@ -1,0 +1,3 @@
+# vallum-desk-ops: narrow privileged helper for the unprivileged vallum-desk user (R2).
+# Grants only the Rust helper — six audited operations over /usr/bin/vallum, no shell.
+vallum-desk ALL=(root) NOPASSWD: /usr/local/sbin/vallum-desk-ops

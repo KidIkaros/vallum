@@ -175,7 +175,7 @@ for unit in vallum@.service vallum-guard@.service vallum-quick@.service \
     check_mode "$unit" 644
 done
 for tool in vallum-panic vallum-guard-deadman vallum-cleanup \
-            vallum-heal-runtime-dir vallum-ops; do
+            vallum-heal-runtime-dir vallum-ops vallum-desk-ops; do
     check_mode_at "usr/local/sbin/$tool" 755
 done
 # The two binaries, by path: the bash completion is also called `vallum`, and a
@@ -184,6 +184,7 @@ check_mode_at usr/bin/vallum 755
 check_mode_at usr/bin/vallum-quick 755
 check_mode_at usr/bin/vallum-console 755
 check_mode_at etc/sudoers.d/vallum-ops 440
+check_mode_at etc/sudoers.d/vallum-desk-ops 440
 check_mode vallum-tmpfiles.conf 644
 
 # The completions are generated artefacts. If the CLI's command set changes and

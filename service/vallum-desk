@@ -487,21 +487,39 @@ class TenancyCapacity(RuntimeError):
 class DaemonCli(Daemon):
     """The daemon, reached only through its own CLI."""
 
-    def __init__(self, config, cli="vallum"):
+    def __init__(self, config, cli="vallum", ops_helper=None, use_sudo=None):
         self.config, self.cli = config, cli
+        self.ops_helper = ops_helper
+        self.use_sudo = use_sudo
 
-    def _run(self, *args):
+    def _exec(self, argv, label):
         try:
-            out = subprocess.run([self.cli, *args, "--config", self.config],
-                                 capture_output=True, text=True, timeout=60)
+            out = subprocess.run(argv, capture_output=True, text=True, timeout=60)
         except subprocess.TimeoutExpired:
             # A stuck daemon must not wedge this request thread forever; the
             # desk lock is NOT held across daemon calls, so other requests
             # keep moving while this one waits out its bound.
-            raise RuntimeError(f"vallum {' '.join(args[:2])}: no answer within 60s")
+            raise RuntimeError(f"{label}: no answer within 60s")
         if out.returncode != 0:
-            raise RuntimeError(f"vallum {' '.join(args[:2])}: {out.stderr.strip()[:200]}")
+            raise RuntimeError(f"{label}: {out.stderr.strip()[:200]}")
         return out.stdout
+
+    def _run(self, *args):
+        return self._exec(
+            [self.cli, *args, "--config", self.config],
+            f"vallum {' '.join(args[:2])}",
+        )
+
+    def _run_ops(self, verb, *args):
+        prefix = (
+            ["sudo", "-n", self.ops_helper]
+            if (self.use_sudo is True or (self.use_sudo is None and os.geteuid() != 0))
+            else [self.ops_helper]
+        )
+        return self._exec(
+            [*prefix, verb, "--config", self.config, *args],
+            f"vallum-desk-ops {verb}",
+        )
 
     def mint_ticket(self, peer, public_key=None, pools=None):
         """The ticket as a field, not a line to scrape.
@@ -512,12 +530,20 @@ class DaemonCli(Daemon):
         line rides as one argv element (`--public-key`), never shell input;
         it is public by definition, so argv exposure is not a secret leak.
         """
-        args = ["peer", "invite", peer, "--json"]
-        if public_key:
-            args += ["--public-key", public_key]
-        for pool in pools or []:
-            args += ["--pool", pool]
-        out = self._run(*args)
+        if self.ops_helper:
+            args = ["--peer", peer]
+            if public_key:
+                args += ["--public-key", public_key]
+            for pool in pools or []:
+                args += ["--pool", pool]
+            out = self._run_ops("mint", *args)
+        else:
+            args = ["peer", "invite", peer, "--json"]
+            if public_key:
+                args += ["--public-key", public_key]
+            for pool in pools or []:
+                args += ["--pool", pool]
+            out = self._run(*args)
         try:
             invite = json.loads(out)
         except json.JSONDecodeError as error:
@@ -533,11 +559,17 @@ class DaemonCli(Daemon):
         """The sealed-ticket report (ADR-0049). `--seal-aad` makes the daemon seal
         the ticket to the device's public-line KEM key and emit `sealed_ticket`
         instead of the plaintext ticket; the desk relays only the ciphertext."""
-        args = ["peer", "invite", peer, "--json",
-                "--public-key", public_key, "--seal-aad", seal_aad]
-        for pool in pools or []:
-            args += ["--pool", pool]
-        out = self._run(*args)
+        if self.ops_helper:
+            args = ["--peer", peer, "--public-key", public_key, "--seal-aad", seal_aad]
+            for pool in pools or []:
+                args += ["--pool", pool]
+            out = self._run_ops("mint", *args)
+        else:
+            args = ["peer", "invite", peer, "--json",
+                    "--public-key", public_key, "--seal-aad", seal_aad]
+            for pool in pools or []:
+                args += ["--pool", pool]
+            out = self._run(*args)
         try:
             invite = json.loads(out)
         except json.JSONDecodeError as error:
@@ -555,7 +587,7 @@ class DaemonCli(Daemon):
         shadowed the desk silently enrols flat on a tenancy-enabled server,
         which is exactly the failure the netns lab caught.
         """
-        out = self._run("tenancy", "inspect")
+        out = self._run_ops("tenancy-inspect") if self.ops_helper else self._run("tenancy", "inspect")
         try:
             report = json.loads(out)
         except json.JSONDecodeError as error:
@@ -565,7 +597,10 @@ class DaemonCli(Daemon):
         return report
 
     def apply_tenancy(self, map_path):
-        self._run("tenancy", "apply", "--map", map_path, "--json")
+        if self.ops_helper:
+            self._run_ops("tenancy-apply", "--map", map_path)
+        else:
+            self._run("tenancy", "apply", "--map", map_path, "--json")
 
     def counters(self):
         """peer name → bytes used, from the daemon's JSON snapshot.
@@ -575,7 +610,7 @@ class DaemonCli(Daemon):
         silently matched nothing — and a quota that never matches is a quota
         that never fires, which is the income feature quietly doing nothing.
         """
-        out = self._run("show", "--json")
+        out = self._run_ops("show") if self.ops_helper else self._run("show", "--json")
         usage = {}
         for peer in self._peers(out):
             usage[peer["name"]] = int(peer.get("tx_bytes", 0)) + int(peer.get("rx_bytes", 0))
@@ -594,7 +629,7 @@ class DaemonCli(Daemon):
         exists and has not connected, and the caller is responsible for saying
         so.
         """
-        out = self._run("show", "--json")
+        out = self._run_ops("show") if self.ops_helper else self._run("show", "--json")
         seen = {}
         for peer in self._peers(out):
             handshake = peer.get("last_handshake")
@@ -619,7 +654,10 @@ class DaemonCli(Daemon):
         return [peer for peer in peers if peer.get("name")]
 
     def remove(self, peer):
-        self._run("peer", "remove", peer)
+        if self.ops_helper:
+            self._run_ops("remove", "--peer", peer)
+        else:
+            self._run("peer", "remove", peer)
 
     def rotate(self, peer, public_key):
         """`peer rotate --public-key` then `peer finalize`, as one act.
@@ -636,7 +674,10 @@ class DaemonCli(Daemon):
         whole rotation converges — re-rotating to the same line retires the
         previous key — so the caller's recovery is the same call again.
         """
-        out = self._run("peer", "rotate", peer, "--public-key", public_key, "--json")
+        if self.ops_helper:
+            out = self._run_ops("rotate", "--peer", peer, "--public-key", public_key)
+        else:
+            out = self._run("peer", "rotate", peer, "--public-key", public_key, "--json")
         try:
             report = json.loads(out)
         except json.JSONDecodeError as error:
@@ -650,7 +691,10 @@ class DaemonCli(Daemon):
                   "applied": bool(report.get("applied")),
                   "finalized": True}
         try:
-            self._run("peer", "finalize", peer)
+            if self.ops_helper:
+                self._run_ops("finalize", "--peer", peer)
+            else:
+                self._run("peer", "finalize", peer)
         except RuntimeError as error:
             result["finalized"] = False
             result["finalize_error"] = str(error)
@@ -685,6 +729,8 @@ class DeskConfig:
     bind: str
     port: int
     cli: str = "vallum"
+    ops_helper: str | None = None
+    tenancy_map: str | None = None
     # On-demand access: signup without an invite code, bounded on every axis
     # an anonymous visitor can push on. The peer table is a /24 — a ceiling,
     # not a formality — so capacity, not politeness, is what stops a crawl.
@@ -990,7 +1036,11 @@ class Desk:
             raise RuntimeError("tenancy inspect reported no interface networks")
         allowance = (account["device_cap"] if account["device_cap"] is not None
                      else self.config.device_cap)
-        map_path = tenancy.get("map_path") or self._tenancy_map_path(self.config.config)
+        map_path = (
+            self.config.tenancy_map
+            or tenancy.get("map_path")
+            or self._tenancy_map_path(self.config.config)
+        )
         with self.lock:
             reserved = self._reserved_intervals(tenancy, exclude_peers=self._peers_of(account))
             self._adopt_existing_peer_slices(account, tenancy, reserved)
@@ -3319,6 +3369,10 @@ def parse_args(argv=None):
                              "knob, since a sentence cannot ride "
                              "VALLUM_DESK_EXTRA_ARGS' whitespace split)")
     parser.add_argument("--cli", default="vallum")
+    parser.add_argument("--ops-helper", default=None,
+                        help="privileged helper binary (`vallum-desk-ops`) for unprivileged desk operation")
+    parser.add_argument("--tenancy-map", default=None,
+                        help="explicit path for writing the desk tenancy map (e.g. /run/vallum/desk/<iface>.tenancy.json)")
     parser.add_argument("--metrics", action="store_true",
                         help="print the funnel as Prometheus text and exit")
     return parser.parse_args(argv)
@@ -3360,6 +3414,8 @@ def main(argv=None):
         bind=args.bind,
         port=args.port,
         cli=args.cli,
+        ops_helper=args.ops_helper,
+        tenancy_map=args.tenancy_map,
         open_signup=args.open_signup,
         open_trial_bytes=args.open_trial_bytes,
         max_active_accounts=args.max_active_accounts,
@@ -3372,7 +3428,7 @@ def main(argv=None):
         contact=args.contact,
         release_note=args.release_note,
     )
-    desk = Desk(config, DaemonCli(config.config, config.cli))
+    desk = Desk(config, DaemonCli(config.config, config.cli, ops_helper=config.ops_helper))
     if args.metrics:
         # One scrape, no listener. The pusher runs this on a timer; there is no
         # new port and no new credential, which is the same reasoning

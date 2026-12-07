@@ -30,8 +30,9 @@ const BINARIES: [&str; 3] = [
 /// Privileged helpers and deploy libs `install.sh` lands outside the package
 /// managers' own manifests: the ops dispatcher and its sudoers rule, the
 /// recovery tools, and the desk/URI machinery under /usr/local.
-const TOOLS: [&str; 12] = [
+const TOOLS: [&str; 13] = [
     "/usr/local/sbin/vallum-ops",
+    "/usr/local/sbin/vallum-desk-ops",
     "/usr/local/sbin/vallum-panic",
     "/usr/local/sbin/vallum-guard-deadman",
     "/usr/local/sbin/vallum-cleanup",
@@ -55,6 +56,7 @@ const DESKTOP_FILES: [&str; 3] = [
 ];
 
 const SUDOERS: &str = "/etc/sudoers.d/vallum-ops";
+const DESK_SUDOERS: &str = "/etc/sudoers.d/vallum-desk-ops";
 const MIMEAPPS: &str = "/usr/share/applications/mimeapps.list";
 
 /// Every unit `install.sh` and the packages ship. This list used to name seven
@@ -225,6 +227,7 @@ pub fn uninstall(args: &UninstallArgs) -> Result<(), Error> {
         remove_file(dry, Path::new(path));
     }
     remove_file(dry, Path::new(SUDOERS));
+    remove_file(dry, Path::new(DESK_SUDOERS));
     unbind_scheme(dry);
     // The dir goes only if it is empty — remove_dir (not remove_dir_all):
     // files from another source in /usr/local/lib/vallum are not ours to

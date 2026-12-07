@@ -17,11 +17,18 @@ token on a command line is a token in ps and shell history.
 
 import argparse
 import json
+import os
 import sys
 import urllib.error
 import urllib.request
 
-DEFAULT_TOKEN_FILE = "/etc/vallum/desk-admin-token"
+NEW_TOKEN_FILE = "/var/lib/vallum/desk/admin-token"
+LEGACY_TOKEN_FILE = "/etc/vallum/desk-admin-token"
+DEFAULT_TOKEN_FILE = (
+    LEGACY_TOKEN_FILE
+    if os.path.exists(LEGACY_TOKEN_FILE) and not os.path.exists(NEW_TOKEN_FILE)
+    else NEW_TOKEN_FILE
+)
 DEFAULT_DESK = "http://127.0.0.1:8400"
 
 

@@ -76,6 +76,7 @@ copy_one() {
 
 copy_one "$BINDIR/vallum"
 copy_one "$BINDIR/vallum-quick"
+copy_one "$BINDIR/vallum-desk-ops"
 copy_one LICENSE
 copy_one README.md
 for f in "${UNITS[@]}" "${DOCS[@]}" "${EXECUTABLES[@]}"; do
@@ -116,6 +117,7 @@ fi
 # scripts `full-tunnel` execs nothing. They ship flat like the dispatcher
 # itself so install.sh reads one directory.
 copy_one "packaging/vallum-ops-sudoers"
+copy_one "packaging/vallum-desk-ops-sudoers"
 copy_one "scripts/trial.sh"
 copy_one "scripts/go-full-tunnel.sh"
 

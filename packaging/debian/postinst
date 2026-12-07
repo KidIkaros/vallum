@@ -18,6 +18,11 @@ if [ -d /run/systemd/system ]; then
         echo "vallum: /run/vallum will not exist, and every vallum@ unit will fail to start" >&2
         exit 1
     fi
+    id -u vallum-desk >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin vallum-desk 2>/dev/null || true
+    mkdir -p /var/lib/vallum
+    chgrp vallum-desk /var/lib/vallum 2>/dev/null || true
+    chmod 1770 /var/lib/vallum 2>/dev/null || true
+    [ -f /var/lib/vallum/desk.sqlite ] && chown vallum-desk:vallum-desk /var/lib/vallum/desk.sqlite 2>/dev/null || true
     systemd-tmpfiles --create /usr/lib/tmpfiles.d/vallum-tmpfiles.conf
     systemctl daemon-reload 2>/dev/null || true
     systemctl try-restart 'vallum@*' 'vallum-quick@*' 'vallum-quick-watch@*' 2>/dev/null || true
