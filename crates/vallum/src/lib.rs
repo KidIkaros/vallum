@@ -65,6 +65,7 @@ pub mod policy;
 pub mod privileges;
 #[cfg(feature = "qr")]
 pub mod qr_frames;
+pub mod reach;
 pub mod run;
 pub mod sandbox;
 pub mod seal;

@@ -22,7 +22,7 @@ tui = ["dep:ratatui", "dep:crossterm", "qr"]
 qr = ["dep:qrcode"]
 
 [dependencies]
-vallum-protocol = { workspace = true, default-features = false, features = ["origin-crypto", "hqc", "ml-kem", "tunnel", "carrier"] }
+vallum-protocol = { workspace = true, default-features = false, features = ["origin-crypto", "hqc", "ml-kem", "tunnel", "carrier", "reach"] }
 vallum-config = { path = "../vallum-config" }
 ipnet.workspace = true
 # One syscall std does not expose: mlockall(MCL_CURRENT) pins the pages that

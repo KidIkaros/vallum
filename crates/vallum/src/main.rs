@@ -17,6 +17,7 @@ use vallum::commands::keys::{KeygenArgs, OpenTicketArgs, PubkeyArgs};
 use vallum::commands::metrics::MetricsArgs;
 use vallum::commands::peer::PeerArgs;
 use vallum::commands::policy::PolicyArgs;
+use vallum::commands::reach::ReachArgs;
 use vallum::commands::run::RunArgs;
 use vallum::commands::sandbox::SandboxArgs;
 use vallum::commands::server::ServerArgs;
@@ -29,7 +30,7 @@ use vallum::commands::tui::TuiArgs;
 use vallum::commands::uninstall::UninstallArgs;
 use vallum::commands::{
     account, bench, client, control, doctor, forward, identity, import, keys, metrics, peer,
-    policy, run, sandbox, server, setup, status, support_bundle, tenancy, uninstall,
+    policy, reach, run, sandbox, server, setup, status, support_bundle, tenancy, uninstall,
 };
 use vallum::Error;
 
@@ -66,6 +67,8 @@ struct Cli {
 enum Command {
     /// Set this machine up as a server, or as a client.
     Setup(SetupArgs),
+    /// Zero-trust 3-word pairing, STUN/hole-punch, DNS discovery, or relay serving.
+    Reach(ReachArgs),
     /// Run the tunnel described by a configuration file.
     Run(RunArgs),
     /// Rootless Layer-4 port forwarding and SOCKS5 conduit (`ADR-0042`).
@@ -202,6 +205,7 @@ fn main() -> ExitCode {
             args.allow_insecure_key_permissions = cli.allow_insecure_key_permissions;
             setup::setup(&args)
         }
+        Command::Reach(args) => reach::run(&args, cli.allow_insecure_key_permissions),
         Command::EnrollServe(args) => vallum::enroll::serve(&args.config),
         Command::Run(args) => run::run(&args, cli.allow_insecure_key_permissions),
         Command::Forward(args) => forward::forward(&args, cli.allow_insecure_key_permissions),

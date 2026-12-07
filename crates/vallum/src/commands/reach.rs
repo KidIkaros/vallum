@@ -1,0 +1,910 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! `vallum reach`: zero-trust 4-tier peer discovery, 3-word pairing,
+//! capability-scoped enrolment, self-certifying DNS, and relay serving (`ADR-0061`).
+
+use std::net::{Ipv4Addr, SocketAddr, ToSocketAddrs, UdpSocket};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use clap::{Args, Subcommand, ValueEnum};
+use ipnet::IpNet;
+use vallum_protocol::reach::{
+    compile_allowed_ips, derive_auto_slot, derive_phrase_slot, epoch_window, format_dns_txt,
+    generate_phrase, parse_phrase, public_line_fingerprint, verify_public_line, JoinerPayload,
+    OffererPayload, ReachCapability, ReachJoiner, ReachOfferer, ReachOutcome,
+};
+use vallum_protocol::sans_io::crypto::CryptoSuite;
+use vallum_protocol::Suite;
+
+use crate::commands::control::syncconf_running;
+use crate::commands::keys::parse_suite;
+use crate::commands::server::detected_endpoint;
+use crate::config_edit::{next_host_addresses, ConfigFile, PeerRecord};
+use crate::entropy::{self, OsRng};
+use crate::keys;
+use crate::reach::dns::resolve_vallum_txt;
+use crate::reach::lan::{announce_m1, poll_lan_m1};
+use crate::reach::punch::{establish_path, PunchConfig, ReachPath};
+use crate::reach::relay::{mailbox_get, mailbox_put, run_relay_server, RelayConfig};
+use crate::reach::stun::{collect_local_candidates, query_mapped_addr};
+use crate::{say, Error};
+
+/// Default blind rendezvous + STUN + opaque relay endpoint (`wingman-vps`).
+pub const DEFAULT_RENDEZVOUS: &str = "107.175.238.82:51822";
+
+/// Capability role offered or requested during Reach pairing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum RoleArg {
+    /// Route all internet traffic (`0.0.0.0/0`, `::/0`) through peer.
+    Exit,
+    /// Scope access strictly to the overlay mesh subnet.
+    Mesh,
+    /// Scope access to overlay subnet plus specific service ports.
+    Service,
+}
+
+/// Top-level `vallum reach` arguments (`vallum reach [TARGET]`).
+#[derive(Debug, Args)]
+pub struct ReachArgs {
+    /// Subcommand (`relay` or `dns-record`) when not running interactive reach.
+    #[command(subcommand)]
+    pub command: Option<ReachSubcommand>,
+
+    /// Target to reach: a 3-word phrase (`42-amber-falcon`) or DNS hostname (`vpn.example.com`).
+    /// Omit to start an offer and receive a 3-word phrase.
+    #[arg(value_name = "PHRASE_OR_HOST")]
+    pub target: Option<String>,
+
+    /// Offer access to an existing Vallum server config (`--config`), allocating an overlay IP and live-syncing UAPI.
+    #[arg(long)]
+    pub server: bool,
+
+    /// Server configuration file edited when `--server` is set.
+    #[arg(long, value_name = "FILE", default_value = crate::host::paths::DEFAULT_CONFIG)]
+    pub config: PathBuf,
+
+    /// ZTNA capability role (`exit`, `mesh`, or `service`).
+    #[arg(long, value_enum, default_value_t = RoleArg::Mesh)]
+    pub role: RoleArg,
+
+    /// Comma-separated destination ports when `--role service` is active.
+    #[arg(long, value_delimiter = ',')]
+    pub ports: Vec<u16>,
+
+    /// Mesh CIDR subnet offered when `--role mesh` or P2P mode is active
+    /// (defaults to the server interface network in `--server` mode, or `10.77.0.0/24` in P2P mode).
+    #[arg(long, value_name = "CIDR")]
+    pub subnet: Option<String>,
+
+    /// Public `host:port` hint advertised by this host (e.g. `107.175.238.82:51820` on `--server`).
+    #[arg(long, value_name = "HOST:PORT")]
+    pub endpoint: Option<String>,
+
+    /// Blind rendezvous / STUN / relay server address (`VALLUM_REACH_RENDEZVOUS`).
+    #[arg(long, value_name = "HOST:PORT")]
+    pub rendezvous: Option<String>,
+
+    /// Own-device Auto-Reach (`ADR-0055`): derive rotating blinded slot from a 32-byte key/vault file.
+    #[arg(long)]
+    pub auto: bool,
+
+    /// Key or seed file used as root secret in `--auto` mode (when joining or offering without phrase).
+    #[arg(long, value_name = "FILE")]
+    pub vault_key: Option<PathBuf>,
+
+    /// Peer/client name recorded in configs.
+    #[arg(long, value_name = "NAME")]
+    pub name: Option<String>,
+
+    /// Output TOML configuration file written when pairing succeeds.
+    #[arg(long, short = 'o', value_name = "FILE")]
+    pub out: Option<PathBuf>,
+
+    /// Output `0600` private key file path (defaults beside `--out`).
+    #[arg(long, value_name = "FILE")]
+    pub key_out: Option<PathBuf>,
+
+    /// Existing private key file to reuse instead of minting a fresh identity.
+    #[arg(long, value_name = "FILE")]
+    pub key: Option<PathBuf>,
+
+    /// Suite name or id (`post-lattice-dual`, `decaf448-dual`, etc.).
+    #[arg(long, default_value = crate::keys::DEFAULT_SUITE_NAME)]
+    pub suite: String,
+
+    /// Peer's public line when verifying a Tier 3 DNS reach lookup (`vallum reach host.tld`).
+    #[arg(long, value_name = "LINE")]
+    pub public_key: Option<String>,
+
+    /// Override DNS UDP resolver (`HOST:PORT`) for Tier 3 DNS reach lookups.
+    #[arg(long, value_name = "HOST:PORT")]
+    pub dns_resolver: Option<SocketAddr>,
+
+    /// Disable Tier 1 LAN multicast beacons.
+    #[arg(long)]
+    pub no_lan: bool,
+
+    /// Disable Tier 4 opaque relay fallback (require direct punch).
+    #[arg(long)]
+    pub no_relay: bool,
+
+    /// Timeout in seconds waiting for peer handshake + traversal.
+    #[arg(long, default_value_t = 90)]
+    pub timeout: u64,
+}
+
+/// Subcommands under `vallum reach`.
+#[derive(Debug, Subcommand)]
+pub enum ReachSubcommand {
+    /// Run the blind `VRM1` rendezvous + built-in STUN + Tier 4 `VRR1` opaque UDP relay server.
+    Relay(RelayArgs),
+    /// Print the `_vallum.<domain>` PQConnect DNS TXT record for a server config.
+    DnsRecord(DnsRecordArgs),
+}
+
+/// Arguments for `vallum reach relay`.
+#[derive(Debug, Args)]
+pub struct RelayArgs {
+    /// UDP address to bind (`VRM1` + STUN + `VRR1` control).
+    #[arg(long, default_value = "0.0.0.0:51822")]
+    pub listen: SocketAddr,
+
+    /// Port range (`START-END`) for opaque UDP forwarder allocations.
+    #[arg(long, default_value = "52000-52099")]
+    pub relay_ports: String,
+
+    /// Mailbox slot TTL in seconds.
+    #[arg(long, default_value_t = 300)]
+    pub ttl: u64,
+}
+
+/// Arguments for `vallum reach dns-record`.
+#[derive(Debug, Args)]
+pub struct DnsRecordArgs {
+    /// Server TOML config holding the `private_key` to fingerprint.
+    #[arg(long, value_name = "FILE", default_value = crate::host::paths::DEFAULT_CONFIG)]
+    pub config: PathBuf,
+
+    /// Public `host:port` advertised in the `ep=` TXT field.
+    #[arg(long, value_name = "HOST:PORT")]
+    pub endpoint: String,
+}
+
+/// Dispatch `vallum reach`.
+pub fn run(args: &ReachArgs, allow_insecure_key: bool) -> Result<(), Error> {
+    match &args.command {
+        Some(ReachSubcommand::Relay(r)) => run_relay_cmd(r),
+        Some(ReachSubcommand::DnsRecord(d)) => run_dns_record_cmd(d, allow_insecure_key),
+        None => run_reach(args, allow_insecure_key),
+    }
+}
+
+fn run_relay_cmd(args: &RelayArgs) -> Result<(), Error> {
+    let (start, end) = parse_port_range(&args.relay_ports)?;
+    let cfg = RelayConfig {
+        listen: args.listen,
+        relay_port_start: start,
+        relay_port_end: end,
+        slot_ttl: Duration::from_secs(args.ttl),
+    };
+    let shutdown = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&shutdown);
+    let _ = signal_hook::flag::register(signal_hook::consts::SIGINT, Arc::clone(&flag));
+    let _ = signal_hook::flag::register(signal_hook::consts::SIGTERM, flag);
+    say!(
+        "vallum reach relay listening on {} (opaque UDP forwarders {}-{})",
+        args.listen,
+        start,
+        end
+    );
+    run_relay_server(cfg, shutdown)
+}
+
+fn run_dns_record_cmd(args: &DnsRecordArgs, allow_insecure_key: bool) -> Result<(), Error> {
+    let (_suite_id, public_line) = load_server_public_line(&args.config, allow_insecure_key)?;
+    let suite_id = parse_suite_from_line(&public_line)?;
+    let suite = Suite::from_id(suite_id).map_err(|e| Error::Suite(e.to_string()))?;
+    let fp = public_line_fingerprint(&suite, &public_line);
+    say!("{}", format_dns_txt(&fp, &args.endpoint));
+    Ok(())
+}
+
+fn run_reach(args: &ReachArgs, allow_insecure_key: bool) -> Result<(), Error> {
+    if let Some(target) = args.target.as_deref() {
+        if let Ok(phrase) = parse_phrase(target) {
+            return run_joiner(args, Some(&phrase), allow_insecure_key);
+        }
+        return run_dns_reach(args, target);
+    }
+
+    if args.auto && args.server {
+        // Explicit server Offerer can run Auto-Reach using its vault root secret.
+        return run_offerer(args, allow_insecure_key);
+    }
+    if args.auto && !args.server && args.vault_key.is_some() {
+        return run_joiner(args, None, allow_insecure_key);
+    }
+    run_offerer(args, allow_insecure_key)
+}
+
+fn run_dns_reach(args: &ReachArgs, domain: &str) -> Result<(), Error> {
+    let rec = resolve_vallum_txt(domain, args.dns_resolver)?;
+    let suite_id = parse_suite(&args.suite)?;
+    let suite = Suite::from_id(suite_id).map_err(|e| Error::Suite(e.to_string()))?;
+
+    say!("Resolved _vallum.{domain}: endpoint={}", rec.endpoint);
+    if let Some(pub_line) = args.public_key.as_deref() {
+        verify_public_line(&suite, pub_line, &rec)
+            .map_err(|e| Error::Usage(format!("DNS fingerprint check failed: {e}")))?;
+        say!("Verified public_key against _vallum.{domain} fingerprint.");
+    } else {
+        say!(
+            "Fingerprint matches DNS TXT record; supply --public-key <LINE> to pin full `vallum1:` identity."
+        );
+    }
+    Ok(())
+}
+
+fn run_offerer(args: &ReachArgs, allow_insecure_key: bool) -> Result<(), Error> {
+    let rendezvous = resolve_rendezvous(args.rendezvous.as_deref())?;
+    let now_win = current_epoch_window();
+    let mut rng = OsRng;
+
+    let (suite_id, server_pub_line, server_cidr, server_endpoint_opt, server_config_opt) =
+        if args.server {
+            let (suite_id, line) = load_server_public_line(&args.config, allow_insecure_key)?;
+            let cfg = vallum_config::Config::load(&args.config).map_err(Error::from)?;
+            let cfile = ConfigFile::load(&args.config)?;
+            let addrs = cfile.interface_addresses();
+            let cidr = addrs.first().map(ToString::to_string).ok_or_else(|| {
+                Error::Usage("server config has no [interface] address".to_owned())
+            })?;
+            let listen_port = cfg
+                .interface
+                .listen
+                .as_deref()
+                .and_then(|s| s.parse::<SocketAddr>().ok())
+                .map_or(51820, |sa| sa.port());
+            let ep = args
+                .endpoint
+                .clone()
+                .or(cfg.interface.public_endpoint.clone())
+                .or_else(|| detected_endpoint(listen_port));
+            (suite_id, line, cidr, ep, Some((cfile, addrs)))
+        } else {
+            let suite_id = parse_suite(&args.suite)?;
+            let suite = Suite::from_id(suite_id).map_err(|e| Error::Suite(e.to_string()))?;
+            let (_key_path, _secret, id) =
+                ensure_local_identity(args, &suite, suite_id, allow_insecure_key, "reach-host")?;
+            let line = keys::encode_public(suite_id, &id.to_peer());
+            let ep = args.endpoint.clone();
+            let p2p_subnet = args
+                .subnet
+                .clone()
+                .unwrap_or_else(|| "10.77.0.0/24".to_owned());
+            (suite_id, line, p2p_subnet, ep, None)
+        };
+
+    let effective_subnet = args.subnet.clone().unwrap_or_else(|| {
+        server_cidr
+            .parse::<IpNet>()
+            .map_or_else(|_| server_cidr.clone(), |n| n.trunc().to_string())
+    });
+
+    let suite = Suite::from_id(suite_id).map_err(|e| Error::Suite(e.to_string()))?;
+    let slot = if args.auto {
+        let vault_path = args.vault_key.as_deref().ok_or_else(|| {
+            Error::Usage("--auto requires --vault-key <FILE> holding a 32-byte key/seed".to_owned())
+        })?;
+        let root = load_vault_root_secret(vault_path, allow_insecure_key)?;
+        let slot = derive_auto_slot(&suite, &root, now_win)
+            .map_err(|e| Error::Usage(format!("auto slot derivation failed: {e}")))?;
+        say!("Auto-Reach active (slot window {now_win}); waiting for peer device...");
+        slot
+    } else {
+        let phrase = generate_phrase(&mut rng);
+        let slot = derive_phrase_slot(&suite, &phrase, now_win)
+            .map_err(|e| Error::Usage(format!("slot derivation failed: {e}")))?;
+        say!("Reach phrase: {phrase}");
+        say!("Ask the joining device to run:  vallum reach {phrase}");
+        slot
+    };
+
+    let (sock, my_candidates) =
+        discover_candidates(rendezvous, server_endpoint_opt.as_deref(), &mut rng)?;
+
+    let (offerer, m1) = ReachOfferer::start(&suite, &mut rng, &slot)
+        .map_err(|e| Error::Usage(format!("reach offer start failed: {e}")))?;
+
+    if !args.no_lan {
+        announce_m1(&slot.slot_id, &m1);
+    }
+    let Some(rv_addr) = rendezvous else {
+        return Err(Error::Usage(
+            "no valid rendezvous server configured".to_owned(),
+        ));
+    };
+    mailbox_put(rv_addr, &slot.slot_id, 1, m1)?;
+
+    let timeout = Duration::from_secs(args.timeout);
+    let m2 = mailbox_get(rv_addr, &slot.slot_id, 2, timeout)?;
+
+    let capability = build_capability(args, &effective_subnet);
+    let mut allocated_ip = String::from("10.77.0.2");
+    let mut peer_name_final = args.name.clone().unwrap_or_else(|| "reach-peer".to_owned());
+
+    let (outcome, m3) = offerer
+        .accept_join(&suite, &mut rng, &m2, |jp| {
+            if args.name.is_none() && !jp.device_name.trim().is_empty() {
+                peer_name_final = sanitize_name(&jp.device_name);
+            }
+            if let Some((ref cfile, ref nets)) = server_config_opt {
+                let taken: Vec<IpNet> = cfile
+                    .peers()
+                    .iter()
+                    .flat_map(|p| p.allowed_ips.iter())
+                    .filter_map(|s| s.parse().ok())
+                    .collect();
+                let own = cfile.own_addresses();
+                let next = next_host_addresses(nets, &taken, &own);
+                if let Some(ipnet) = next.first() {
+                    allocated_ip = ipnet.addr().to_string();
+                }
+            }
+            let accepted_cap = if args.server {
+                capability.clone()
+            } else {
+                jp.requested_capability.clone()
+            };
+            Ok(OffererPayload {
+                public_line: server_pub_line.clone(),
+                candidates: my_candidates.clone(),
+                accepted_capability: accepted_cap,
+                tunnel_cidr: server_cidr.clone(),
+                peer_ip: allocated_ip.clone(),
+                suite_id,
+                relay_hint: if args.no_relay { None } else { Some(rv_addr) },
+            })
+        })
+        .map_err(|e| Error::Usage(format!("reach join verification failed: {e}")))?;
+
+    mailbox_put(rv_addr, &slot.slot_id, 3, m3)?;
+    say!("Confirmation spark: {}", outcome.confirmation);
+
+    let path = establish_path(
+        &sock,
+        &suite,
+        &mut rng,
+        &PunchConfig {
+            punch_key: &outcome.punch_key,
+            peer_candidates: &outcome.peer_candidates,
+            relay_server: if args.no_relay {
+                None
+            } else {
+                outcome.relay_hint
+            },
+            relay_token: outcome.relay_token,
+            direct_timeout: Duration::from_secs(4),
+        },
+    )?;
+    say!("Traversal resolved: {path:?}");
+
+    if let Some((mut cfile, _)) = server_config_opt {
+        let endpoint_for_peer = match path {
+            // In Direct server mode, let the server roam dynamically when the peer dials :listen_port.
+            ReachPath::Direct(_) => None,
+            ReachPath::Relayed(addr) => Some(addr.to_string()),
+        };
+        let peer_allowed = compile_allowed_ips(&outcome.capability, true, &allocated_ip);
+        let record = PeerRecord {
+            name: peer_name_final.clone(),
+            public_key: outcome.peer_public_line.clone(),
+            identity: None,
+            identity_file: None,
+            validity: None,
+            allowed_ips: peer_allowed,
+            endpoint: endpoint_for_peer,
+            keepalive: Some(25),
+            preshared_key_file: None,
+            has_psk: false,
+            pin_endpoint: false,
+            rotating: false,
+        };
+        cfile.add_peer(&record)?;
+        cfile.validate()?;
+        let _ = cfile.save()?;
+        let apply = syncconf_running(&args.config)?;
+        say!(
+            "Enrolled peer `{peer_name_final}` ({allocated_ip}) — UAPI sync: {}",
+            apply.describe()
+        );
+    } else if let Some(out_path) = args.out.as_deref() {
+        let ep_str = match path {
+            ReachPath::Direct(addr) | ReachPath::Relayed(addr) => addr.to_string(),
+        };
+        let key_ref = args
+            .key
+            .clone()
+            .unwrap_or_else(|| default_key_path_for(out_path, "reach-host"));
+        let p2p_addrs = std::slice::from_ref(&effective_subnet);
+        let p2p_allowed = compile_allowed_ips(&outcome.capability, true, &allocated_ip);
+        write_peer_config(&PeerConfigSpec {
+            out_toml: out_path,
+            key_path: &key_ref,
+            iface_raw: "reach-host",
+            addresses: p2p_addrs,
+            peer_name: "peer",
+            peer_line: &outcome.peer_public_line,
+            endpoint: &ep_str,
+            allowed_ips: &p2p_allowed,
+        })?;
+        say!("Wrote P2P host config to {}", out_path.display());
+    }
+
+    Ok(())
+}
+
+fn run_joiner(
+    args: &ReachArgs,
+    phrase_opt: Option<&vallum_protocol::reach::ReachPhrase>,
+    allow_insecure_key: bool,
+) -> Result<(), Error> {
+    let rendezvous = resolve_rendezvous(args.rendezvous.as_deref())?;
+    let now_win = current_epoch_window();
+    let mut rng = OsRng;
+
+    let suite_id = parse_suite(&args.suite)?;
+    let suite = Suite::from_id(suite_id).map_err(|e| Error::Suite(e.to_string()))?;
+
+    let (slot, prev_slot) = if let Some(phrase) = phrase_opt {
+        let s0 = derive_phrase_slot(&suite, phrase, now_win)
+            .map_err(|e| Error::Usage(format!("slot derivation failed: {e}")))?;
+        let s1 = derive_phrase_slot(&suite, phrase, now_win.saturating_sub(1))
+            .map_err(|e| Error::Usage(format!("prev slot derivation failed: {e}")))?;
+        (s0, s1)
+    } else {
+        let vault_path = args.vault_key.as_deref().ok_or_else(|| {
+            Error::Usage("Auto-Reach join requires --vault-key <FILE>".to_owned())
+        })?;
+        let root = load_vault_root_secret(vault_path, allow_insecure_key)?;
+        let s0 = derive_auto_slot(&suite, &root, now_win)
+            .map_err(|e| Error::Usage(format!("auto slot derivation failed: {e}")))?;
+        let s1 = derive_auto_slot(&suite, &root, now_win.saturating_sub(1))
+            .map_err(|e| Error::Usage(format!("auto prev slot derivation failed: {e}")))?;
+        (s0, s1)
+    };
+
+    let dev_name = args.name.clone().unwrap_or_else(default_device_name);
+    let out_path = args
+        .out
+        .clone()
+        .unwrap_or_else(|| PathBuf::from(format!("/tmp/vallum-{dev_name}.toml")));
+    let key_dest = args
+        .key_out
+        .clone()
+        .unwrap_or_else(|| default_key_path_for(&out_path, &dev_name));
+
+    let (actual_key_path, _sec, id) = if let Some(existing) = args.key.as_deref() {
+        ensure_existing_identity(existing, &suite, allow_insecure_key)?
+    } else {
+        mint_identity_at(&key_dest, &suite, suite_id)?
+    };
+    let my_public_line = keys::encode_public(suite_id, &id.to_peer());
+
+    let (sock, my_candidates) = discover_candidates(rendezvous, None, &mut rng)?;
+    let join_subnet = args
+        .subnet
+        .clone()
+        .unwrap_or_else(|| "10.77.0.0/24".to_owned());
+
+    let timeout = Duration::from_secs(args.timeout);
+    let rv_addr = rendezvous
+        .ok_or_else(|| Error::Usage("no valid rendezvous server configured".to_owned()))?;
+
+    let (matched_slot, m1) = await_offer_m1(&slot, &prev_slot, rv_addr, !args.no_lan, timeout)?;
+
+    let join_payload = JoinerPayload {
+        public_line: my_public_line,
+        candidates: my_candidates,
+        requested_capability: build_capability(args, &join_subnet),
+        device_name: dev_name.clone(),
+    };
+    let (joiner, m2) =
+        ReachJoiner::accept_offer(&suite, &mut rng, &matched_slot, &m1, &join_payload)
+            .map_err(|e| Error::Usage(format!("reach offer rejected: {e}")))?;
+
+    mailbox_put(rv_addr, &matched_slot.slot_id, 2, m2)?;
+    let m3 = mailbox_get(rv_addr, &matched_slot.slot_id, 3, timeout)?;
+    let outcome = joiner
+        .finish(&suite, &m3)
+        .map_err(|e| Error::Usage(format!("reach confirmation failed: {e}")))?;
+
+    say!("Confirmation spark: {}", outcome.confirmation);
+
+    let path = establish_path(
+        &sock,
+        &suite,
+        &mut rng,
+        &PunchConfig {
+            punch_key: &outcome.punch_key,
+            peer_candidates: &outcome.peer_candidates,
+            relay_server: if args.no_relay {
+                None
+            } else {
+                outcome.relay_hint
+            },
+            relay_token: outcome.relay_token,
+            direct_timeout: Duration::from_secs(4),
+        },
+    )?;
+    say!("Traversal resolved: {path:?}");
+
+    let final_endpoint = select_client_endpoint(path, &outcome);
+    let prefix_len = outcome.tunnel_cidr.split_once('/').map_or("20", |(_, p)| p);
+    let my_addr_cidr = format!("{}/{prefix_len}", outcome.assigned_ip);
+    let allowed = compile_allowed_ips(&outcome.capability, false, &outcome.assigned_ip);
+
+    let joiner_addrs = std::slice::from_ref(&my_addr_cidr);
+    write_peer_config(&PeerConfigSpec {
+        out_toml: &out_path,
+        key_path: &actual_key_path,
+        iface_raw: &dev_name,
+        addresses: joiner_addrs,
+        peer_name: "reach-peer",
+        peer_line: &outcome.peer_public_line,
+        endpoint: &final_endpoint,
+        allowed_ips: &allowed,
+    })?;
+
+    say!(
+        "Reach paired! Assigned {my_addr_cidr}, endpoint={final_endpoint}, allowed_ips={allowed:?}"
+    );
+    say!(
+        "Config: {} (key: {})",
+        out_path.display(),
+        actual_key_path.display()
+    );
+    say!(
+        "Bring up tunnel: sudo vallum-quick up {}",
+        out_path.display()
+    );
+    Ok(())
+}
+
+fn await_offer_m1(
+    curr: &vallum_protocol::reach::SlotCredentials,
+    prev: &vallum_protocol::reach::SlotCredentials,
+    rv_addr: SocketAddr,
+    try_lan: bool,
+    timeout: Duration,
+) -> Result<(vallum_protocol::reach::SlotCredentials, Vec<u8>), Error> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if try_lan {
+            if let Some(m1) = poll_lan_m1(&curr.slot_id, Duration::from_millis(180)) {
+                return Ok((curr.clone(), m1));
+            }
+            if prev.slot_id != curr.slot_id {
+                if let Some(m1) = poll_lan_m1(&prev.slot_id, Duration::from_millis(120)) {
+                    return Ok((prev.clone(), m1));
+                }
+            }
+        }
+        if let Ok(m1) = mailbox_get(rv_addr, &curr.slot_id, 1, Duration::from_millis(400)) {
+            return Ok((curr.clone(), m1));
+        }
+        if prev.slot_id != curr.slot_id {
+            if let Ok(m1) = mailbox_get(rv_addr, &prev.slot_id, 1, Duration::from_millis(250)) {
+                return Ok((prev.clone(), m1));
+            }
+        }
+        if Instant::now() >= deadline {
+            return Err(Error::Usage(
+                "timed out waiting for peer Reach offer".to_owned(),
+            ));
+        }
+    }
+}
+
+fn select_client_endpoint(path: ReachPath, outcome: &ReachOutcome) -> String {
+    match path {
+        ReachPath::Relayed(addr) => addr.to_string(),
+        ReachPath::Direct(punched) => {
+            if let Some(first) = outcome.peer_candidates.first() {
+                // When `--server` advertised its daemon port (e.g. :51820) on the same public IP
+                // that the temporary punch socket responded from, target the daemon port directly.
+                if first.ip() == punched.ip()
+                    && first.port() != punched.port()
+                    && !outcome.peer_candidates[1..].contains(first)
+                {
+                    return first.to_string();
+                }
+            }
+            punched.to_string()
+        }
+    }
+}
+
+fn build_capability(args: &ReachArgs, subnet: &str) -> ReachCapability {
+    match args.role {
+        RoleArg::Exit => ReachCapability::Exit,
+        RoleArg::Mesh => ReachCapability::MeshOnly {
+            subnet: subnet.to_owned(),
+        },
+        RoleArg::Service => ReachCapability::ServicePort {
+            subnet: subnet.to_owned(),
+            ports: args.ports.clone(),
+        },
+    }
+}
+
+fn load_server_public_line(
+    config_path: &Path,
+    allow_insecure_key: bool,
+) -> Result<(u16, String), Error> {
+    let cfg = vallum_config::Config::load(config_path).map_err(Error::from)?;
+    let key_path = resolve_rel(config_path, &cfg.interface.private_key);
+    if let Some(warn) = keys::check_permissions(&key_path, allow_insecure_key)? {
+        eprintln!("vallum: warning: {warn}");
+    }
+    let secret = keys::load_secret(&key_path)?;
+    let suite = Suite::from_id(secret.suite)
+        .map_err(|e| Error::Suite(format!("unsupported suite: {e}")))?;
+    let id = keys::identity(&suite, &secret)?;
+    let line = keys::encode_public(secret.suite, &id.to_peer());
+    Ok((secret.suite, line))
+}
+
+fn parse_suite_from_line(public_line: &str) -> Result<u16, Error> {
+    let (suite, _) = keys::decode_public(public_line)?;
+    Ok(suite)
+}
+
+fn discover_candidates(
+    rendezvous: Option<SocketAddr>,
+    hint_endpoint: Option<&str>,
+    rng: &mut OsRng,
+) -> Result<(UdpSocket, Vec<SocketAddr>), Error> {
+    let sock = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).map_err(Error::Io)?;
+    let local_bound = sock.local_addr().map_err(Error::Io)?;
+    let mapped =
+        rendezvous.and_then(|rv| query_mapped_addr(&sock, rv, rng, Duration::from_millis(800)));
+
+    let mut out = Vec::new();
+    if let Some(ep_str) = hint_endpoint {
+        if let Ok(mut addrs) = ep_str.to_socket_addrs() {
+            if let Some(ep) = addrs.next() {
+                out.push(ep);
+            }
+        }
+    }
+    for cand in collect_local_candidates(local_bound, mapped) {
+        if !out.contains(&cand) {
+            out.push(cand);
+        }
+    }
+    Ok((sock, out))
+}
+
+fn ensure_parent_dir(path: &Path, action: &'static str) -> Result<(), Error> {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent).map_err(|source| Error::IoPath {
+                action,
+                path: parent.to_path_buf(),
+                source,
+            })?;
+        }
+    }
+    Ok(())
+}
+
+fn resolve_rendezvous(cli: Option<&str>) -> Result<Option<SocketAddr>, Error> {
+    let env_val = std::env::var("VALLUM_REACH_RENDEZVOUS").ok();
+    let spec = cli
+        .or(env_val.as_deref())
+        .unwrap_or(DEFAULT_RENDEZVOUS)
+        .trim();
+    if spec.is_empty() || spec.eq_ignore_ascii_case("none") {
+        return Ok(None);
+    }
+    let addr = spec
+        .to_socket_addrs()
+        .map_err(|e| Error::Usage(format!("cannot resolve rendezvous `{spec}`: {e}")))?
+        .next()
+        .ok_or_else(|| Error::Usage(format!("rendezvous `{spec}` resolved to zero addresses")))?;
+    Ok(Some(addr))
+}
+
+fn current_epoch_window() -> u64 {
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    epoch_window(secs)
+}
+
+fn ensure_local_identity(
+    args: &ReachArgs,
+    suite: &Suite,
+    suite_id: u16,
+    allow_insecure_key: bool,
+    fallback_name: &str,
+) -> Result<(PathBuf, keys::SecretFile, vallum_protocol::StaticIdentity), Error> {
+    if let Some(existing) = args.key.as_deref() {
+        return ensure_existing_identity(existing, suite, allow_insecure_key);
+    }
+    let key_dest = args.key_out.clone().unwrap_or_else(|| {
+        args.out.as_deref().map_or_else(
+            || PathBuf::from(format!("/tmp/vallum-{fallback_name}.key")),
+            |o| default_key_path_for(o, fallback_name),
+        )
+    });
+    mint_identity_at(&key_dest, suite, suite_id)
+}
+
+fn ensure_existing_identity(
+    path: &Path,
+    expected_suite: &Suite,
+    allow_insecure: bool,
+) -> Result<(PathBuf, keys::SecretFile, vallum_protocol::StaticIdentity), Error> {
+    if let Some(warn) = keys::check_permissions(path, allow_insecure)? {
+        eprintln!("vallum: warning: {warn}");
+    }
+    let secret = keys::load_secret(path)?;
+    let suite = Suite::from_id(secret.suite)
+        .map_err(|e| Error::Suite(format!("unsupported suite: {e}")))?;
+    if suite.suite_id() != expected_suite.suite_id() {
+        return Err(Error::Suite(
+            "existing key suite does not match --suite".to_owned(),
+        ));
+    }
+    let id = keys::identity(&suite, &secret)?;
+    Ok((path.to_path_buf(), secret, id))
+}
+
+fn mint_identity_at(
+    path: &Path,
+    suite: &Suite,
+    suite_id: u16,
+) -> Result<(PathBuf, keys::SecretFile, vallum_protocol::StaticIdentity), Error> {
+    ensure_parent_dir(path, "create key directory")?;
+    let secret = keys::new_secret(suite_id, true, entropy::seed());
+    keys::save_secret(path, &secret)?;
+    let id = keys::identity(suite, &secret)?;
+    Ok((path.to_path_buf(), secret, id))
+}
+
+fn load_vault_root_secret(path: &Path, allow_insecure: bool) -> Result<[u8; 32], Error> {
+    if let Some(warn) = keys::check_permissions(path, allow_insecure)? {
+        eprintln!("vallum: warning: {warn}");
+    }
+    if let Ok(sec) = keys::load_secret(path) {
+        let raw = keys::hex_decode(&sec.seed)
+            .map_err(|e| Error::Usage(format!("vault key decode: {e}")))?;
+        return raw
+            .try_into()
+            .map_err(|_| Error::Usage("vault seed must be 32 bytes".to_owned()));
+    }
+    let text = std::fs::read_to_string(path).map_err(|source| Error::IoPath {
+        action: "read vault key",
+        path: path.to_path_buf(),
+        source,
+    })?;
+    let raw = keys::hex_decode(text.trim())
+        .map_err(|e| Error::Usage(format!("vault key must be key TOML or 64 hex chars: {e}")))?;
+    raw.try_into()
+        .map_err(|_| Error::Usage("vault key must be 32 bytes".to_owned()))
+}
+
+fn resolve_rel(base_config: &Path, rel: &Path) -> PathBuf {
+    if rel.is_absolute() {
+        rel.to_path_buf()
+    } else {
+        base_config
+            .parent()
+            .map_or_else(|| PathBuf::from("."), Path::to_path_buf)
+            .join(rel)
+    }
+}
+
+fn default_key_path_for(out_toml: &Path, fallback_stem: &str) -> PathBuf {
+    let stem = out_toml
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or(fallback_stem);
+    let parent = out_toml.parent().filter(|p| !p.as_os_str().is_empty());
+    match parent {
+        Some(dir) => dir.join(format!("{stem}.key")),
+        None => PathBuf::from(format!("{stem}.key")),
+    }
+}
+
+fn default_device_name() -> String {
+    std::fs::read_to_string("/etc/hostname")
+        .ok()
+        .map(|s| sanitize_name(&s))
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "reach-client".to_owned())
+}
+
+fn sanitize_name(raw: &str) -> String {
+    let clean: String = raw
+        .trim()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .take(15)
+        .collect();
+    if clean.is_empty() {
+        "reach-peer".to_owned()
+    } else {
+        clean
+    }
+}
+
+fn parse_port_range(spec: &str) -> Result<(u16, u16), Error> {
+    let (a, b) = spec
+        .split_once('-')
+        .ok_or_else(|| Error::Usage(format!("invalid port range `{spec}` (expected START-END)")))?;
+    let start: u16 = a
+        .trim()
+        .parse()
+        .map_err(|_| Error::Usage(format!("invalid start port `{a}`")))?;
+    let end: u16 = b
+        .trim()
+        .parse()
+        .map_err(|_| Error::Usage(format!("invalid end port `{b}`")))?;
+    if end < start {
+        return Err(Error::Usage(
+            "relay end port must be >= start port".to_owned(),
+        ));
+    }
+    Ok((start, end))
+}
+
+struct PeerConfigSpec<'a> {
+    out_toml: &'a Path,
+    key_path: &'a Path,
+    iface_raw: &'a str,
+    addresses: &'a [String],
+    peer_name: &'a str,
+    peer_line: &'a str,
+    endpoint: &'a str,
+    allowed_ips: &'a [String],
+}
+
+fn write_peer_config(spec: &PeerConfigSpec<'_>) -> Result<(), Error> {
+    ensure_parent_dir(spec.out_toml, "create config directory")?;
+    let iface = sanitize_name(spec.iface_raw);
+    let quoted_addrs = spec
+        .addresses
+        .iter()
+        .map(|a| format!("\"{a}\""))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let quoted_allowed = spec
+        .allowed_ips
+        .iter()
+        .map(|a| format!("\"{a}\""))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let full_tunnel = spec
+        .allowed_ips
+        .iter()
+        .any(|a| a == "0.0.0.0/0" || a == "::/0");
+    let fwmark_line = if full_tunnel { "fwmark = 51820\n" } else { "" };
+
+    let body = format!(
+        "[interface]\nname = \"{iface}\"\nprivate_key = \"{}\"\naddresses = [{quoted_addrs}]\nlisten = \"0.0.0.0:0\"\ncontrol = \"{}/{iface}.sock\"\n{fwmark_line}\n[log]\nlevel = \"info\"\n\n[quick]\ntable = \"auto\"\n\n[[peer]]\nname = \"{}\"\npublic_key = \"{}\"\nendpoint = \"{}\"\nallowed_ips = [{quoted_allowed}]\npersistent_keepalive = 25\n",
+        spec.key_path.display(),
+        vallum_config::RUNTIME_DIR,
+        spec.peer_name,
+        spec.peer_line,
+        spec.endpoint,
+    );
+    toml::from_str::<vallum_config::Config>(&body)
+        .map_err(|e| Error::Usage(format!("generated config failed validation: {e}")))?;
+    keys::write_private(spec.out_toml, body.as_bytes())
+}
