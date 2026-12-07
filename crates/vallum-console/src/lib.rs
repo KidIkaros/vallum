@@ -241,7 +241,7 @@ pub fn service_targets() -> Vec<ServiceTarget> {
     let dir = std::env::var_os("VALLUM_RUNTIME_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| vallum_config::runtime_dir().to_path_buf());
-    let mut targets: Vec<ServiceTarget> = Vec::new();
+    let mut systemd_units: Vec<(String, bool)> = Vec::new();
     if let Some(output) = systemctl(&[
         "list-units",
         "vallum@*",
@@ -269,44 +269,101 @@ pub fn service_targets() -> Vec<ServiceTarget> {
             if !valid_target_name(name) {
                 continue;
             }
-            targets.push(ServiceTarget {
-                name: name.to_owned(),
-                path: dir.join(format!("{name}.sock")).display().to_string(),
-                active: fields.get(2) == Some(&"active"),
-            });
+            systemd_units.push((name.to_owned(), fields.get(2) == Some(&"active")));
         }
     }
     // list-units omits stopped, disabled instances after a reboot. Ask the
     // narrow installer helper for *names only*; older installs fall back to
     // systemd discovery until the helper is updated.
-    if let Ok(output) = std::process::Command::new("sudo")
+    let installed_configs: Option<Vec<String>> = std::process::Command::new("sudo")
         .args(["-n", "/usr/local/sbin/vallum-ops", "list"])
         .output()
-    {
-        if output.status.success() {
-            for name in String::from_utf8_lossy(&output.stdout).lines() {
-                if valid_target_name(name) && !targets.iter().any(|target| target.name == name) {
-                    targets.push(ServiceTarget {
-                        name: name.to_owned(),
-                        path: dir.join(format!("{name}.sock")).display().to_string(),
-                        active: systemctl(&["is-active", &format!("vallum@{name}")]).as_deref()
-                            == Some("active"),
-                    });
-                }
+        .ok()
+        .filter(|output| output.status.success())
+        .map(|output| {
+            String::from_utf8_lossy(&output.stdout)
+                .lines()
+                .map(|line| line.trim().to_owned())
+                .filter(|line| !line.is_empty())
+                .collect()
+        });
+    if let Some(configs) = &installed_configs {
+        for name in configs {
+            if valid_target_name(name) && !systemd_units.iter().any(|(unit, _)| unit == name) {
+                let active = systemctl(&["is-active", &format!("vallum@{name}")]).as_deref()
+                    == Some("active");
+                systemd_units.push((name.clone(), active));
             }
         }
     }
+    let live_sockets = interfaces();
+    assemble_service_targets(
+        &systemd_units,
+        installed_configs.as_deref(),
+        &live_sockets,
+        &dir,
+    )
+}
+
+/// Merge systemd units, `vallum-ops list` configs, and live sockets into
+/// selectable console targets while filtering out non-VPN helper names and
+/// dead post-purge ghost units.
+fn assemble_service_targets(
+    systemd_units: &[(String, bool)],
+    installed_configs: Option<&[String]>,
+    live_sockets: &[InterfaceEntry],
+    runtime_dir: &std::path::Path,
+) -> Vec<ServiceTarget> {
+    let mut targets: Vec<ServiceTarget> = Vec::new();
+
+    for (name, active) in systemd_units {
+        if !valid_target_name(name) || name == "vallum-cleanup" {
+            continue;
+        }
+        let has_config =
+            installed_configs.is_none_or(|configs| configs.iter().any(|cfg| cfg == name));
+        if *active || has_config {
+            targets.push(ServiceTarget {
+                name: name.clone(),
+                path: runtime_dir
+                    .join(format!("{name}.sock"))
+                    .display()
+                    .to_string(),
+                active: *active,
+            });
+        }
+    }
+
+    if let Some(configs) = installed_configs {
+        for name in configs {
+            if !valid_target_name(name) || name == "vallum-cleanup" {
+                continue;
+            }
+            if !targets.iter().any(|target| target.name == *name) {
+                targets.push(ServiceTarget {
+                    name: name.clone(),
+                    path: runtime_dir
+                        .join(format!("{name}.sock"))
+                        .display()
+                        .to_string(),
+                    active: false,
+                });
+            }
+        }
+    }
+
     // A hand-run daemon may not have a systemd unit. It is still observable,
     // but lifecycle actions must not be offered for it in the UI.
-    for entry in interfaces() {
+    for entry in live_sockets {
         if !targets.iter().any(|target| target.path == entry.path) {
             targets.push(ServiceTarget {
-                name: entry.name,
-                path: entry.path,
+                name: entry.name.clone(),
+                path: entry.path.clone(),
                 active: false,
             });
         }
     }
+
     targets.sort_by(|a, b| b.active.cmp(&a.active).then(a.name.cmp(&b.name)));
     targets
 }
@@ -1254,7 +1311,10 @@ pub fn take_pending_uri() -> serde_json::Value {
 
 #[cfg(test)]
 mod ux_tests {
-    use super::{sole_target, valid_target_name, ServiceTarget};
+    use super::{
+        assemble_service_targets, sole_target, valid_target_name, InterfaceEntry, ServiceTarget,
+    };
+    use std::path::Path;
 
     #[test]
     fn tunnel_names_cannot_be_unit_options_or_paths() {
@@ -1263,6 +1323,50 @@ mod ux_tests {
         assert!(!valid_target_name("../other"));
         assert!(!valid_target_name("space name"));
         assert!(!valid_target_name("longer-than-fifteen"));
+    }
+
+    #[test]
+    fn service_targets_filter_cleanup_and_ghost_units() {
+        let systemd = vec![
+            ("vallum-cleanup".to_owned(), false),
+            ("vallum0".to_owned(), false),
+            ("laptop".to_owned(), false),
+            ("live0".to_owned(), true),
+        ];
+        let configs = vec!["laptop".to_owned(), "backup".to_owned()];
+        let sockets = vec![InterfaceEntry {
+            name: "handrun".to_owned(),
+            path: "/run/vallum/handrun.sock".to_owned(),
+        }];
+
+        let targets =
+            assemble_service_targets(&systemd, Some(&configs), &sockets, Path::new("/run/vallum"));
+        let names: Vec<(&str, bool)> = targets
+            .iter()
+            .map(|t| (t.name.as_str(), t.active))
+            .collect();
+        // Active unit first, stopped configured units + live sockets present,
+        // vallum-cleanup and unconfigured inactive ghost `vallum0` excluded.
+        assert_eq!(
+            names,
+            vec![
+                ("live0", true),
+                ("backup", false),
+                ("handrun", false),
+                ("laptop", false),
+            ]
+        );
+    }
+
+    #[test]
+    fn service_targets_keep_systemd_units_when_ops_list_unavailable() {
+        let systemd = vec![
+            ("vallum-cleanup".to_owned(), false),
+            ("vallum0".to_owned(), false),
+        ];
+        let targets = assemble_service_targets(&systemd, None, &[], Path::new("/run/vallum"));
+        let names: Vec<&str> = targets.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(names, vec!["vallum0"]);
     }
 
     #[test]

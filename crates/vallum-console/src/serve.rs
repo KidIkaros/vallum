@@ -93,20 +93,95 @@ fn exchange(stream: &mut TcpStream, token: &str) -> std::io::Result<()> {
     stream.write_all(head.as_bytes())
 }
 
+/// Options controlling how [`serve_with_options`] binds and opens the console.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ServeOptions {
+    /// When false, an `AddrInUse` on `port` falls back to the next free loopback port.
+    pub explicit_port: bool,
+    /// When true and a display session is present, best-effort launch `xdg-open` on the tokenized URL.
+    pub open_browser: bool,
+}
+
+fn bind_loopback(preferred_port: u16, explicit_port: bool) -> Result<(TcpListener, u16), String> {
+    match TcpListener::bind(("127.0.0.1", preferred_port)) {
+        Ok(listener) => {
+            let actual = listener
+                .local_addr()
+                .map_or(preferred_port, |addr| addr.port());
+            return Ok((listener, actual));
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::AddrInUse && !explicit_port => {}
+        Err(error) => return Err(format!("cannot bind 127.0.0.1:{preferred_port}: {error}")),
+    }
+
+    for offset in 1..=20u16 {
+        let candidate = preferred_port.saturating_add(offset);
+        if candidate == 0 {
+            continue;
+        }
+        if let Ok(listener) = TcpListener::bind(("127.0.0.1", candidate)) {
+            let actual = listener.local_addr().map_or(candidate, |addr| addr.port());
+            return Ok((listener, actual));
+        }
+    }
+
+    let listener = TcpListener::bind(("127.0.0.1", 0))
+        .map_err(|error| format!("cannot bind any loopback port: {error}"))?;
+    let actual = listener
+        .local_addr()
+        .map_err(|error| format!("cannot read bound loopback port: {error}"))?
+        .port();
+    Ok((listener, actual))
+}
+
+fn open_in_browser(url: &str) {
+    let has_display = std::env::var_os("DISPLAY").is_some_and(|v| !v.is_empty())
+        || std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty());
+    if !has_display {
+        return;
+    }
+    let _ = std::process::Command::new("xdg-open")
+        .arg(url)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
+}
+
 pub fn serve(port: u16, ui_dir: PathBuf, console: Arc<Console>) -> Result<(), String> {
+    serve_with_options(
+        port,
+        ui_dir,
+        console,
+        ServeOptions {
+            explicit_port: true,
+            open_browser: false,
+        },
+    )
+}
+
+pub fn serve_with_options(
+    port: u16,
+    ui_dir: PathBuf,
+    console: Arc<Console>,
+    options: ServeOptions,
+) -> Result<(), String> {
     let token = new_token();
-    let listener = TcpListener::bind(("127.0.0.1", port))
-        .map_err(|error| format!("cannot bind 127.0.0.1:{port}: {error}"))?;
+    let (listener, actual_port) = bind_loopback(port, options.explicit_port)?;
+    let url = format!("http://127.0.0.1:{actual_port}/?token={token}");
     eprintln!(
-        "vallum-console: serving the console at http://127.0.0.1:{port}/?token={token} (ui from {})",
+        "vallum-console: serving the console at {url} (ui from {})",
         ui_dir.display()
     );
+    if options.open_browser {
+        open_in_browser(&url);
+    }
     for stream in listener.incoming().flatten() {
         let console = Arc::clone(&console);
         let ui_dir = ui_dir.clone();
         let token = token.clone();
         std::thread::spawn(move || {
-            let _ = handle(stream, &console, &ui_dir, &token, port);
+            let _ = handle(stream, &console, &ui_dir, &token, actual_port);
         });
     }
     Ok(())
@@ -794,5 +869,15 @@ mod tests {
                 "{file} exists in ui/dist but is missing from the embedded table"
             );
         }
+    }
+
+    #[test]
+    fn implicit_port_falls_back_when_occupied() {
+        let occupied = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let busy_port = occupied.local_addr().unwrap().port();
+
+        assert!(bind_loopback(busy_port, true).is_err());
+        let (_listener, fallback_port) = bind_loopback(busy_port, false).unwrap();
+        assert_ne!(fallback_port, busy_port);
     }
 }

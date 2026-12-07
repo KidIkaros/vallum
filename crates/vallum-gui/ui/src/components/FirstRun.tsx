@@ -138,8 +138,8 @@ function stepsFor(preflight: Preflight | null): Step[] {
     {
       id: "join",
       role: "client",
-      title: "Join a server by ticket, SSH, or bundle",
-      detail: "Paste an invite ticket or enrol over SSH — the key stays on this device. A .vallum-bundle file also works.",
+      title: "Join a server by ticket or bundle",
+      detail: "Paste an invite ticket — the key stays on this device. A .vallum-bundle file also works.",
       command: "sudo vallum join <ticket>",
       actionLabel: "Join network…",
       triggerId: "join-network-btn",
@@ -236,7 +236,7 @@ export function FirstRun({
               </div>
             </div>
             <div className="lg:col-span-6">
-              <CryptoArchitecture suite="0x0003" />
+              <CryptoArchitecture suite="0x0006" />
             </div>
           </div>
         </Panel>

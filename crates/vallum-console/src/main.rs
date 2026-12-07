@@ -4,6 +4,7 @@
 // whose WebKitGTK cannot even start. The same commands as the desktop
 // console, served by a binary that has never heard of a webview.
 
+use std::io::IsTerminal;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -15,22 +16,33 @@ fn main() {
     if args.iter().any(|arg| arg == "--help" || arg == "-h") {
         println!("vallum-console — the Vallum operations console over loopback HTTP");
         println!();
-        println!("usage: vallum-console [--port N] [--ui DIR]");
+        println!("usage: vallum-console [--port N] [--ui DIR] [--open | --no-open]");
         println!();
-        println!("  --port N   listen port (default 7317, loopback only)");
-        println!("  --ui DIR   serve the UI assets from DIR instead of the embedded copy");
+        println!("  --port N     listen port (default 7317, auto-falls back if busy)");
+        println!("  --ui DIR     serve the UI assets from DIR instead of the embedded copy");
+        println!("  --open       open the authenticated URL in your default browser");
+        println!("  --no-open    print the authenticated URL without opening a browser");
         println!();
-        println!("open http://127.0.0.1:7317 in any browser. The desktop console");
-        println!("(vallum-gui) is the same console in a native window; this binary is the");
-        println!("fallback for machines where its WebKitGTK runtime cannot start.");
+        println!("When run in an interactive terminal, vallum-console prints a one-time");
+        println!("tokenized URL (http://127.0.0.1:<port>/?token=...) and opens it in your");
+        println!("browser automatically. The desktop console (vallum-gui) is the same UI");
+        println!("in a native window; this binary works on any machine without WebKitGTK.");
         return;
     }
-    let port = args
+    let port_arg = args
         .iter()
         .position(|arg| arg == "--port")
         .and_then(|at| args.get(at + 1))
-        .and_then(|value| value.parse().ok())
-        .unwrap_or(7317u16);
+        .and_then(|value| value.parse().ok());
+    let explicit_port = port_arg.is_some();
+    let port = port_arg.unwrap_or(7317u16);
+    let open_browser = if args.iter().any(|arg| arg == "--no-open") {
+        false
+    } else if args.iter().any(|arg| arg == "--open") {
+        true
+    } else {
+        std::io::stderr().is_terminal()
+    };
     let ui = args
         .iter()
         .position(|arg| arg == "--ui")
@@ -55,7 +67,11 @@ fn main() {
             "ui/dist".to_owned()
         });
     let console = Arc::new(Console::new());
-    if let Err(error) = serve::serve(port, PathBuf::from(ui), console) {
+    let options = serve::ServeOptions {
+        explicit_port,
+        open_browser,
+    };
+    if let Err(error) = serve::serve_with_options(port, PathBuf::from(ui), console, options) {
         eprintln!("vallum-console: {error}");
         std::process::exit(1);
     }

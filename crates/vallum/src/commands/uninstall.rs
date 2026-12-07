@@ -21,10 +21,11 @@ use crate::commands::server::systemctl;
 use crate::error::Error;
 use crate::say;
 
-const BINARIES: [&str; 3] = [
+const BINARIES: [&str; 4] = [
     "/usr/bin/vallum",
     "/usr/bin/vallum-quick",
     "/usr/bin/vallum-gui",
+    "/usr/bin/vallum-console",
 ];
 
 /// Privileged helpers and deploy libs `install.sh` lands outside the package
@@ -79,9 +80,10 @@ const UNITS: [&str; 13] = [
     "/etc/systemd/system/vallum-metrics.timer",
 ];
 
-const MAN_PAGES: [&str; 3] = [
+const MAN_PAGES: [&str; 4] = [
     "/usr/share/man/man8/vallum.8",
     "/usr/share/man/man8/vallum-quick.8",
+    "/usr/share/man/man8/vallum-console.8",
     "/usr/share/man/man5/vallum.toml.5",
 ];
 

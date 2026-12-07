@@ -507,8 +507,11 @@ fn draw_empty_state(frame: &mut Frame<'_>, area: Rect) {
             Span::styled("EVERY BOUNDARY UNDER WATCH", t.text_bold()),
         ]));
         text.push(Line::from(vec![
-            Span::styled("  suite 0x0003 ", t.muted()),
-            Span::styled("X25519 + sntrup761 + ML-KEM-768 (tri-hybrid)", t.signal()),
+            Span::styled("  suite 0x0006 ", t.muted()),
+            Span::styled(
+                "X25519 + sntrup761 + HQC-128 (dual-KDF tri-hybrid)",
+                t.signal(),
+            ),
             Span::styled(" · layer-3 post-quantum tunnel", t.subtext()),
         ]));
         text.push(Line::from(""));

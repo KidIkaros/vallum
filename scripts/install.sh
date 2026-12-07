@@ -754,6 +754,12 @@ install_docs() {
 
     if [ -f "$TMPFILES_DIR/vallum-tmpfiles.conf" ]; then
         run systemd-tmpfiles --create "$TMPFILES_DIR/vallum-tmpfiles.conf" >/dev/null 2>&1 || true
+        # vallum-tmpfiles.conf creates /run/vallum as root:root for hosts
+        # without a vallum group, which clobbers the chgrp above; restore it.
+        if getent group vallum >/dev/null 2>&1; then
+            run chgrp vallum "$RUNTIME_DIR"
+            run chmod 1770 "$RUNTIME_DIR"
+        fi
     fi
     # The metrics timer is opt-in: it only earns an `enable` when this host
     # already runs node_exporter's textfile collector, which is what it feeds.
@@ -981,6 +987,7 @@ if [ "$INSTALL_ONLY" -eq 1 ] || [ "$substantive" -eq 0 ]; then
     # Ordered by how often each goal lands here: most installs join a network
     # somebody else runs. `setup --remote` deploys a server *onto* a remote
     # host — naming it "join" was the lie a first-run user acted on.
+    echo "  open the console  vallum-console   (or vallum-gui on desktop)"
     echo "  join a network    open the invite link (vallum://…), or: sudo vallum-ops join"
     echo "  run a server      sudo vallum setup --server"
     echo "  check it works    vallum doctor"
