@@ -227,12 +227,13 @@ if [ -d /run/systemd/system ]; then
     # be rebuilt, so its copy timer is enabled rather than offered. The service
     # is conditioned on the database existing: inert on a host with no desk.
     systemctl enable --now vallum-desk-backup.timer 2>/dev/null || true
-    # The console's privileged path needs a sudoers rule, and a package cannot
-    # write one: the rule names a user and the package does not know who is
-    # installing it. The console falls back to polkit without it.
+    # The console's Tier-1 privileged path needs a scoped sudoers rule, and a
+    # package cannot write one: the rule names a user and the package does not
+    # know who is installing it. Tier-2 verbs always fall back to polkit.
     if [ ! -f /etc/sudoers.d/vallum-ops ] && [ -x /usr/local/sbin/vallum-ops ]; then
-        echo "vallum: to let the console run its privileged path without a password:" >&2
-        echo "    echo 'YOUR_USER ALL=(root) NOPASSWD: /usr/local/sbin/vallum-ops' | sudo tee /etc/sudoers.d/vallum-ops >/dev/null" >&2
+        echo "vallum: to let the console run Tier-1 ops without a password, install" >&2
+        echo "    the Tier-1 argument-scoped template (packaging/vallum-ops-sudoers or scripts/install.sh)" >&2
+        echo "    to /etc/sudoers.d/vallum-ops with YOUR_USER substituted, then run:" >&2
         echo "    sudo visudo -cf /etc/sudoers.d/vallum-ops" >&2
     fi
 fi

@@ -219,13 +219,13 @@ def _tty_confirm(question, out=sys.stdout, inp=sys.stdin):
 
 
 def _privileged_join_available():
-    """True when passwordless sudo grants the audited dispatcher — the same
+    """True when passwordless sudo grants `vallum-ops join` — the same
     trust boundary the TUI/GUI join uses. Probing `sudo -n -l` avoids running
     the join twice (a failed privileged join must not fall through to a second
     attempt that spends the ticket again)."""
     try:
         probe = subprocess.run(
-            ["sudo", "-n", "-l", "/usr/local/sbin/vallum-ops"],
+            ["sudo", "-n", "-l", "/usr/local/sbin/vallum-ops", "join"],
             capture_output=True, text=True)
     except FileNotFoundError:
         return False

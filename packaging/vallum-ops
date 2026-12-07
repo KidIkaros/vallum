@@ -105,8 +105,17 @@ resolve_conf() {
     elif [ -f "/etc/vallum/${req#vallum-}.toml" ]; then
         printf '/etc/vallum/%s.toml' "${req#vallum-}"
     else
-        local first
-        first=$(ls /etc/vallum/*.toml 2>/dev/null | head -1 || true)
+        local first="" c
+        for c in /etc/vallum/*.toml; do
+            [ -f "$c" ] || continue
+            if grep -qE '^[[:space:]]*\[interface\][[:space:]]*$' "$c" 2>/dev/null; then
+                first=$c
+                break
+            fi
+        done
+        if [ -z "$first" ]; then
+            first=$(ls /etc/vallum/*.toml 2>/dev/null | head -1 || true)
+        fi
         printf '%s' "${first:-$CONF}"
     fi
 }

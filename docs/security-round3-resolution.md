@@ -226,6 +226,13 @@ error.
 
 ## R4 — `vallum-ops` verbs tiered by trust-boundary crossing (fixes R3-2)
 
+> **Status: implemented 2026-12-06**
+>
+> - [`packaging/vallum-ops-sudoers`](../packaging/vallum-ops-sudoers) is argument-scoped to Tier-1 boundary-internal verbs (`list`, `status`, `journal`, `service start|stop|restart`, `enable`, `disable`, `revert`, `full-tunnel`, `trace`, `enroll-off`, `invite *`, `sync`, `sync --check`, `update --check`, `help`/`-h`/`--help`). Tier-2 authority-crossing verbs (`join`, `remove`, `setup-server`, `update`, `update <tag>`, `self-update`) have no `NOPASSWD` rule, so `sudo -n` refuses and [`vallum-console`](../crates/vallum-console/src/lib.rs) falls back to `pkexec` / interactive `sudo`.
+> - [`service/vallum-uri`](../service/vallum-uri) probes `sudo -n -l /usr/local/sbin/vallum-ops join` rather than the bare binary path so the URI handler's join path reflects the Tier-2 policy.
+> - [`packaging/debian/postinst`](../packaging/debian/postinst), [`crates/vallum/Cargo.toml`](../crates/vallum/Cargo.toml), and [`scripts/install.sh`](../scripts/install.sh) no longer suggest a wildcard `NOPASSWD: /usr/local/sbin/vallum-ops` fallback.
+> - Verified in [`scripts/accept-ops.sh`](../scripts/accept-ops.sh) against real `sudo`/`visudo` in Ubuntu 24.04 for all Tier-1 allow shapes, all Tier-2 refusal shapes, and `vallum-desk` isolation.
+
 ### Mechanism
 
 The insight that makes this cheap: **the console already falls back to

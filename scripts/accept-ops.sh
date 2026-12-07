@@ -183,5 +183,84 @@ printf '%s' "$out" | grep -q 'mode:      unknown' \
 docker exec "$NAME" chmod 644 /etc/vallum/vallum0.toml
 ok "unprivileged status says unknown for an unreadable config, without noise"
 
+say "sudoers: Tier-1 NOPASSWD allow vs Tier-2 refusal and vallum-desk isolation"
+if ! docker exec "$NAME" command -v sudo >/dev/null 2>&1; then
+    docker exec "$NAME" bash -c 'apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq sudo' >/dev/null \
+        || die "sudo is unavailable and could not be installed in $NAME"
+fi
+docker exec "$NAME" bash -c '
+    id -u opsuser >/dev/null 2>&1 || useradd --create-home --shell /bin/bash opsuser
+    id -u vallum-desk >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin vallum-desk
+    printf "#!/bin/sh\nexit 0\n" > /usr/local/sbin/vallum-desk-ops
+    chmod 0755 /usr/local/sbin/vallum-desk-ops
+'
+sed 's/@USER@/opsuser/' "$REPO/packaging/vallum-ops-sudoers" > "$WORK/vallum-ops.sudoers"
+docker cp "$WORK/vallum-ops.sudoers" "$NAME:/etc/sudoers.d/vallum-ops" >/dev/null
+docker cp "$REPO/packaging/vallum-desk-ops-sudoers" "$NAME:/etc/sudoers.d/vallum-desk-ops" >/dev/null
+docker exec "$NAME" chown root:root /etc/sudoers.d/vallum-ops /etc/sudoers.d/vallum-desk-ops
+docker exec "$NAME" chmod 0440 /etc/sudoers.d/vallum-ops /etc/sudoers.d/vallum-desk-ops
+docker exec "$NAME" visudo -cf /etc/sudoers.d/vallum-ops >/dev/null \
+    || die "visudo failed on /etc/sudoers.d/vallum-ops"
+docker exec "$NAME" visudo -cf /etc/sudoers.d/vallum-desk-ops >/dev/null \
+    || die "visudo failed on /etc/sudoers.d/vallum-desk-ops"
+ok "sudoers templates install cleanly and pass visudo -cf"
+
+tier1_shapes=(
+    "list"
+    "status"
+    "status vallum0"
+    "journal"
+    "journal vallum0 25"
+    "service start vallum0"
+    "service stop vallum0"
+    "service restart vallum0"
+    "enable vallum0"
+    "disable vallum0"
+    "revert vallum0"
+    "full-tunnel vallum0 on"
+    "trace vallum0 on"
+    "enroll-off vallum0"
+    "invite alice"
+    "sync"
+    "sync --check"
+    "update --check"
+    "help"
+    "-h"
+    "--help"
+)
+for shape in "${tier1_shapes[@]}"; do
+    # shellcheck disable=SC2086
+    docker exec --user opsuser "$NAME" sudo -n -l /usr/local/sbin/vallum-ops $shape >/dev/null 2>&1 \
+        || die "opsuser denied Tier-1 sudo -n -l for: $shape"
+done
+ok "opsuser allows all ${#tier1_shapes[@]} Tier-1 vallum-ops shapes under sudo -n -l"
+
+tier2_shapes=(
+    "join"
+    "remove vallum0"
+    "setup-server"
+    "update"
+    "update v1.15.0"
+    "self-update"
+)
+for shape in "${tier2_shapes[@]}"; do
+    # shellcheck disable=SC2086
+    if docker exec --user opsuser "$NAME" sudo -n -l /usr/local/sbin/vallum-ops $shape >/dev/null 2>&1; then
+        die "opsuser unexpectedly allowed Tier-2 sudo -n -l for: $shape"
+    fi
+    # shellcheck disable=SC2086
+    if docker exec --user opsuser "$NAME" sudo -n /usr/local/sbin/vallum-ops $shape >/dev/null 2>&1; then
+        die "opsuser unexpectedly executed Tier-2 sudo -n for: $shape"
+    fi
+done
+ok "opsuser refuses both sudo -n -l and sudo -n for all ${#tier2_shapes[@]} Tier-2 shapes"
+
+docker exec --user vallum-desk "$NAME" sudo -n -l /usr/local/sbin/vallum-desk-ops >/dev/null 2>&1 \
+    || die "vallum-desk denied sudo -n -l /usr/local/sbin/vallum-desk-ops"
+if docker exec --user vallum-desk "$NAME" sudo -n -l /usr/local/sbin/vallum-ops list >/dev/null 2>&1; then
+    die "vallum-desk unexpectedly allowed /usr/local/sbin/vallum-ops list"
+fi
+ok "vallum-desk is scoped to vallum-desk-ops and cannot invoke vallum-ops"
+
 say "cleanup"
 printf '== PASS - the dispatcher resolves names the way its comments claim\n'

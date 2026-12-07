@@ -706,12 +706,12 @@ install_docs() {
             echo "note: sudoers validation failed — ops rule not installed" >&2
         fi
     elif [ -n "$ops_src" ]; then
-        # A dispatcher nobody can invoke passwordless leaves the Connect
-        # flow's join needing a password — say so rather than letting the
+        # A dispatcher nobody can invoke passwordless leaves Tier-1 console
+        # actions falling back to pkexec/sudo — say so rather than letting the
         # fallback look like a broken install.
-        echo "note: vallum-ops installed without its NOPASSWD rule (this release" >&2
-        echo "  ships no sudoers template). To enable the passwordless ops path:" >&2
-        echo "  echo 'YOUR_USER ALL=(root) NOPASSWD: /usr/local/sbin/vallum-ops' | sudo tee /etc/sudoers.d/vallum-ops" >&2
+        echo "note: vallum-ops installed without its Tier-1 NOPASSWD rule (this release" >&2
+        echo "  ships no sudoers template). Re-run scripts/install.sh from a release" >&2
+        echo "  bundle or render packaging/vallum-ops-sudoers to /etc/sudoers.d/vallum-ops." >&2
     fi
     desk_sudoers_src=""
     for candidate in "$SOURCE_DIR/vallum-desk-ops-sudoers" "packaging/vallum-desk-ops-sudoers"; do

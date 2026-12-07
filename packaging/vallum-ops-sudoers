@@ -1,4 +1,37 @@
-# vallum-ops: the console's privileged path. Grants the root-owned dispatcher
-# only — never a wildcard. Install with the operator's username substituted
-# and validate with visudo -cf before activating.
-@USER@ ALL=(root) NOPASSWD: /usr/local/sbin/vallum-ops
+# vallum-ops: the console's privileged path. Grants ONLY Tier-1 boundary-internal
+# verbs passwordless (read/inspect, service control, local tunnel/trace switches,
+# invite minting, sync, update --check, help). Tier-2 authority-crossing verbs
+# (join, remove, setup-server, update, self-update) are intentionally excluded
+# and fall through to pkexec / interactive sudo.
+# Install with the operator's username substituted and validate with visudo -cf.
+@USER@ ALL=(root) NOPASSWD: \
+    /usr/local/sbin/vallum-ops list, \
+    /usr/local/sbin/vallum-ops status, \
+    /usr/local/sbin/vallum-ops status *, \
+    /usr/local/sbin/vallum-ops journal, \
+    /usr/local/sbin/vallum-ops journal *, \
+    /usr/local/sbin/vallum-ops service start, \
+    /usr/local/sbin/vallum-ops service start *, \
+    /usr/local/sbin/vallum-ops service stop, \
+    /usr/local/sbin/vallum-ops service stop *, \
+    /usr/local/sbin/vallum-ops service restart, \
+    /usr/local/sbin/vallum-ops service restart *, \
+    /usr/local/sbin/vallum-ops enable, \
+    /usr/local/sbin/vallum-ops enable *, \
+    /usr/local/sbin/vallum-ops disable, \
+    /usr/local/sbin/vallum-ops disable *, \
+    /usr/local/sbin/vallum-ops revert, \
+    /usr/local/sbin/vallum-ops revert *, \
+    /usr/local/sbin/vallum-ops full-tunnel, \
+    /usr/local/sbin/vallum-ops full-tunnel *, \
+    /usr/local/sbin/vallum-ops trace, \
+    /usr/local/sbin/vallum-ops trace *, \
+    /usr/local/sbin/vallum-ops enroll-off, \
+    /usr/local/sbin/vallum-ops enroll-off *, \
+    /usr/local/sbin/vallum-ops invite *, \
+    /usr/local/sbin/vallum-ops sync, \
+    /usr/local/sbin/vallum-ops sync --check, \
+    /usr/local/sbin/vallum-ops update --check, \
+    /usr/local/sbin/vallum-ops help, \
+    /usr/local/sbin/vallum-ops -h, \
+    /usr/local/sbin/vallum-ops --help
