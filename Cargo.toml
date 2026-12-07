@@ -17,21 +17,16 @@ authors = ["Ikaros Digital", "Atomguard", "Vallum contributors"]
 repository = "https://github.com/KidIkaros/vallum"
 
 [workspace.dependencies]
-vallum-crypto = { path = "../vallum-protocol/crates/vallum-crypto" }
-vallum-crypto-sdk = { path = "../vallum-protocol/crates/vallum-crypto-sdk" }
-vallum-core = { path = "../vallum-protocol/crates/vallum-core" }
-vallum-tunnel = { path = "../vallum-protocol/crates/vallum-tunnel" }
+vallum-crypto = { git = "https://github.com/KidIkaros/vallum-protocol.git", tag = "v0.1.0" }
+vallum-crypto-sdk = { git = "https://github.com/KidIkaros/vallum-protocol.git", tag = "v0.1.0" }
+vallum-core = { git = "https://github.com/KidIkaros/vallum-protocol.git", tag = "v0.1.0" }
+vallum-tunnel = { git = "https://github.com/KidIkaros/vallum-protocol.git", tag = "v0.1.0" }
 
 # The only non-Vallum dependency of a library crate: prefix matching for
 # cryptokey routing. Small, safe, and `no_std`-friendly; hand-rolling CIDR
 # matching in the code that decides *where a packet goes* is how routing bugs
 # become security bugs.
 ipnet = "2.12"
-
-# The SDK is pinned to an exact git tag (never a floating version), so a bare
-# `git clone` of this repository builds without a sibling checkout. See the
-# plan's disruption playbook: an SDK bump only recompiles the adapter.
-origin-crypto-sdk = { git = "https://github.com/KidIkaros/OriginSDK.git", tag = "v0.10.1" }
 
 [workspace.lints.rust]
 missing_debug_implementations = "warn"

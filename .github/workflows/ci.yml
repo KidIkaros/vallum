@@ -129,14 +129,12 @@ jobs:
           npm ci --no-audit --no-fund
           npm run build
 
-      - name: Format (scoped to the Vallum crates)
+      - name: Format (scoped to the Vallum product crates)
         working-directory: vallum
-        # Never `--all`: the SDK is an external dependency and is not ours to format.
+        # Never `--all`: the SDK and protocol crates are external git dependencies.
         run: >
           cargo fmt
-          -p vallum-core -p vallum-tunnel -p vallum
-          -p vallum-crypto -p vallum-crypto-sdk -p vallum-crypto-contract
-          -p vallum-config -p vallum-quick -p vallum-gui
+          -p vallum -p vallum-config -p vallum-quick -p vallum-gui -p vallum-console
           -- --check
 
       - name: Clippy (all features)

@@ -73,11 +73,9 @@ fi
     || { echo "   FAIL  npm run build"; tail -15 /tmp/ci-local.out; exit 1; }
 echo "   PASS  ui/dist built"
 
-step "Format (scoped to the Vallum crates)"
+step "Format (scoped to the Vallum product crates)"
 check fmt cargo fmt \
-    -p vallum-core -p vallum-tunnel -p vallum -p vallum-crypto \
-    -p vallum-crypto-sdk -p vallum-crypto-contract -p vallum-config \
-    -p vallum-quick -p vallum-gui -- --check || true
+    -p vallum -p vallum-config -p vallum-quick -p vallum-gui -p vallum-console -- --check || true
 
 step "Clippy (all features, -D warnings)"
 check clippy cargo clippy --workspace --all-targets --all-features -- -D warnings || true
