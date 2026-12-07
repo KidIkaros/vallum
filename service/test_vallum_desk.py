@@ -25,6 +25,12 @@ import urllib.error
 import urllib.request
 from importlib.machinery import SourceFileLoader
 
+# Tests talk exclusively to an in-process 127.0.0.1 ThreadingHTTPServer; an
+# ambient HTTP_PROXY without NO_PROXY=127.0.0.1 would intercept loopback calls.
+urllib.request.install_opener(
+    urllib.request.build_opener(urllib.request.ProxyHandler({}))
+)
+
 DESK_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "vallum-desk")
 _spec = importlib.util.spec_from_loader("vallum_desk", SourceFileLoader("vallum_desk", DESK_PATH))
 assert _spec is not None and _spec.loader is not None, "the desk module must load"

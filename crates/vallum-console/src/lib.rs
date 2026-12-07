@@ -1326,7 +1326,10 @@ mod ux_tests {
             active: false,
         };
         assert!(sole_target(&[]).is_none());
-        assert_eq!(sole_target(&[laptop]).unwrap().name, "laptop");
+        assert_eq!(
+            sole_target(&[laptop]).map(|t| t.name.as_str()),
+            Some("laptop")
+        );
         assert!(sole_target(&[
             ServiceTarget {
                 name: "laptop".into(),
