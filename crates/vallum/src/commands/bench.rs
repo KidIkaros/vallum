@@ -29,7 +29,7 @@ const SAMPLES: usize = 64;
 #[derive(Debug, Args)]
 pub struct BenchArgs {
     /// The suite id, decimal or `0x`-prefixed hex. Defaults to dual post-lattice.
-    #[arg(long, default_value = "post-lattice-dual", value_name = "ID")]
+    #[arg(long, default_value = crate::keys::DEFAULT_SUITE_NAME, value_name = "ID")]
     suite: String,
 
     /// Payload size in bytes.

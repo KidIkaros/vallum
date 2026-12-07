@@ -19,10 +19,12 @@ pub struct KeygenArgs {
     output: PathBuf,
 
     /// The suite: id (decimal or `0x` hex) or name (`x25519-sntrup761`,
-    /// `x25519-mlkem768`, `tri-hybrid`, `post-lattice`, `post-lattice-dual`).
+    /// `x25519-mlkem768`, `tri-hybrid`, `post-lattice`, `post-lattice-dual`,
+    /// `decaf448-dual`).
     /// Defaults to `post-lattice-dual` — X25519 + sntrup761 + HQC-128 with the
-    /// dual-KDF combiner. Use `post-lattice` when joining a 0x0004 deployment.
-    #[arg(long, default_value = "post-lattice-dual", value_name = "ID")]
+    /// dual-KDF combiner. Use `post-lattice` when joining a 0x0004 deployment, or
+    /// `decaf448-dual` for opt-in Suite 0x0007.
+    #[arg(long, default_value = crate::keys::DEFAULT_SUITE_NAME, value_name = "ID")]
     suite: String,
 
     /// Also derive a hybrid signing key pair, turning on P3 identity.
@@ -214,17 +216,11 @@ pub fn pubkey(args: &PubkeyArgs, allow_insecure_key: bool) -> Result<(), Error> 
     Ok(())
 }
 
-/// Parse a suite id, accepting `3`, `0x0003`, or a name: `x25519-sntrup761`,
-/// `x25519-mlkem768`, `tri-hybrid`, `post-lattice`, `post-lattice-dual`.
+/// Parse a suite id, accepting decimal, `0x` hex, or any canonical name/alias in [`keys::SUITES`].
 pub fn parse_suite(text: &str) -> Result<u16, Error> {
     let text = text.trim();
-    match text.to_ascii_lowercase().as_str() {
-        "x25519-sntrup761" => return Ok(0x0001),
-        "x25519-mlkem768" => return Ok(0x0002),
-        "tri-hybrid" => return Ok(0x0003),
-        "post-lattice" => return Ok(0x0004),
-        "post-lattice-dual" | "dual" => return Ok(0x0006),
-        _ => {}
+    if let Some(id) = keys::suite_by_name(text) {
+        return Ok(id);
     }
     let parsed = if let Some(hex) = text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")) {
         u16::from_str_radix(hex, 16)
@@ -232,9 +228,13 @@ pub fn parse_suite(text: &str) -> Result<u16, Error> {
         text.parse::<u16>()
     };
     parsed.map_err(|e| {
+        let names = keys::SUITES
+            .iter()
+            .map(|spec| spec.cli_name)
+            .collect::<Vec<_>>()
+            .join(" / ");
         Error::Usage(format!(
-            "suite `{text}` is not an id or name (decimal, hex with a 0x prefix, or one of \
-             x25519-sntrup761 / x25519-mlkem768 / tri-hybrid / post-lattice / post-lattice-dual): {e}"
+            "suite `{text}` is not an id or name (decimal, hex with a 0x prefix, or one of {names}): {e}"
         ))
     })
 }
@@ -268,5 +268,13 @@ mod tests {
     fn key_alias_is_accepted_for_pubkey_private_key() {
         let cli = PubkeyCli::try_parse_from(["pubkey", "--key", "/path/to/key"]).unwrap();
         assert_eq!(cli.args.private_key, PathBuf::from("/path/to/key"));
+    }
+
+    #[test]
+    fn parse_suite_accepts_decaf448_dual_and_post_lattice_dual() {
+        assert_eq!(parse_suite("post-lattice-dual").unwrap(), 0x0006);
+        assert_eq!(parse_suite("decaf448-dual").unwrap(), 0x0007);
+        assert_eq!(parse_suite("decaf448").unwrap(), 0x0007);
+        assert_eq!(parse_suite("0x0007").unwrap(), 0x0007);
     }
 }

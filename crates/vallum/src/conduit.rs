@@ -90,7 +90,7 @@ impl ConduitCarrierKind {
 pub struct ConduitServerConfig {
     /// Local address to bind (e.g. `0.0.0.0:8443` or `127.0.0.1:0`).
     pub listen: SocketAddr,
-    /// Cryptographic suite ID (`0x0001`–`0x0004` or `0x0006`).
+    /// Cryptographic suite ID (`0x0001`–`0x0004`, `0x0006`, or `0x0007`).
     pub suite_id: u16,
     /// Responder's static PQ-hybrid identity.
     pub identity: Arc<StaticIdentity>,
@@ -109,7 +109,7 @@ pub struct ConduitServerConfig {
 pub struct ConduitClientConfig {
     /// Remote `vallum forward serve` endpoint.
     pub endpoint: SocketAddr,
-    /// Cryptographic suite ID (`0x0001`–`0x0004` or `0x0006`).
+    /// Cryptographic suite ID (`0x0001`–`0x0004`, `0x0006`, or `0x0007`).
     pub suite_id: u16,
     /// Initiator's static PQ-hybrid identity.
     pub identity: Arc<StaticIdentity>,

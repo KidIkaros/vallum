@@ -159,8 +159,8 @@ struct JoinArgs {
 
     /// The suite a freshly generated key is minted under (id or name).
     /// Must match the server's key suite. Defaults to `post-lattice-dual`;
-    /// use `post-lattice` for a 0x0004 server or `tri-hybrid` for legacy 0x0003.
-    #[arg(long, default_value = "post-lattice-dual", value_name = "ID")]
+    /// use `decaf448-dual` for 0x0007, `post-lattice` for 0x0004, or `tri-hybrid` for 0x0003.
+    #[arg(long, default_value = vallum::keys::DEFAULT_SUITE_NAME, value_name = "ID")]
     suite: String,
 
     /// Print every step and change nothing.

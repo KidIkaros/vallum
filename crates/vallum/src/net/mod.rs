@@ -2126,16 +2126,29 @@ mod tests {
         assert_eq!(&buf[..rn], resp.as_slice());
     }
 
+    fn bind_udp_and_tcp_same_port() -> (UdpSocket, TcpTransport) {
+        for _ in 0..32 {
+            let udp = UdpSocket::bind("127.0.0.1:0").expect("blackhole udp");
+            let addr = udp.local_addr().expect("target");
+            match TcpTransport::bind(addr) {
+                Ok(tcp) => {
+                    udp.set_read_timeout(Some(Duration::from_secs(2)))
+                        .expect("timeout");
+                    return (udp, tcp);
+                }
+                Err(err) if err.kind() == io::ErrorKind::AddrInUse => continue,
+                Err(err) => panic!("tcp server: {err:?}"),
+            }
+        }
+        panic!("could not bind matching UDP and TCP port after 32 attempts");
+    }
+
     #[test]
     fn auto_transport_staggers_to_tcp_when_udp_is_blackholed() {
         // Bind a UDP socket we never reply from (simulates firewall dropping UDP replies),
         // and bind a TcpTransport on the exact same address:port.
-        let blackhole_udp = UdpSocket::bind("127.0.0.1:0").expect("blackhole udp");
-        blackhole_udp
-            .set_read_timeout(Some(Duration::from_secs(2)))
-            .expect("timeout");
+        let (blackhole_udp, tcp_server) = bind_udp_and_tcp_same_port();
         let target = blackhole_udp.local_addr().expect("addr");
-        let tcp_server = TcpTransport::bind(target).expect("tcp server");
 
         let auto_client = AutoTransport::bind_with_timings(
             "127.0.0.1:0".parse().expect("addr"),
@@ -2356,12 +2369,8 @@ mod tests {
 
     #[test]
     fn auto_transport_handshake_filter_ignores_garbage_udp_and_staggers_to_tcp() {
-        let blackhole_udp = UdpSocket::bind("127.0.0.1:0").expect("blackhole udp");
-        blackhole_udp
-            .set_read_timeout(Some(Duration::from_secs(2)))
-            .expect("timeout");
+        let (blackhole_udp, tcp_server) = bind_udp_and_tcp_same_port();
         let target = blackhole_udp.local_addr().expect("target");
-        let tcp_server = TcpTransport::bind(target).expect("tcp server");
 
         let auto_client = AutoTransport::bind_with_timings_and_upgrade(
             "127.0.0.1:0".parse().expect("addr"),
@@ -2433,12 +2442,8 @@ mod tests {
         }
         assert_eq!(window.initial_packets.len(), AUTO_MAX_INITIAL_PACKETS);
 
-        let blackhole_udp = UdpSocket::bind("127.0.0.1:0").expect("blackhole udp");
-        blackhole_udp
-            .set_read_timeout(Some(Duration::from_secs(2)))
-            .expect("timeout");
+        let (blackhole_udp, tcp_server) = bind_udp_and_tcp_same_port();
         let target = blackhole_udp.local_addr().expect("target");
-        let tcp_server = TcpTransport::bind(target).expect("tcp server");
 
         let auto_client = AutoTransport::bind_with_timings(
             "127.0.0.1:0".parse().expect("addr"),

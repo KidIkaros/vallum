@@ -19,7 +19,7 @@ use crate::conduit::{
 };
 use crate::{keys, Error};
 
-/// Rootless Layer-4 stream & SOCKS5 conduit over Suite `0x0006` / `0x0004` / `0x0003` (`ADR-0042`).
+/// Rootless Layer-4 stream & SOCKS5 conduit over Suite `0x0007` / `0x0006` / `0x0004` / `0x0003` (`ADR-0042`).
 #[derive(Debug, Args)]
 pub struct ForwardArgs {
     #[command(subcommand)]

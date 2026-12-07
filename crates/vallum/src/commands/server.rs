@@ -371,11 +371,11 @@ pub struct InitArgs {
 
     /// The cryptographic suite the server key is minted under: id (decimal or
     /// `0x` hex) or name (`x25519-sntrup761`, `x25519-mlkem768`, `tri-hybrid`,
-    /// `post-lattice`, `post-lattice-dual`). Only applies when a NEW key is
-    /// generated — an existing key keeps the suite it was minted with, because
-    /// a seed expanded under one suite is not a key under another. Defaults to
-    /// `post-lattice-dual` (0x0006: post-lattice legs with a dual-KDF combiner).
-    #[arg(long, default_value = "post-lattice-dual", value_name = "ID")]
+    /// `post-lattice`, `post-lattice-dual`, `decaf448-dual`). Only applies when a
+    /// NEW key is generated — an existing key keeps the suite it was minted with,
+    /// because a seed expanded under one suite is not a key under another. Defaults
+    /// to `post-lattice-dual` (0x0006: post-lattice legs with a dual-KDF combiner).
+    #[arg(long, default_value = crate::keys::DEFAULT_SUITE_NAME, value_name = "ID")]
     pub suite: String,
 
     /// Drop ALL tunnel-to-tunnel forwarding between peers — the

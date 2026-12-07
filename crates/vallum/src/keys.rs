@@ -71,18 +71,104 @@ pub const KEY_FILE_VERSION: u32 = 1;
 /// The tag on a public-key line.
 pub const PUBLIC_TAG: &str = PUBLIC_LINE_TAG;
 
+/// Default CLI suite name (`0x0006`, X25519 + sntrup761 + HQC-128 dual-KDF).
+pub const DEFAULT_SUITE_NAME: &str = "post-lattice-dual";
+
+/// Single-source metadata for each cryptographic suite supported by Vallum.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SuiteSpec {
+    /// Numeric 16-bit suite identifier.
+    pub id: u16,
+    /// Canonical CLI name accepted by `--suite`.
+    pub cli_name: &'static str,
+    /// Accepted CLI aliases in addition to `cli_name`.
+    pub aliases: &'static [&'static str],
+    /// Concise cipher-leg description for generated configs and logs.
+    pub description: &'static str,
+    /// Display label rendered in TUI status views.
+    pub tui_label: &'static str,
+}
+
+/// Authoritative suite registry consumed by keygen/CLI parsing, descriptions, and TUI formatting.
+pub const SUITES: &[SuiteSpec] = &[
+    SuiteSpec {
+        id: 0x0001,
+        cli_name: "x25519-sntrup761",
+        aliases: &[],
+        description: "x25519+sntrup761",
+        tui_label: "0x0001 (sntrup761)",
+    },
+    SuiteSpec {
+        id: 0x0002,
+        cli_name: "x25519-mlkem768",
+        aliases: &[],
+        description: "x25519+ml-kem-768",
+        tui_label: "0x0002 (ml-kem-768)",
+    },
+    SuiteSpec {
+        id: 0x0003,
+        cli_name: "tri-hybrid",
+        aliases: &[],
+        description: "x25519+sntrup761+ml-kem-768",
+        tui_label: "0x0003 (tri-hybrid)",
+    },
+    SuiteSpec {
+        id: 0x0004,
+        cli_name: "post-lattice",
+        aliases: &[],
+        description: "x25519+sntrup761+hqc-128",
+        tui_label: "0x0004 (post-lattice)",
+    },
+    SuiteSpec {
+        id: 0x0006,
+        cli_name: "post-lattice-dual",
+        aliases: &["dual"],
+        description: "x25519+sntrup761+hqc-128+dual-kdf",
+        tui_label: "0x0006 (post-lattice dual)",
+    },
+    SuiteSpec {
+        id: 0x0007,
+        cli_name: "decaf448-dual",
+        aliases: &["decaf448", "post-lattice-decaf448"],
+        description: "decaf448+sntrup761+hqc-128+dual-kdf",
+        tui_label: "0x0007 (decaf448 post-lattice dual)",
+    },
+];
+
+/// Resolves a CLI suite name or alias (case-insensitive) to its 16-bit suite id.
+#[must_use]
+pub fn suite_by_name(name: &str) -> Option<u16> {
+    let lower = name.trim().to_ascii_lowercase();
+    SUITES
+        .iter()
+        .find(|spec| spec.cli_name == lower || spec.aliases.contains(&lower.as_str()))
+        .map(|spec| spec.id)
+}
+
+/// Formats a `0xXXXX` suite string for TUI display, preserving unknown strings verbatim.
+#[must_use]
+pub fn tui_suite_label(suite_hex: &str) -> String {
+    let trimmed = suite_hex.trim();
+    if let Some(hex) = trimmed
+        .strip_prefix("0x")
+        .or_else(|| trimmed.strip_prefix("0X"))
+    {
+        if let Ok(id) = u16::from_str_radix(hex, 16) {
+            if let Some(spec) = SUITES.iter().find(|spec| spec.id == id) {
+                return spec.tui_label.to_owned();
+            }
+        }
+    }
+    trimmed.to_owned()
+}
+
 /// A suite's operator-facing name, for generated comments and log lines.
 #[must_use]
 pub fn describe_suite(suite_id: u16) -> &'static str {
-    match suite_id {
-        0x0001 => "x25519+sntrup761",
-        0x0002 => "x25519+ml-kem-768",
-        0x0003 => "x25519+sntrup761+ml-kem-768",
-        0x0004 => "x25519+sntrup761+hqc-128",
-        0x0006 => "x25519+sntrup761+hqc-128+dual-kdf",
-        0x0007 => "decaf448+sntrup761+hqc-128+dual-kdf",
-        _ => "unknown",
-    }
+    SUITES
+        .iter()
+        .find(|spec| spec.id == suite_id)
+        .map_or("unknown", |spec| spec.description)
 }
 
 /// The contents of a private-key file.
