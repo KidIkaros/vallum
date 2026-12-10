@@ -766,6 +766,23 @@ pub fn run(
     let mut control_rebind_warned: Option<Instant> = None;
     let control_rebind_remind = Duration::from_secs(3600);
 
+    // Seed peer endpoints for the UDP reader before entering the loop so the
+    // first RespHello back from a dialed peer is exempted from stranger buckets.
+    if let Ok(mut set) = peer_endpoints.lock() {
+        for (id, _) in device.peers() {
+            if let Some(endpoint) = device.endpoint(id) {
+                set.insert(endpoint);
+            }
+        }
+    }
+
+    // Wake every peer with a configured endpoint and persistent keepalive right
+    // away instead of waiting a full 25 s interval before dialing `InitHello`.
+    let mut startup_keepalive_kick = collect_startup_keepalive_kicks(&mut device);
+    if !startup_keepalive_kick.is_empty() {
+        thread::sleep(Duration::from_millis(5));
+    }
+
     loop {
         if shutdown.is_triggered() {
             break;
@@ -873,7 +890,12 @@ pub fn run(
             }
         }
 
-        let event = match rx.recv_timeout(tick) {
+        let wait = if startup_keepalive_kick.is_empty() {
+            tick
+        } else {
+            Duration::ZERO
+        };
+        let event = match rx.recv_timeout(wait) {
             Ok(Input::Control {
                 request,
                 privileged,
@@ -970,6 +992,11 @@ pub fn run(
             Some(event) => device.handle(reading, event, rng),
             None => device.poll(reading, rng),
         };
+        if !startup_keepalive_kick.is_empty() {
+            for (id, interval) in startup_keepalive_kick.drain(..) {
+                let _ = device.set_persistent_keepalive(id, Some(interval));
+            }
+        }
 
         // One-way silence, said once per transition. A path that dies under a
         // live socket is invisible to every counter in the snapshot: the sends
@@ -1455,4 +1482,67 @@ mod tests {
             "an unreadable directory must never read as \"the socket was deleted\""
         );
     }
+
+    #[test]
+    fn startup_keepalive_kick_triggers_immediate_handshake_then_restores_interval() {
+        use super::{Action, Clock, Device};
+        use std::sync::Arc;
+        use vallum_protocol::sans_io::core::identity::StaticIdentity;
+        use vallum_protocol::sans_io::core::Tai64n;
+        use vallum_protocol::tunnel::PeerConfig;
+        use vallum_protocol::Suite;
+
+        let suite = Suite::PostLatticeDual;
+        let mut rng = crate::entropy::OsRng;
+        let alice = StaticIdentity::generate(&suite, &[0x11; 32]).unwrap();
+        let bob = StaticIdentity::generate(&suite, &[0x22; 32]).unwrap();
+        let peer = PeerConfig::new("server", bob.to_peer())
+            .with_endpoint("107.175.238.82:51820".parse().unwrap())
+            .with_persistent_keepalive(Duration::from_secs(25));
+        let mut device = Device::new(Arc::new(suite), alice, vec![peer], &mut rng, 1_000).unwrap();
+
+        let kicks = super::collect_startup_keepalive_kicks(&mut device);
+        assert_eq!(kicks.len(), 1);
+        assert_eq!(kicks[0].1, Duration::from_secs(25));
+
+        let actions = device.poll(Clock::new(1_005, Tai64n::ZERO), &mut rng);
+        assert!(
+            actions
+                .iter()
+                .any(|action| matches!(action, Action::Send { .. })),
+            "startup kick must emit InitHello immediately instead of waiting 25 s"
+        );
+        for (id, interval) in kicks {
+            device
+                .set_persistent_keepalive(id, Some(interval))
+                .expect("restore interval");
+        }
+        assert_eq!(
+            device.peers().next().unwrap().1.persistent_keepalive(),
+            Some(Duration::from_secs(25))
+        );
+    }
+}
+
+fn collect_startup_keepalive_kicks(
+    device: &mut Device,
+) -> Vec<(vallum_protocol::tunnel::PeerId, Duration)> {
+    let targets: Vec<_> = device
+        .peers()
+        .filter_map(|(id, cfg)| {
+            device.endpoint(id)?;
+            let interval = cfg.persistent_keepalive()?;
+            Some((id, interval))
+        })
+        .collect();
+    let mut kicks = Vec::with_capacity(targets.len());
+    for (id, interval) in targets {
+        if device
+            .set_persistent_keepalive(id, Some(Duration::from_millis(1)))
+            .is_ok()
+        {
+            kicks.push((id, interval));
+        }
+    }
+    kicks
 }

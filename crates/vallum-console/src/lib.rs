@@ -21,7 +21,8 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 
 use actions::{
-    BundleOut, Done, InterfaceFields, InviteFields, JoinFields, PeerFields, ServerSetupFields,
+    BundleOut, Done, InterfaceFields, InviteFields, JoinFields, PeerFields, ReachDone, ReachFields,
+    ServerSetupFields,
 };
 use snapshot::Snapshot;
 
@@ -554,6 +555,21 @@ pub fn join_network_at(console: &Arc<Console>, fields: &JoinFields) -> Result<Do
     })
 }
 
+pub fn reach_peer_at(console: &Arc<Console>, fields: &ReachFields) -> Result<ReachDone, String> {
+    let (target, role, name, rendezvous) = actions::validate_reach_fields(fields)?;
+    let stdin_payload = format!("{target}\n{role}\n{name}\n{rendezvous}");
+    let output = run_ops_with_stdin(&["reach"], Some(&stdin_payload))?;
+    let done = actions::parse_reach_output(&output, &name);
+    let dir = std::env::var_os("VALLUM_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| vallum_config::runtime_dir().to_path_buf());
+    select_path(
+        console,
+        dir.join(format!("{name}.sock")).display().to_string(),
+    );
+    Ok(done)
+}
+
 pub fn setup_server_at(console: &Arc<Console>, fields: &ServerSetupFields) -> Result<Done, String> {
     actions::validate_server_setup_fields(fields)?;
     let addr = fields.address.trim();
@@ -712,6 +728,11 @@ pub fn dispatch(
         "join_network" => {
             let fields: JoinFields = serde_json::from_value(body).map_err(|e| e.to_string())?;
             return answer(join_network_at(console, &fields)?);
+        }
+        "reach_peer" => {
+            let fields: ReachFields = serde_json::from_value(body).map_err(|e| e.to_string())?;
+            return serde_json::to_value(reach_peer_at(console, &fields)?)
+                .map_err(|error| error.to_string());
         }
         "setup_server" => {
             let fields: ServerSetupFields =

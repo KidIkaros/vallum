@@ -59,6 +59,25 @@ pub struct JoinFields {
     pub desk: String,
 }
 
+/// Fields for the zero-trust Vallum Reach pairing flow (`ADR-0061`).
+#[derive(Clone, Debug, Default, Deserialize, serde::Serialize)]
+#[serde(default)]
+pub struct ReachFields {
+    pub target: String,
+    pub role: String,
+    pub name: String,
+    pub rendezvous: String,
+}
+
+/// Result returned when `reach_peer` pairs and installs a tunnel.
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct ReachDone {
+    pub message: String,
+    pub spark: Option<String>,
+    pub path: Option<String>,
+    pub interface: String,
+}
+
 /// A parsed `vallum://join` deep link — what the desk's Connect button emits.
 #[derive(Clone, Debug, serde::Serialize)]
 pub struct JoinUriIntent {
@@ -546,6 +565,86 @@ pub fn validate_server_setup_fields(fields: &ServerSetupFields) -> Result<(), St
         }
     }
     Ok(())
+}
+
+/// Validate `ReachFields` before passing them to `vallum-ops reach`.
+pub fn validate_reach_fields(
+    fields: &ReachFields,
+) -> Result<(String, String, String, String), String> {
+    let target = fields.target.trim();
+    if target.is_empty() {
+        return Err("enter a 3-word phrase (e.g. 28-gravel-iris) or server hostname".to_owned());
+    }
+    if target.len() > 128
+        || target.starts_with('-')
+        || !target
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+    {
+        return Err(
+            "target must be a 3-word phrase or hostname (letters, digits, '.', '-', '_')"
+                .to_owned(),
+        );
+    }
+    let role = match fields.role.trim() {
+        "" | "exit" => "exit",
+        "mesh" => "mesh",
+        other => return Err(format!("invalid role `{other}` — choose exit or mesh")),
+    };
+    let raw_name = fields.name.trim();
+    let name = if raw_name.is_empty() {
+        "laptop"
+    } else {
+        let checked = validate_peer_name(raw_name)?;
+        if checked.len() > 15 || checked == "vallum-cleanup" {
+            return Err("connection name must be 1–15 characters (not vallum-cleanup)".to_owned());
+        }
+        checked
+    };
+    let rendezvous = fields.rendezvous.trim();
+    if !rendezvous.is_empty()
+        && (rendezvous.len() > 128
+            || rendezvous.starts_with('-')
+            || !rendezvous
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | ':' | '-' | '_')))
+    {
+        return Err(
+            "rendezvous server must be host:port (letters, digits, '.', ':', '-', '_')".to_owned(),
+        );
+    }
+    Ok((
+        target.to_owned(),
+        role.to_owned(),
+        name.to_owned(),
+        rendezvous.to_owned(),
+    ))
+}
+
+/// Parse Confirmation Spark and traversal path from `vallum reach` output.
+pub fn parse_reach_output(output: &str, name: &str) -> ReachDone {
+    let mut spark = None;
+    let mut path = None;
+    for line in output.lines() {
+        let trimmed = line.trim();
+        if let Some((_, value)) = trimmed.split_once("Confirmation spark:") {
+            let value = value.trim();
+            if !value.is_empty() {
+                spark = Some(value.to_owned());
+            }
+        } else if let Some((_, value)) = trimmed.split_once("Traversal resolved:") {
+            let value = value.trim();
+            if !value.is_empty() {
+                path = Some(value.to_owned());
+            }
+        }
+    }
+    ReachDone {
+        message: format!("Connected to `{name}` via Vallum Reach"),
+        spark,
+        path,
+        interface: name.to_owned(),
+    }
 }
 
 /// Add a peer to the running device.
@@ -2146,5 +2245,74 @@ public_key = "{old}"
         assert!(written.contains("10.7.0.2/32"), "{written}");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reach_fields_validate_and_apply_defaults() {
+        let (target, role, name, rv) = validate_reach_fields(&ReachFields {
+            target: " 28-gravel-iris ".to_owned(),
+            role: "".to_owned(),
+            name: "".to_owned(),
+            rendezvous: "".to_owned(),
+        })
+        .unwrap();
+        assert_eq!(target, "28-gravel-iris");
+        assert_eq!(role, "exit");
+        assert_eq!(name, "laptop");
+        assert_eq!(rv, "");
+
+        let (_, role_mesh, name_custom, rv_custom) = validate_reach_fields(&ReachFields {
+            target: "wingman.gold".to_owned(),
+            role: "mesh".to_owned(),
+            name: "work".to_owned(),
+            rendezvous: "107.175.238.82:51822".to_owned(),
+        })
+        .unwrap();
+        assert_eq!(role_mesh, "mesh");
+        assert_eq!(name_custom, "work");
+        assert_eq!(rv_custom, "107.175.238.82:51822");
+
+        for bad in [
+            ReachFields::default(),
+            ReachFields {
+                target: "-flag".to_owned(),
+                ..ReachFields::default()
+            },
+            ReachFields {
+                target: "28-gravel-iris;rm".to_owned(),
+                ..ReachFields::default()
+            },
+            ReachFields {
+                target: "28-gravel-iris".to_owned(),
+                role: "admin".to_owned(),
+                ..ReachFields::default()
+            },
+            ReachFields {
+                target: "28-gravel-iris".to_owned(),
+                name: "too-long-interface".to_owned(),
+                ..ReachFields::default()
+            },
+            ReachFields {
+                target: "28-gravel-iris".to_owned(),
+                rendezvous: "-evil".to_owned(),
+                ..ReachFields::default()
+            },
+        ] {
+            assert!(validate_reach_fields(&bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn parse_reach_output_extracts_spark_and_path() {
+        let sample = "\
+vallum: Confirmation spark: 2085 (magpie laurel)
+vallum: Traversal resolved: Direct(107.175.238.82:60053)
+vallum: Wrote config
+";
+        let done = parse_reach_output(sample, "laptop");
+        assert_eq!(done.interface, "laptop");
+        assert_eq!(done.spark.as_deref(), Some("2085 (magpie laurel)"));
+        assert_eq!(done.path.as_deref(), Some("Direct(107.175.238.82:60053)"));
+        assert!(done.message.contains("laptop"));
     }
 }

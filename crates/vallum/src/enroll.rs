@@ -64,6 +64,7 @@ const MAX_OFFERS: usize = 4;
 /// first; SHA3-only post-lattice remains the compatibility posture; tri-hybrid
 /// is the legacy-interop floor — VEN2 clients know nothing else.
 const SERVER_CEREMONY_SUITES: &[u16] = &[
+    vallum_protocol::sans_io::crypto_sdk::SUITE_POST_LATTICE_DECAF448_DUAL,
     vallum_protocol::sans_io::crypto_sdk::SUITE_POST_LATTICE_DUAL,
     vallum_protocol::sans_io::crypto_sdk::SUITE_POST_LATTICE,
     vallum_protocol::sans_io::crypto_sdk::SUITE_TRI_HYBRID,

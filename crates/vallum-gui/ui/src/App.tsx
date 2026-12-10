@@ -1,9 +1,8 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { useCallback, useEffect, useMemo, useState } from "react"
 import { toast } from "sonner"
 import {
   Activity,
   BookOpen,
-  KeyRound,
   LayoutGrid,
   ShieldCheck,
   ShieldOff,
@@ -29,16 +28,11 @@ import {
 import { bytes, hasBridge, health, listInterfaces, listTargets, onSnapshot, pingPeer, preflight, selectInterface, serviceState, watchWindowState, type Health, type PingResult, type Preflight, type ServiceStatus, type ServiceTarget } from "@/lib/bridge"
 import { LogsPanel } from "@/components/Service"
 import { GuardView } from "@/components/GuardView"
-import { HealthPanel } from "@/components/Health"
-import { NextSteps } from "@/components/NextSteps"
-import { verdictTone, type VerdictTone } from "@/lib/verdict"
 import { protectionState } from "@/lib/protection"
 import { formatError, suiteLabel } from "@/lib/validate"
-import { BoundaryGeometry, CryptoArchitecture, RampartSeal } from "@/components/BrandVisuals"
-import { DiagnosticCallout } from "@/components/DiagnosticCallout"
+import { CryptoArchitecture, RampartSeal } from "@/components/BrandVisuals"
 import { DiagnosticsModal, type DiagnosticsTab } from "@/components/DiagnosticsModal"
 import { PeerPalette } from "@/components/PeerPalette"
-import { matchDiagnostic } from "@/lib/diagnostics"
 import { PlanPanel } from "@/components/Plan"
 import { UserKeyCard, UserPreferencesPanel } from "@/components/UserIdentity"
 import { useUserPrefs } from "@/lib/userPrefs"
@@ -46,27 +40,15 @@ import { CopyButton } from "@/components/Copy"
 import { FirstRun, SocketUnreadable } from "@/components/FirstRun"
 import { JoinNetworkDialog, JoinUriBridge, SetupServerDialog } from "@/components/OnboardingDialogs"
 import { Button } from "@/components/ui/button"
-import { PacketPipelineFlow, TunnelFlowMap } from "@/components/DataFlow"
-import { TopTalkers, type PeerRate } from "@/components/TopTalkers"
-import { TrafficChart } from "@/components/TrafficChart"
-import { Diamond, Panel } from "@/components/ui/panel"
-import { TrafficHistory, formatAgeSec, freshness, freshnessLabel, loadHistory, rateLabel, sampleRate, saveHistory, type Sample } from "@/lib/traffic"
+import { PacketPipelineFlow } from "@/components/DataFlow"
+import { Panel } from "@/components/ui/panel"
+import { formatAgeSec, freshness, freshnessLabel } from "@/lib/traffic"
 import type { InterfaceEntry, Peer, Snapshot, SnapshotPayload } from "@/types"
 
-// The console is the TUI's dashboard rendered in the webview: same vocabulary
-// (◆ Vallum ) TUNNEL CONTROL, the semantic palette, traffic bars, the peer
-// detail shape) but composed for a window instead of a terminal. The design
-// rule: state first, then rate, then detail — each at its own size, so the eye
-// lands on "is my tunnel up" before anything else. Where a value is absent the
-// surface says so rather than rendering a plausible zero.
+// The console renders a calm Reach + Connect primary surface in GuardView,
+// while device, monitoring, and settings tools live in their dedicated tabs.
 
 const FRESH_SEC = 5 * 60
-
-// The console asks for a snapshot once a second, and the first answer lands in
-// milliseconds. Three asks that carried no data is a socket with nothing behind
-// it, not a page that is still loading — counted in asks rather than in seconds,
-// so the answer does not move with the clock.
-const SILENT_ATTEMPTS = 3
 
 // The console renders inside the Tauri webview, where `__TAURI_INTERNALS__`
 // is the IPC bridge. A plain browser tab has no bridge and no daemon, so the
@@ -138,218 +120,6 @@ function useLiveClock(): number {
     return () => window.clearInterval(timer)
   }, [])
   return now
-}
-
-/** State, rate, and freshness at three sizes — the screen's focal point. */
-function Hero({
-  data,
-  now,
-  samples,
-  health,
-  service,
-  live,
-  seen,
-  booting,
-  attempts,
-  replyAge,
-  socket,
-  error,
-  onOpenCatalog,
-  onOpenUserKeys,
-}: {
-  data: Snapshot | null
-  now: number
-  samples: Sample[]
-  health: Health | null
-  service: ServiceStatus | null
-  /** The daemon answered the most recent poll. */
-  live: boolean
-  /** A snapshot arrived at some point: an absent one is a disconnect, not a cold start. */
-  seen: boolean
-  /** True before the first snapshot poll has landed. */
-  booting: boolean
-  /** How many snapshots the console has asked for since the page opened. */
-  attempts: number
-  /** Seconds since the daemon last sent data — not since the last frame. */
-  replyAge: number | null
-  socket: string
-  error: string | null
-  onOpenCatalog?: (code?: string) => void
-  onOpenUserKeys?: () => void
-}) {
-  const up = anyPeerUp(data, now)
-  // A socket in the runtime directory with nothing answering it is a stale file,
-  // a daemon that died, or a permission this user does not have. "…" is the one
-  // thing the focal point must not say, because all three have the same next
-  // step and none of them is "wait longer".
-  const silent = !seen && attempts >= SILENT_ATTEMPTS
-  // Data still on screen that has stopped arriving is retained, and says so. The
-  // TUI has said "showing retained snapshot" since it had a socket to lose; a
-  // console that keeps painting a dead tunnel in the live colours is worse than
-  // one that shows less.
-  const lost = seen && !live
-  const handshake = data?.peers
-    .map((p) => p.last_handshake_sec)
-    .filter((s) => s > 0)
-    .sort((a, b) => b - a)[0]
-  const rx = sampleRate(samples, "rx")
-  const tx = sampleRate(samples, "tx")
-  const last = samples.at(-1) ?? { rx: 0, tx: 0 }
-  // One derivation per render: the headline, its tone and its tooltip all read
-  // this value.
-  const protection = protectionState(health, service, live, true, up)
-  const verdict: { label: string; detail: string; tone: VerdictTone } = {
-    label: protection.title,
-    detail: protection.explanation,
-    tone: protection.state === "protected" ? "live"
-      : protection.state === "attention" || protection.state === "leak" ? "fault"
-        : protection.state === "checking" ? "muted" : "stale",
-  }
-  const tone = silent ? "text-fault" : verdictTone[verdict?.tone ?? "muted"]
-  const visibleError =
-    error && error !== "no interface selected" ? error : null
-  // The one thing allowed to move forever: a live tunnel breathes. The dot
-  // only renders while the daemon is answering with peers up, so a retained
-  // snapshot never pulses in the live colour — and the reduced-motion guard
-  // in index.css stills it for anyone who asks for less motion.
-  const heartbeat = up && live && !silent
-  const peersUp =
-    data?.peers.filter((p) => p.last_handshake_sec > 0 && now - p.last_handshake_sec < FRESH_SEC).length ?? 0
-  const beam =
-    silent || verdict?.tone === "fault"
-      ? "hero-beam-fault"
-      : lost || verdict?.tone === "stale"
-        ? "hero-beam-stale"
-        : heartbeat || verdict?.tone === "live"
-          ? "hero-beam-live"
-          : ""
-
-  return (
-    <section className={`surface-raised ${beam} animate-in fade-in slide-in-from-bottom-2 rounded-xl px-5 py-4 duration-500`}>
-      <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-4">
-        <div className="flex min-w-[220px] flex-1 flex-col gap-1.5">
-          <span className="micro">Protection</span>
-          <div className="flex items-center gap-2.5">
-            {heartbeat ? (
-              <span className="relative flex size-2.5 shrink-0" aria-hidden="true">
-                <span className="bg-live absolute inline-flex h-full w-full animate-ping rounded-full opacity-60" />
-                <span className="bg-live relative inline-flex size-2.5 rounded-full" />
-              </span>
-            ) : (
-              <Diamond />
-            )}
-            <span
-              key={silent ? "silent" : (verdict?.label ?? (booting ? "connecting" : "…"))}
-              className={`animate-in fade-in text-2xl leading-none font-bold tracking-tight uppercase duration-300 ${tone}`}
-              title={silent ? `Nothing answers ${socket || "the control socket"}` : verdict?.detail}
-            >
-              {silent ? "Daemon unreachable" : verdict ? verdict.label : booting ? "Connecting…" : "…"}
-            </span>
-          </div>
-          {!silent && (
-            <span className="text-muted-foreground text-xs">
-              {data ? (
-                <>
-                  {data.interface} · {data.addresses[0] ?? "no IP"} ·{" "}
-                  {handshake ? `last handshake ${formatAgeSec(now - handshake)} ago` : "no handshake yet"}
-                </>
-              ) : seen ? (
-                "Showing last snapshot — daemon silent"
-              ) : (
-                "Waiting for daemon snapshot"
-              )}
-            </span>
-          )}
-          <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px]">
-            <span className="border-border bg-secondary/70 text-foreground rounded border px-2 py-0.5 font-medium uppercase">
-              {data?.expected_egress === "full" || health?.expected_full ? "Full tunnel" : "Split tunnel"}
-            </span>
-            {data?.public_line && (
-              <CopyButton value={data.public_line} label="Copy Public Key" title="Copy this device's public key line" />
-            )}
-            {onOpenUserKeys && (
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                className="h-8 gap-1.5 px-2.5 text-xs"
-                onClick={onOpenUserKeys}
-                title="View this device's public key QR, operator profile, and preferences"
-              >
-                <KeyRound className="text-signal size-3.5" aria-hidden />
-                <span>User &amp; Keys</span>
-              </Button>
-            )}
-          </div>
-        </div>
-
-        <BoundaryGeometry
-          interfaceName={data?.interface ?? "vallum0"}
-          address={data?.addresses[0] ?? "—"}
-          suite={data?.suite ?? "0x0003"}
-          verdictLabel={silent ? "UNREACHABLE" : verdict?.label ?? "IDLE"}
-          tone={silent ? "fault" : (verdict?.tone ?? "muted")}
-          peersUp={peersUp}
-          totalPeers={data?.peers.length ?? 0}
-          live={live}
-        />
-
-        <div className="flex items-end gap-7">
-          {(
-            [
-              ["Download", rx, last.rx, "signal"] as const,
-              ["Upload", tx, last.tx, "violet"] as const,
-            ]
-          ).map(([label, rate, total, seriesTone]) => (
-            <div key={label} className="flex flex-col gap-1">
-              <span className={`micro ${seriesTone === "signal" ? "text-signal" : "text-violet"}`}>
-                <span aria-hidden>{seriesTone === "signal" ? "▼ " : "▲ "}</span>
-                {label}
-              </span>
-              <span
-                className={`font-mono text-2xl leading-none font-bold tracking-tight ${
-                  seriesTone === "signal" ? "text-signal" : "text-violet"
-                }`}
-              >
-                {live ? rateLabel(rate) : "—"}
-              </span>
-              <span className="text-muted-foreground text-xs">
-                total {seen ? bytes(total) : "—"}
-              </span>
-            </div>
-          ))}
-        </div>
-      </div>
-      {lost && (
-        <p className="text-stale mt-2 text-xs">
-          the daemon is not answering — everything below is the last snapshot it sent
-          {replyAge !== null ? `, ${replyAge}s ago` : ""}, kept on screen rather than
-          blanked. Writes stay disabled until it answers.
-        </p>
-      )}
-      {silent && (
-        <p className="text-fault mt-2 text-xs">
-          a socket is here but nothing answers it{socket ? `: ${socket}` : ""} — start the tunnel
-          from Overview, or read its own log for why it is not running.
-        </p>
-      )}
-      {visibleError && (
-        <p className={`mt-1 text-xs ${live ? "text-fault" : "text-muted-foreground"}`}>
-          {live ? "daemon" : "last control error"}: {visibleError}
-        </p>
-      )}
-      {(() => {
-        const diag = matchDiagnostic(visibleError || (silent ? "socket silent" : null))
-        return diag ? (
-          <DiagnosticCallout
-            entry={diag}
-            detail={visibleError || undefined}
-            onOpenCatalog={onOpenCatalog}
-          />
-        ) : null
-      })()}
-    </section>
-  )
 }
 
 function peerState(peer: Peer, now: number) {
@@ -1101,20 +871,9 @@ export default function App() {
   // The last answer the daemon actually gave. A disconnect keeps it on screen,
   // marked, instead of blanking the cockpit into "nothing is configured".
   const [retained, setRetained] = useState<SnapshotPayload | null>(null)
-  const [samples, setSamples] = useState<Sample[]>([])
-  const [peerRates, setPeerRates] = useState<PeerRate[]>([])
-  const prevPeers = useRef(new Map<string, { rx: number; tx: number; at: number }>())
   const [selectedPeer, setSelectedPeer] = useState<string | null>(null)
-  // When the daemon last answered with data — not when a frame last arrived.
-  // Error frames keep coming every second, and a clock they reset would say
-  // "just now" about a snapshot that stopped an hour ago.
   const [lastUpdate, setLastUpdate] = useState<number | null>(null)
-  const history = useRef(new TrafficHistory())
   const now = useLiveClock()
-  // How many snapshots have been asked for. A socket file with nothing behind it
-  // and a daemon one poll behind look identical for a moment, and the count is
-  // what tells them apart without waiting on a clock.
-  const [attempts, setAttempts] = useState(0)
 
   useEffect(() => watchWindowState(), [])
 
@@ -1206,42 +965,15 @@ export default function App() {
   // exactly what a daemon would — and nothing else.
   const ingest = useCallback((payload: SnapshotPayload) => {
     setPayload(payload)
-    setAttempts((count) => count + 1)
     if (payload.data) {
       setRetained(payload)
       setLastUpdate(Date.now() / 1000)
-      if (history.current.recent().length === 0 && payload.data.interface) {
-        const restored = loadHistory(payload.data.interface)
-        if (restored.length > 1) history.current.restore(restored)
-      }
-      const at = Date.now()
-      const rx = payload.data.peers.reduce((sum, p) => sum + p.rx_bytes, 0)
-      const tx = payload.data.peers.reduce((sum, p) => sum + p.tx_bytes, 0)
-      history.current.push(rx, tx, at, payload.data.counters.established)
-      setSamples([...history.current.recent()])
-      if (payload.data.interface) saveHistory(payload.data.interface, history.current.recent())
       const peers = payload.data.peers
       setSelectedPeer((cur) =>
         cur && peers.some((p) => p.fingerprint === cur)
           ? cur
           : (peers[0]?.fingerprint ?? null),
       )
-      // Per-peer rates need two snapshots; the first visit only seeds the baseline.
-      const rates: PeerRate[] = []
-      const next = new Map<string, { rx: number; tx: number; at: number }>()
-      for (const peer of peers) {
-        next.set(peer.fingerprint, { rx: peer.rx_bytes, tx: peer.tx_bytes, at })
-        const prev = prevPeers.current.get(peer.fingerprint)
-        if (!prev) continue
-        const dt = (at - prev.at) / 1000
-        if (dt <= 0) continue
-        const peerRx = Math.max(0, peer.rx_bytes - prev.rx) / dt
-        const peerTx = Math.max(0, peer.tx_bytes - prev.tx) / dt
-        if (peerRx > 0 || peerTx > 0) rates.push({ name: peer.name, rx: peerRx, tx: peerTx })
-      }
-      prevPeers.current = next
-      rates.sort((a, b) => b.rx + b.tx - (a.rx + a.tx))
-      setPeerRates(rates)
     }
   }, [])
 
@@ -1273,7 +1005,6 @@ export default function App() {
   }, [inApp, ingest])
 
   const live = payload?.ok === true
-  const booting = attempts === 0 && payload === null && retained === null
   // Data has arrived at some point: a failure frame with no data behind it is a
   // daemon that never answered, not one that stopped.
   const seen = retained !== null
@@ -1281,10 +1012,6 @@ export default function App() {
   // keep their content and the labels say which it is.
   const data = payload?.data ?? retained?.data ?? null
   const currentName = targets.find((target) => target.path === selectedTarget)?.name ?? ""
-  const currentIndex = Math.max(
-    0,
-    interfaces.findIndex((entry) => entry.name === currentName),
-  )
   const switchInterface = useCallback(
     (delta = 1) => {
       if (targets.length < 2) return
@@ -1527,6 +1254,12 @@ export default function App() {
           onSelect={chooseTarget}
           onRetryTargets={refreshTargets}
           onChanged={refreshAfterChange}
+          onReached={(done) => {
+            refreshTargets()
+            refreshAfterChange()
+            const targetPath = `/run/vallum/${done.interface}.sock`
+            setSelectedTarget(targetPath)
+          }}
           onSetup={() => setSection("setup")}
           onDetails={() => openDiagnostics("doctor")}
         />
@@ -1547,7 +1280,7 @@ export default function App() {
             onOpenCatalog={(code) => openDiagnostics(code ? "codes" : "doctor", code)}
           />
           {/* Trigger targets for the guide steps — the dialogs work before any
-              socket exists (ticket join, SSH enrol, server init, bundle import). */}
+              socket exists (ticket join, server init, bundle import). */}
           <div className="hidden" aria-hidden>
             <JoinNetworkDialog />
             <SetupServerDialog />
@@ -1555,7 +1288,7 @@ export default function App() {
           </div>
         </>
       ) : interfaces.length === 0 || !selectedTarget || targetsStatus !== "ready" ? (
-        section === "setup" || targets.length === 0 && facts?.config === false ? (
+        section === "setup" ? (
           <FirstRun facts={facts} onRetry={loadFacts}
             onOpenCatalog={(code) => openDiagnostics(code ? "codes" : "doctor", code)} />
         ) : section !== "overview" && section !== "all" ? (
@@ -1577,71 +1310,6 @@ export default function App() {
           {/* All sections stay mounted and use CSS `hidden` when inactive so
               keyboard shortcuts and the command palette (`:`) can trigger any
               dialog or button ID from any tab without losing state. */}
-          <div className={section === "overview" || section === "all" ? "flex flex-col gap-4" : "hidden"}>
-            <details className="group border-border/50 rounded-xl border">
-              <summary className="text-muted-foreground hover:text-foreground cursor-pointer px-4 py-2.5 text-xs select-none">
-                Details — the machinery behind the state
-              </summary>
-              <div className="flex flex-col gap-4 p-4 pt-2">
-            <Hero
-              data={data}
-              now={now}
-              samples={samples}
-              health={hostHealth}
-              service={service}
-              live={live}
-              seen={seen}
-              booting={booting}
-              attempts={attempts}
-              replyAge={replyAge}
-              socket={interfaces[currentIndex]?.path ?? ""}
-              error={payload?.error ?? null}
-              onOpenCatalog={(code) => openDiagnostics(code ? "codes" : "doctor", code)}
-              onOpenUserKeys={() => setSection("settings")}
-            />
-            <NextSteps
-              onChanged={refreshAfterChange}
-              onNavigate={setSection}
-              onOpenDiagnostics={(tab) => openDiagnostics(tab)}
-              publicLine={data?.public_line}
-            />
-            <TunnelFlowMap
-              data={data}
-              health={hostHealth}
-              rates={peerRates}
-              rxRate={sampleRate(samples, "rx")}
-              txRate={sampleRate(samples, "tx")}
-              now={now}
-              live={live}
-              onSelectPeer={(fp) => {
-                setSelectedPeer(fp)
-                setSection("devices")
-              }}
-            />
-            <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
-              <div className="min-w-0 lg:col-span-5">
-                <HealthPanel
-                  health={hostHealth}
-                  stale={!live}
-                  onChanged={refreshAfterChange}
-                  onOpenCatalog={(code) => openDiagnostics(code ? "codes" : "doctor", code)}
-                />
-              </div>
-              <div className="flex min-w-0 flex-col gap-4 lg:col-span-7">
-                <Panel title="Throughput">
-                  <TrafficChart samples={samples} />
-                  <TopTalkers rates={peerRates} peers={data?.peers ?? []} />
-                </Panel>
-                <Panel
-                  title={`Cryptographic Architecture — Suite ${suiteLabel(data?.suite ?? "0x0003")}`}
-                >
-                  <CryptoArchitecture suite={data?.suite ?? "0x0003"} />
-                </Panel>
-              </div>
-            </div>
-              </div>
-            </details>
-          </div>
 
           <section
             aria-label="Peers"

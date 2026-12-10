@@ -44,9 +44,9 @@ use vallum::Error;
                   a device, and `vallum import-bundle` sets up the client.\n\n\
                   The daemon is Linux-only this release; see docs/deployment/server.md.\n\n\
                   Security Notice: Post-quantum primitives rely on origin-crypto-sdk \
-                  (EXPERIMENTAL — NOT FOR PRODUCTION USE). Vallum employs a tri-hybrid \
-                  design (X25519 + sntrup761 + ML-KEM-768); breaking session keys requires \
-                  breaking all three legs."
+                  (EXPERIMENTAL — NOT FOR PRODUCTION USE). Vallum employs a \
+                  post-lattice-dual design (X25519 + sntrup761 + HQC-128 dual-KDF, \
+                  suite 0x0006)."
 )]
 struct Cli {
     /// Absent means "tell me what this machine can be", not an error.
@@ -93,6 +93,8 @@ enum Command {
     Showconf(ShowconfArgs),
     /// Ask a running daemon to stop, and wait for its acknowledgement.
     Stop(StopArgs),
+    /// Emergency brake: drop the kill switch, withdraw tunnel routes, and restore normal internet.
+    Panic,
     /// Measure the data plane's seal/open cost on this host.
     Bench(BenchArgs),
     /// Check the platform, config, control socket, and helper tools.
@@ -235,6 +237,7 @@ fn main() -> ExitCode {
         }),
         Command::Showconf(args) => control::showconf(&args),
         Command::Stop(args) => control::stop(&args),
+        Command::Panic => control::panic(),
         Command::Bench(args) => bench::bench(&args),
         Command::Doctor(args) => doctor::doctor(&args, cli.allow_insecure_key_permissions),
         Command::Policy(args) => policy::policy(&args),

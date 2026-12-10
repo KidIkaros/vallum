@@ -84,16 +84,11 @@
   }
   body {
     @apply bg-background text-foreground;
-    font-family: var(--font-mono);
-    font-variant-numeric: tabular-nums;
+    font-family: var(--font-sans);
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
     font-size: 14px;
     line-height: 1.5;
-    background-image:
-      linear-gradient(to right, rgb(48 54 61 / 0.07) 1px, transparent 1px),
-      linear-gradient(to bottom, rgb(48 54 61 / 0.07) 1px, transparent 1px);
-    background-size: 32px 32px;
   }
   code,
   pre,

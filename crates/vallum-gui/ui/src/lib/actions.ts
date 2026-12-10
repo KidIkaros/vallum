@@ -64,6 +64,25 @@ export interface JoinFields {
 export const joinNetwork = (fields: JoinFields) =>
   command<Done>("join_network", { fields })
 
+/** Fields for zero-trust Vallum Reach pairing (3-word phrase or hostname). */
+export interface ReachFields {
+  target: string
+  role: "exit" | "mesh"
+  name: string
+  rendezvous: string
+}
+
+/** Result returned when Vallum Reach pairs and installs a tunnel. */
+export interface ReachDone {
+  message: string
+  spark?: string | null
+  path?: string | null
+  interface: string
+}
+
+export const reachPeer = (fields: ReachFields) =>
+  command<ReachDone>("reach_peer", { fields })
+
 /** Fields for the "Host a Server" wizard. */
 export interface ServerSetupFields {
   address: string

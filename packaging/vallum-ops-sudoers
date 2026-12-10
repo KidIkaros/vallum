@@ -34,4 +34,5 @@
     /usr/local/sbin/vallum-ops update --check, \
     /usr/local/sbin/vallum-ops help, \
     /usr/local/sbin/vallum-ops -h, \
-    /usr/local/sbin/vallum-ops --help
+    /usr/local/sbin/vallum-ops --help, \
+    /usr/local/sbin/vallum-panic

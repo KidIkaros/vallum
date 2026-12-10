@@ -313,8 +313,14 @@ fn run_offerer(args: &ReachArgs, allow_insecure_key: bool) -> Result<(), Error> 
         slot
     };
 
-    let (sock, my_candidates) =
+    let (sock, discovered_candidates) =
         discover_candidates(rendezvous, server_endpoint_opt.as_deref(), &mut rng)?;
+    let my_candidates = match server_config_opt.as_ref() {
+        Some((_, overlay_networks)) => {
+            filter_overlay_candidates(discovered_candidates, overlay_networks)
+        }
+        None => discovered_candidates,
+    };
 
     let (offerer, m1) = ReachOfferer::start(&suite, &mut rng, &slot)
         .map_err(|e| Error::Usage(format!("reach offer start failed: {e}")))?;
@@ -374,13 +380,19 @@ fn run_offerer(args: &ReachArgs, allow_insecure_key: bool) -> Result<(), Error> 
     mailbox_put(rv_addr, &slot.slot_id, 3, m3)?;
     say!("Confirmation spark: {}", outcome.confirmation);
 
+    let peer_punch_candidates = match server_config_opt.as_ref() {
+        Some((_, overlay_networks)) => {
+            filter_overlay_candidates(outcome.peer_candidates.clone(), overlay_networks)
+        }
+        None => outcome.peer_candidates.clone(),
+    };
     let path = establish_path(
         &sock,
         &suite,
         &mut rng,
         &PunchConfig {
             punch_key: &outcome.punch_key,
-            peer_candidates: &outcome.peer_candidates,
+            peer_candidates: &peer_punch_candidates,
             relay_server: if args.no_relay {
                 None
             } else {
@@ -689,6 +701,20 @@ fn discover_candidates(
     Ok((sock, out))
 }
 
+fn filter_overlay_candidates(
+    candidates: Vec<SocketAddr>,
+    overlay_networks: &[IpNet],
+) -> Vec<SocketAddr> {
+    candidates
+        .into_iter()
+        .filter(|candidate| {
+            !overlay_networks
+                .iter()
+                .any(|network| network.contains(&candidate.ip()))
+        })
+        .collect()
+}
+
 fn ensure_parent_dir(path: &Path, action: &'static str) -> Result<(), Error> {
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
@@ -771,7 +797,7 @@ fn mint_identity_at(
     suite_id: u16,
 ) -> Result<(PathBuf, keys::SecretFile, vallum_protocol::StaticIdentity), Error> {
     ensure_parent_dir(path, "create key directory")?;
-    let secret = keys::new_secret(suite_id, true, entropy::seed());
+    let secret = keys::new_secret(suite_id, false, entropy::seed());
     keys::save_secret(path, &secret)?;
     let id = keys::identity(suite, &secret)?;
     Ok((path.to_path_buf(), secret, id))
@@ -884,20 +910,35 @@ fn write_peer_config(spec: &PeerConfigSpec<'_>) -> Result<(), Error> {
         .map(|a| format!("\"{a}\""))
         .collect::<Vec<_>>()
         .join(", ");
-    let quoted_allowed = spec
+    let has_v4 = spec.addresses.iter().any(|a| !a.contains(':'));
+    let has_v6 = spec.addresses.iter().any(|a| a.contains(':'));
+    let family_filtered: Vec<&String> = spec
         .allowed_ips
+        .iter()
+        .filter(|ip| (!ip.contains(':') && has_v4) || (ip.contains(':') && has_v6))
+        .collect();
+    let effective_allowed: Vec<&str> = if family_filtered.is_empty() {
+        spec.allowed_ips.iter().map(String::as_str).collect()
+    } else {
+        family_filtered.into_iter().map(String::as_str).collect()
+    };
+    let quoted_allowed = effective_allowed
         .iter()
         .map(|a| format!("\"{a}\""))
         .collect::<Vec<_>>()
         .join(", ");
-    let full_tunnel = spec
-        .allowed_ips
+    let full_tunnel = effective_allowed
         .iter()
-        .any(|a| a == "0.0.0.0/0" || a == "::/0");
+        .any(|a| *a == "0.0.0.0/0" || *a == "::/0");
     let fwmark_line = if full_tunnel { "fwmark = 51820\n" } else { "" };
+    let dns_line = if full_tunnel {
+        "dns = [\"1.1.1.1\", \"9.9.9.9\"]\n"
+    } else {
+        ""
+    };
 
     let body = format!(
-        "[interface]\nname = \"{iface}\"\nprivate_key = \"{}\"\naddresses = [{quoted_addrs}]\nlisten = \"0.0.0.0:0\"\ncontrol = \"{}/{iface}.sock\"\n{fwmark_line}\n[log]\nlevel = \"info\"\n\n[quick]\ntable = \"auto\"\n\n[[peer]]\nname = \"{}\"\npublic_key = \"{}\"\nendpoint = \"{}\"\nallowed_ips = [{quoted_allowed}]\npersistent_keepalive = 25\n",
+        "[interface]\nname = \"{iface}\"\nprivate_key = \"{}\"\naddresses = [{quoted_addrs}]\nlisten = \"0.0.0.0:0\"\ncontrol = \"{}/{iface}.sock\"\n{fwmark_line}\n[log]\nlevel = \"info\"\n\n[quick]\n{dns_line}table = \"auto\"\n\n[[peer]]\nname = \"{}\"\npublic_key = \"{}\"\nendpoint = \"{}\"\nallowed_ips = [{quoted_allowed}]\npersistent_keepalive = 25\n",
         spec.key_path.display(),
         vallum_config::RUNTIME_DIR,
         spec.peer_name,
@@ -907,4 +948,103 @@ fn write_peer_config(spec: &PeerConfigSpec<'_>) -> Result<(), Error> {
     toml::from_str::<vallum_config::Config>(&body)
         .map_err(|e| Error::Usage(format!("generated config failed validation: {e}")))?;
     keys::write_private(spec.out_toml, body.as_bytes())
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    fn temp_test_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("vallum-reach-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn mint_identity_uses_kem_only_compatible_with_uapi_syncconf() {
+        let dir = temp_test_dir("mint");
+        let key_path = dir.join("laptop.key");
+        let suite = Suite::PostLatticeDual;
+        let (_path, secret, _id) = mint_identity_at(&key_path, &suite, suite.suite_id()).unwrap();
+        assert!(
+            !secret.signing,
+            "Reach must mint kem-only identities (signing = false) to match UAPI syncconf"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn server_candidates_exclude_the_overlay_being_provisioned() {
+        let overlay: IpNet = "10.7.0.1/20".parse().unwrap();
+        let public = "107.175.238.82:51820".parse().unwrap();
+        let lan = "192.168.1.10:51820".parse().unwrap();
+        let overlay_ep = "10.7.0.1:51820".parse().unwrap();
+        let filtered = filter_overlay_candidates(
+            vec![public, overlay_ep, lan],
+            std::slice::from_ref(&overlay),
+        );
+        assert_eq!(filtered, vec![public, lan]);
+    }
+
+    #[test]
+    fn write_peer_config_filters_ipv6_for_ipv4_only_full_tunnel_and_sets_dns() {
+        let dir = temp_test_dir("full");
+        let toml_path = dir.join("laptop.toml");
+        let key_path = dir.join("laptop.key");
+        let suite = Suite::PostLatticeDual;
+        let (_kp, _sec, peer_id) = mint_identity_at(&key_path, &suite, suite.suite_id()).unwrap();
+        let peer_line = keys::encode_public(suite.suite_id(), &peer_id.to_peer());
+        let addrs = vec!["10.7.0.2/20".to_owned()];
+        let allowed = vec!["0.0.0.0/0".to_owned(), "::/0".to_owned()];
+        write_peer_config(&PeerConfigSpec {
+            out_toml: &toml_path,
+            key_path: &key_path,
+            iface_raw: "laptop",
+            addresses: &addrs,
+            peer_name: "reach-peer",
+            peer_line: &peer_line,
+            endpoint: "107.175.238.82:51820",
+            allowed_ips: &allowed,
+        })
+        .unwrap();
+
+        let text = std::fs::read_to_string(&toml_path).unwrap();
+        assert!(text.contains("allowed_ips = [\"0.0.0.0/0\"]"));
+        assert!(!text.contains("::/0"));
+        assert!(text.contains("fwmark = 51820"));
+        assert!(text.contains("dns = [\"1.1.1.1\", \"9.9.9.9\"]"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn write_peer_config_mesh_omits_fwmark_and_dns() {
+        let dir = temp_test_dir("mesh");
+        let toml_path = dir.join("mesh.toml");
+        let key_path = dir.join("mesh.key");
+        let suite = Suite::PostLatticeDual;
+        let (_kp, _sec, peer_id) = mint_identity_at(&key_path, &suite, suite.suite_id()).unwrap();
+        let peer_line = keys::encode_public(suite.suite_id(), &peer_id.to_peer());
+        let addrs = vec!["10.7.0.3/20".to_owned()];
+        let allowed = vec!["10.7.0.0/20".to_owned()];
+        write_peer_config(&PeerConfigSpec {
+            out_toml: &toml_path,
+            key_path: &key_path,
+            iface_raw: "mesh",
+            addresses: &addrs,
+            peer_name: "reach-peer",
+            peer_line: &peer_line,
+            endpoint: "107.175.238.82:51820",
+            allowed_ips: &allowed,
+        })
+        .unwrap();
+
+        let text = std::fs::read_to_string(&toml_path).unwrap();
+        assert!(text.contains("allowed_ips = [\"10.7.0.0/20\"]"));
+        assert!(!text.contains("fwmark"));
+        assert!(!text.contains("dns ="));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

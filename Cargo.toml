@@ -17,8 +17,8 @@ authors = ["Ikaros Digital", "Atomguard", "Vallum contributors"]
 repository = "https://github.com/KidIkaros/vallum"
 
 [workspace.dependencies]
-# Pinned to the standalone vallum-protocol v0.2.1 release tag.
-vallum-protocol = { git = "https://github.com/KidIkaros/vallum-protocol.git", tag = "v0.2.1", default-features = false }
+# Pinned to the standalone vallum-protocol v0.3.1 release tag.
+vallum-protocol = { git = "https://github.com/KidIkaros/vallum-protocol.git", tag = "v0.3.1", default-features = false }
 
 # The only non-Vallum dependency of a library crate: prefix matching for
 # cryptokey routing. Small, safe, and `no_std`-friendly; hand-rolling CIDR

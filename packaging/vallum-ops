@@ -9,6 +9,7 @@
 #   vallum-ops full-tunnel [iface]   # the phase-3 trial (drift check, 90s revert timer)
 #   vallum-ops revert [iface]        # panic, restore split config, restart unit
 #   vallum-ops join                  # redeem a ticket or vallum://join URI on stdin
+#   vallum-ops reach                 # pair via 3-word phrase or host on stdin, install & connect
 #   vallum-ops remove <name>         # reverse join: stop the client, drop config+key
 #   vallum-ops setup-server [..]     # initialise this host as a server
 #   vallum-ops invite <name> [..]    # mint an invite + start the responder
@@ -48,6 +49,7 @@ vallum-ops — the named, audited privileged operations:
   full-tunnel [iface]     the phase-3 trial (drift check, 90s revert timer)
   revert [iface]          panic, restore split config, restart unit
   join                    redeem a ticket or vallum://join URI on stdin
+  reach                   pair via 3-word phrase or host on stdin, install & connect
   remove <name>           reverse join: stop the client, drop config+key
   setup-server [addr] [listen] [endpoint]   initialise this host as a server
   invite <name> [ttl] [iface] [pinned]      mint an invite + start the responder
@@ -224,6 +226,63 @@ join)
         printf '%s\n' "$join_ticket" | "$VALLUM_BIN" join -
     fi
     ;;
+reach)
+    # Pair via 3-word phrase or DNS hostname passed on stdin (so phrases stay
+    # off argv/ps), write the resulting client config + 0600 key into a private
+    # staging dir, and install/start the tunnel service via setup --client-config.
+    require_vallum 1.14.0
+    IFS= read -r reach_target || reach_target=""
+    IFS= read -r reach_role || reach_role="exit"
+    IFS= read -r reach_name || reach_name="laptop"
+    IFS= read -r reach_rendezvous || reach_rendezvous=""
+    [ -n "$reach_role" ] || reach_role="exit"
+    [ -n "$reach_name" ] || reach_name="laptop"
+    case "$reach_target" in
+        ""|-*|*[!A-Za-z0-9._-]*)
+            echo "vallum-ops: invalid reach target '$reach_target'" >&2
+            exit 2
+            ;;
+    esac
+    if [ "${#reach_target}" -gt 128 ]; then
+        echo "vallum-ops: reach target exceeds 128 characters" >&2
+        exit 2
+    fi
+    case "$reach_role" in
+        exit|mesh) ;;
+        *)
+            echo "vallum-ops: invalid reach role '$reach_role' (must be exit or mesh)" >&2
+            exit 2
+            ;;
+    esac
+    require_iface "$reach_name"
+    if [ -n "$reach_rendezvous" ]; then
+        case "$reach_rendezvous" in
+            -*|*[!A-Za-z0-9.:_-]*)
+                echo "vallum-ops: invalid reach rendezvous '$reach_rendezvous'" >&2
+                exit 2
+                ;;
+        esac
+        if [ "${#reach_rendezvous}" -gt 128 ]; then
+            echo "vallum-ops: reach rendezvous exceeds 128 characters" >&2
+            exit 2
+        fi
+    fi
+    reach_work=$(mktemp -d -t vallum-reach.XXXXXX)
+    chmod 700 "$reach_work"
+    trap 'rm -rf "$reach_work"' EXIT
+    reach_cmd=(
+        "$VALLUM_BIN" reach "$reach_target"
+        --role "$reach_role"
+        --name "$reach_name"
+        --out "$reach_work/$reach_name.toml"
+        --key-out "$reach_work/$reach_name.key"
+    )
+    if [ -n "$reach_rendezvous" ]; then
+        reach_cmd+=(--rendezvous "$reach_rendezvous")
+    fi
+    "${reach_cmd[@]}"
+    "$VALLUM_BIN" setup --client-config "$reach_work/$reach_name.toml" --yes
+    ;;
 remove)
     # Reverse `join` for a client this machine enrolled: disable and stop
     # its units, then drop the config + key from /etc/vallum — the out-of-
@@ -354,14 +413,30 @@ service)
             exit 2
             ;;
     esac
-    if [ "$action" = start ]; then
-        # A unit that has been killed a few times refuses to start until its
-        # failure counter is cleared, and the console reports a failure it
-        # caused.
-        systemctl reset-failed "vallum@$stem" 2>/dev/null || true
-    fi
-    systemctl "$action" "vallum@$stem"
-    systemctl is-active "vallum@$stem"
+    case "$action" in
+        start|restart)
+            # A unit that has been killed a few times refuses to start until its
+            # failure counter is cleared, and the console reports a failure it
+            # caused.
+            systemctl reset-failed "vallum@$stem" "vallum-quick@$stem" \
+                "vallum-quick-watch@$stem" 2>/dev/null || true
+            systemctl "$action" "vallum@$stem"
+            if systemctl cat "vallum-quick@$stem" >/dev/null 2>&1 \
+                && systemctl is-enabled --quiet "vallum-quick@$stem" 2>/dev/null; then
+                systemctl "$action" "vallum-quick@$stem"
+            fi
+            if systemctl is-enabled --quiet "vallum-quick-watch@$stem" 2>/dev/null; then
+                systemctl "$action" "vallum-quick-watch@$stem" 2>/dev/null || true
+            fi
+            systemctl is-active "vallum@$stem"
+            ;;
+        stop)
+            systemctl stop "vallum-quick-watch@$stem" "vallum-quick@$stem" \
+                "vallum-guard@$stem" 2>/dev/null || true
+            systemctl stop "vallum@$stem"
+            systemctl is-active "vallum@$stem" || true
+            ;;
+    esac
     ;;
 enable)
     # Boot persistence: the tunnel comes up after every power-up, in the

@@ -11,7 +11,7 @@ use tauri::{Emitter, State};
 use vallum_console::actions;
 use vallum_console::actions::{
     BundleOut, Done, InterfaceFields, InviteFields, JoinFields, KeyOut, MtuTuneOut, PeerFields,
-    QrFrame, ServerSetupFields,
+    QrFrame, ReachDone, ReachFields, ServerSetupFields,
 };
 use vallum_console::snapshot;
 use vallum_console::*;
@@ -97,6 +97,11 @@ fn invite_peer(console: State<'_, Arc<Console>>, fields: InviteFields) -> Result
 #[tauri::command]
 fn join_network(console: State<'_, Arc<Console>>, fields: JoinFields) -> Result<Done, String> {
     join_network_at(&console, &fields)
+}
+
+#[tauri::command]
+fn reach_peer(console: State<'_, Arc<Console>>, fields: ReachFields) -> Result<ReachDone, String> {
+    reach_peer_at(&console, &fields)
 }
 
 #[tauri::command]
@@ -450,6 +455,7 @@ fn main() {
             save_runtime,
             tune_mtu,
             join_network,
+            reach_peer,
             take_uri_intent,
             record_account,
             recorded_account,
@@ -541,6 +547,7 @@ mod transport_parity_tests {
         "save_runtime",
         "tune_mtu",
         "join_network",
+        "reach_peer",
         "setup_server",
         "close_enrollment",
     ];

@@ -21,7 +21,12 @@ DIR=${2:-/run/vallum}
 grp=$(sed -n 's/^group = //p' "$CONF" | head -n1 | tr -d '"')
 if [ -z "$grp" ]; then
     usr=$(sed -n 's/^user = //p' "$CONF" | head -n1 | tr -d '"')
-    grp=$(id -gn "$usr" 2>/dev/null)
+    if [ -n "$usr" ]; then
+        grp=$(id -gn "$usr" 2>/dev/null || true)
+    fi
+fi
+if [ -z "$grp" ] && getent group vallum >/dev/null 2>&1; then
+    grp="vallum"
 fi
 
 install -d -m 1770 "$DIR"

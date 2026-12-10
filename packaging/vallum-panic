@@ -20,9 +20,24 @@ for conf in /etc/vallum/*.toml; do
 done
 nft delete table inet vallum_policy >/dev/null 2>&1 && log "removed the policy table"
 
+# 1b. Detach routing tables, DNS, and any dns-proxy managed by vallum-quick.
+for conf in /etc/vallum/*.toml; do
+    [ -f "$conf" ] || continue
+    /usr/bin/vallum-quick detach "$conf" >/dev/null 2>&1 && log "detached routing/DNS ($conf)"
+done
+
 # 2. Routing: withdraw anything the tunnel owns, so a dead default route cannot
 #    keep blackholing the host.
-for iface in $(ip -o link show 2>/dev/null | awk -F': ' '/vallum/{print $2}' | cut -d@ -f1); do
+panic_ifaces=$(
+    {
+        ip -o link show 2>/dev/null | awk -F': ' '/vallum/{print $2}' | cut -d@ -f1
+        for conf in /etc/vallum/*.toml; do
+            [ -f "$conf" ] || continue
+            sed -n 's/^name = //p' "$conf" | head -n1 | tr -d '"'
+        done
+    } | awk 'NF && !seen[$0]++'
+)
+for iface in $panic_ifaces; do
     ip route del default dev "$iface" >/dev/null 2>&1 && log "removed default via $iface"
     ip -6 route del default dev "$iface" >/dev/null 2>&1
 done

@@ -23,7 +23,8 @@ use crate::Error;
 const MAX_SLOTS: usize = 256;
 const MAX_RELAYS: usize = 128;
 const RATE_WINDOW: Duration = Duration::from_secs(60);
-const RATE_MAX_PER_IP: usize = 120;
+const RATE_MAX_PUT_PER_IP: usize = 60;
+const RATE_MAX_GET_PER_IP: usize = 600;
 const RELAY_IDLE_TTL: Duration = Duration::from_secs(300);
 
 /// Configuration for [`run_relay_server`].
@@ -58,7 +59,8 @@ struct SlotEntry {
 #[derive(Default)]
 struct ServerState {
     slots: HashMap<[u8; 32], SlotEntry>,
-    rates: HashMap<IpAddr, Vec<Instant>>,
+    put_rates: HashMap<IpAddr, Vec<Instant>>,
+    get_rates: HashMap<IpAddr, Vec<Instant>>,
     relays: HashMap<[u8; 16], (u16, Instant)>,
     next_port_offset: u16,
 }
@@ -212,13 +214,18 @@ fn read_frame(stream: &mut TcpStream) -> std::io::Result<Vec<u8>> {
     Ok(buf)
 }
 
-fn admit_ip(st: &mut ServerState, ip: IpAddr, now: Instant) -> bool {
+fn admit_bucket(
+    rates: &mut HashMap<IpAddr, Vec<Instant>>,
+    ip: IpAddr,
+    now: Instant,
+    limit: usize,
+) -> bool {
     if ip.is_loopback() {
         return true;
     }
-    let hits = st.rates.entry(ip).or_default();
+    let hits = rates.entry(ip).or_default();
     hits.retain(|t| now.duration_since(*t) < RATE_WINDOW);
-    if hits.len() >= RATE_MAX_PER_IP {
+    if hits.len() >= limit {
         return false;
     }
     hits.push(now);
@@ -238,7 +245,11 @@ fn handle_mailbox(
     st.slots
         .retain(|_, v| now.duration_since(v.created) < cfg.slot_ttl);
 
-    if !admit_ip(&mut st, ip, now) {
+    let admitted = match &req {
+        MailboxRequest::Get { .. } => admit_bucket(&mut st.get_rates, ip, now, RATE_MAX_GET_PER_IP),
+        _ => admit_bucket(&mut st.put_rates, ip, now, RATE_MAX_PUT_PER_IP),
+    };
+    if !admitted {
         return MailboxResponse::RateLimited;
     }
 
@@ -258,8 +269,17 @@ fn handle_mailbox(
                 created: now,
                 stages: [None, None, None],
             });
-            entry.stages[(stage - 1) as usize] = Some(payload);
-            MailboxResponse::Ok
+            let cell = &mut entry.stages[(stage - 1) as usize];
+            match cell {
+                None => {
+                    *cell = Some(payload);
+                    MailboxResponse::Ok
+                }
+                // Retransmission of the same message is an idempotent retry;
+                // replacement is a mailbox race/takeover attempt and loses.
+                Some(existing) if *existing == payload => MailboxResponse::Ok,
+                Some(_) => MailboxResponse::Error(4),
+            }
         }
         MailboxRequest::Get { slot_id, stage } => {
             if !(1..=3).contains(&stage) {
@@ -448,11 +468,17 @@ pub fn mailbox_get(
         match send_tcp_mailbox(server, &pkt) {
             Ok(MailboxResponse::Payload(bytes)) => return Ok(bytes),
             Ok(MailboxResponse::RateLimited) => {
-                return Err(Error::Usage("rendezvous rate-limited".to_owned()));
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                thread::sleep(remaining.min(Duration::from_secs(2)));
+                continue;
             }
             _ => {}
         }
-        thread::sleep(Duration::from_millis(200));
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        thread::sleep(remaining.min(Duration::from_millis(500)));
     }
 
     Err(Error::Usage(format!(
@@ -489,4 +515,76 @@ fn bind_client_for(target: SocketAddr) -> Result<UdpSocket, Error> {
         IpAddr::from([0u8; 16])
     };
     UdpSocket::bind((ip, 0)).map_err(Error::Io)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn get_rate_budget_exceeds_put_cap_for_long_polling() {
+        let state = Mutex::new(ServerState::default());
+        let cfg = RelayConfig::default();
+        let ip = IpAddr::V4(Ipv4Addr::new(198, 51, 100, 10));
+        let slot_id = [7u8; 32];
+
+        for _ in 0..RATE_MAX_PUT_PER_IP {
+            let resp = handle_mailbox(
+                &state,
+                &cfg,
+                ip,
+                MailboxRequest::Put {
+                    slot_id,
+                    stage: 1,
+                    payload: vec![1, 2, 3],
+                },
+            );
+            assert!(matches!(resp, MailboxResponse::Ok));
+        }
+        let capped_put = handle_mailbox(
+            &state,
+            &cfg,
+            ip,
+            MailboxRequest::Put {
+                slot_id,
+                stage: 1,
+                payload: vec![1, 2, 3],
+            },
+        );
+        assert!(matches!(capped_put, MailboxResponse::RateLimited));
+
+        // Polling stage 2 must still succeed well past RATE_MAX_PUT_PER_IP.
+        for _ in 0..(RATE_MAX_PUT_PER_IP * 3) {
+            let resp = handle_mailbox(&state, &cfg, ip, MailboxRequest::Get { slot_id, stage: 2 });
+            assert!(matches!(resp, MailboxResponse::NotFound));
+        }
+    }
+
+    #[test]
+    fn mailbox_put_is_first_write_wins_with_idempotent_retry() {
+        let state = Mutex::new(ServerState::default());
+        let cfg = RelayConfig::default();
+        let ip = IpAddr::V4(Ipv4Addr::new(198, 51, 100, 11));
+        let slot_id = [9u8; 32];
+        let put = |payload: &[u8]| {
+            handle_mailbox(
+                &state,
+                &cfg,
+                ip,
+                MailboxRequest::Put {
+                    slot_id,
+                    stage: 1,
+                    payload: payload.to_vec(),
+                },
+            )
+        };
+
+        assert!(matches!(put(b"legitimate"), MailboxResponse::Ok));
+        assert!(matches!(put(b"legitimate"), MailboxResponse::Ok));
+        assert!(matches!(put(b"replacement"), MailboxResponse::Error(4)));
+        assert!(matches!(
+            handle_mailbox(&state, &cfg, ip, MailboxRequest::Get { slot_id, stage: 1 }),
+            MailboxResponse::Payload(bytes) if bytes == b"legitimate"
+        ));
+    }
 }

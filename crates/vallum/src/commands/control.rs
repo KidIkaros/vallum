@@ -2,8 +2,9 @@
 
 //! `show`, `showconf`, `setconf`, `addconf`, and `syncconf`.
 
-use std::io::Write;
+use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -449,11 +450,96 @@ fn device_lines(desired: &crate::config::Resolved, seed: &SharedSecret, current:
 /// socket is already same-user and `0600`, which is the same trust boundary, and
 /// unlike a signal it works for a daemon whose pid nobody wrote down.
 pub fn stop(args: &StopArgs) -> Result<(), Error> {
-    let path = control_path(args.config.as_deref(), args.control.as_deref())?;
+    let explicit_target = args.config.is_some() || args.control.is_some();
+    let path = if explicit_target {
+        control_path(args.config.as_deref(), args.control.as_deref())?
+    } else {
+        discover_single_socket(&crate::host::paths::runtime_dir()).ok_or_else(|| {
+            Error::Precondition(
+                "give --control <socket>, or --config <file> with a `control` field \
+                 (or run `vallum panic` to stop all tunnels and restore normal internet)"
+                    .to_owned(),
+            )
+        })?
+    };
     let reply = control::request(&path, "stop=1\n")?;
     expect_ok(&path, &reply)?;
     crate::say!("asked the daemon on {} to stop", path.display());
+    if !explicit_target {
+        if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+            eprintln!(
+                "note: if systemd Restart=always restarts `{stem}`, run `vallum panic` or `sudo systemctl stop vallum@{stem}`"
+            );
+        }
+    }
     Ok(())
+}
+
+fn discover_single_socket(dir: &Path) -> Option<PathBuf> {
+    let entries = std::fs::read_dir(dir).ok()?;
+    let mut sockets = Vec::new();
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if p.extension().and_then(|e| e.to_str()) == Some("sock") {
+            sockets.push(p);
+        }
+    }
+    if sockets.len() == 1 {
+        sockets.into_iter().next()
+    } else {
+        None
+    }
+}
+
+/// Emergency brake: run `/usr/local/sbin/vallum-panic` to drop the kill switch,
+/// detach tunnel routes/DNS, stop Vallum units, and restore normal internet.
+pub fn panic() -> Result<(), Error> {
+    const PANIC_BIN: &str = "/usr/local/sbin/vallum-panic";
+    if !Path::new(PANIC_BIN).is_file() {
+        return Err(Error::Precondition(
+            "vallum-panic is not installed at /usr/local/sbin/vallum-panic; run \
+             `sudo systemctl stop 'vallum-quick@*' 'vallum-guard@*' 'vallum@*'` or re-run `scripts/install.sh`"
+                .to_owned(),
+        ));
+    }
+
+    let status = if nix::unistd::Uid::effective().is_root() {
+        Command::new(PANIC_BIN).status().map_err(Error::Io)?
+    } else {
+        let passwordless = Command::new("sudo")
+            .args(["-n", "-l", PANIC_BIN])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success());
+        if passwordless {
+            Command::new("sudo")
+                .args(["-n", PANIC_BIN])
+                .status()
+                .map_err(Error::Io)?
+        } else if std::io::stdin().is_terminal() {
+            Command::new("sudo")
+                .arg(PANIC_BIN)
+                .status()
+                .map_err(Error::Io)?
+        } else {
+            return Err(Error::Precondition(
+                "root privilege required: run `sudo vallum panic` (or `sudo /usr/local/sbin/vallum-panic`)"
+                    .to_owned(),
+            ));
+        }
+    };
+
+    if status.success() {
+        Ok(())
+    } else {
+        Err(Error::Precondition(format!(
+            "`vallum-panic` exited with status {}; inspect `ip route` and `nft list ruleset`",
+            status
+                .code()
+                .map_or_else(|| "signal".to_owned(), |c| c.to_string())
+        )))
+    }
 }
 
 pub fn setconf(args: &SetconfArgs, replace: bool) -> Result<(), Error> {
