@@ -33,7 +33,7 @@
 //! The count is advisory and can be wrong for one tick; it exists to make the
 //! device's own fail-closed behaviour engage, not to be a measurement.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io;
 use std::net::SocketAddr;
 use std::path::Path;
@@ -173,6 +173,9 @@ pub struct SharedStats {
     dropped_unknown_index: AtomicU64,
     fragments_rate_limited: AtomicU64,
     control_rebind_failures: AtomicU64,
+    migrations_validated: AtomicU64,
+    migrations_failed: AtomicU64,
+    migration_probes_suppressed: AtomicU64,
 }
 
 impl SharedStats {
@@ -199,6 +202,12 @@ impl SharedStats {
             .store(stats.fragments_rate_limited, Ordering::Relaxed);
         self.control_rebind_failures
             .store(stats.control_rebind_failures, Ordering::Relaxed);
+        self.migrations_validated
+            .store(stats.migrations_validated, Ordering::Relaxed);
+        self.migrations_failed
+            .store(stats.migrations_failed, Ordering::Relaxed);
+        self.migration_probes_suppressed
+            .store(stats.migration_probes_suppressed, Ordering::Relaxed);
     }
 
     /// Read every counter as one [`LoopStats`].
@@ -217,6 +226,9 @@ impl SharedStats {
             dropped_unknown_index: self.dropped_unknown_index.load(Ordering::Relaxed),
             fragments_rate_limited: self.fragments_rate_limited.load(Ordering::Relaxed),
             control_rebind_failures: self.control_rebind_failures.load(Ordering::Relaxed),
+            migrations_validated: self.migrations_validated.load(Ordering::Relaxed),
+            migrations_failed: self.migrations_failed.load(Ordering::Relaxed),
+            migration_probes_suppressed: self.migration_probes_suppressed.load(Ordering::Relaxed),
         }
     }
 }
@@ -251,6 +263,19 @@ pub struct LoopStats {
     /// directory became unreachable — the daemon can see that something is
     /// wrong and cannot fix it, so this counter is how a scraper finds out.
     pub control_rebind_failures: u64,
+    /// Endpoint migrations validated by the reach pairing composition and
+    /// committed (product ADR-0064). This is the roaming-restored signal: a
+    /// laptop that hops networks and keeps its tunnel is this counter moving
+    /// on the far side.
+    pub migrations_validated: u64,
+    /// Migration validation transactions that failed — the peer never proved
+    /// control of the candidate tuple. Failure is also what a redirection
+    /// attempt looks like, so the counter is security-relevant, not just
+    /// operational.
+    pub migrations_failed: u64,
+    /// Migration probes withheld because the anti-amplification byte budget
+    /// for the tuple was exhausted — the composed response to a flood.
+    pub migration_probes_suppressed: u64,
 }
 
 /// Whether the control socket is there, gone, or cannot be inspected.
@@ -323,6 +348,10 @@ pub struct Attached {
     pub carrier_budget_cap: Option<usize>,
     /// The control socket, if configured.
     pub control: Option<ControlServer>,
+    /// The tunnel↔Reach migration composition (product ADR-0064), when the
+    /// host can support one. `None` keeps every migration trigger on the
+    /// fail-closed log path.
+    pub migration: Option<crate::reach::migration::MigrationComposition>,
     /// The addresses this interface owns. A packet leaving it may only carry
     /// one of these unless [`Self::forward`] is set: anything else is refused
     /// by the peer's `allowed_ips` check, so sending it converts a local
@@ -359,6 +388,86 @@ pub(crate) enum Input {
         privileged: bool,
         reply: mpsc::Sender<String>,
     },
+}
+
+/// One migration-composition step applied to the world: probes go straight
+/// onto the socket (they are rare control traffic and never fragment), and
+/// validated migrations become queued [`Event::EndpointValidated`] injections
+/// for the next loop iteration. A success is operator-visible — it is the one
+/// line that distinguishes "the peer roamed and we followed" from silence.
+fn apply_migration_output(
+    socket: &Arc<SharedSocket>,
+    device: &Device,
+    log: Logger,
+    out: crate::reach::migration::CompositionOutput,
+    injected: &mut VecDeque<Event>,
+    stats: &mut LoopStats,
+) {
+    stats.migrations_validated = stats
+        .migrations_validated
+        .saturating_add(out.validated.len() as u64);
+    stats.migrations_failed = stats
+        .migrations_failed
+        .saturating_add(out.failed.len() as u64);
+    stats.migration_probes_suppressed = stats
+        .migration_probes_suppressed
+        .saturating_add(out.suppressed.len() as u64);
+
+    for probe in out.probes {
+        if let Err(error) = send_datagram(socket, &probe.bytes, probe.remote) {
+            log_debug!(log, "migration probe to {} failed: {error}", probe.remote);
+        }
+    }
+    for (line, remote) in &out.failed {
+        let name = device
+            .peers()
+            .find(|(_, config)| config.identity().to_public_line(device.suite_id()) == *line)
+            .map_or_else(|| line.clone(), |(_, config)| config.name().to_owned());
+        log_warn!(
+            log,
+            "peer `{name}`: endpoint migration validation failed for {remote} — \
+             the last validated path stays committed"
+        );
+    }
+    for remote in &out.suppressed {
+        log_warn!(
+            log,
+            "migration probe toward {remote} withheld: the anti-amplification byte \
+             ceiling says that tuple has not yet sent enough authenticated traffic \
+             to earn a response"
+        );
+    }
+    if out.validated.is_empty() {
+        return;
+    }
+    let suite_id = device.suite_id();
+    for migration in out.validated {
+        let found = device
+            .peers()
+            .find(|(_, config)| config.identity().to_public_line(suite_id) == migration.peer_line);
+        match found {
+            Some((id, config)) => {
+                log_info!(
+                    log,
+                    "peer `{}`: endpoint migration validated — committing {}",
+                    config.name(),
+                    migration.remote
+                );
+                injected.push_back(Event::EndpointValidated {
+                    peer: id,
+                    local: migration.local,
+                    source: migration.remote,
+                });
+            }
+            None => {
+                log_warn!(
+                    log,
+                    "a migration validated for a peer no longer configured — not committing {}",
+                    migration.remote
+                );
+            }
+        }
+    }
 }
 
 /// Run the tunnel until the shutdown flag is raised.
@@ -649,8 +758,10 @@ pub fn run(
         control,
         addresses,
         forward,
+        migration,
     } = attached;
     let mut device = device;
+    let mut migration = migration;
     let mut stats = LoopStats::default();
     // One segmenter for the whole device: outbound it cuts a message that does
     // not fit a datagram into fragments, inbound it puts them back together, so
@@ -776,6 +887,12 @@ pub fn run(
     // carry the count so a skim still shows the duration.
     let mut control_rebind_warned: Option<Instant> = None;
     let control_rebind_remind = Duration::from_secs(3600);
+
+    // Validated migrations waiting to be injected as tunnel events. They are
+    // produced mid-iteration (probe input, trigger observation, retransmission
+    // poll) but the device is only ever touched in one place per iteration, so
+    // they queue here and become the next iteration's event.
+    let mut injected_events: VecDeque<Event> = VecDeque::new();
 
     // Seed peer endpoints for the UDP reader before entering the loop so the
     // first RespHello back from a dialed peer is exempted from stranger buckets.
@@ -906,100 +1023,126 @@ pub fn run(
         } else {
             Duration::ZERO
         };
-        let event = match rx.recv_timeout(wait) {
-            Ok(Input::Control {
-                request,
-                privileged,
-                reply,
-            }) => {
-                // Reassembly counters live in `segments`, so fold them in before
-                // the request handler takes its snapshot.
-                stats.reassembled = segments.reassembled();
-                stats.fragments_dropped = segments.dropped();
-                stats.fragments_rate_limited = rate_limited.load(Ordering::Relaxed);
-                stats.control_rebind_failures = control_rebind_failures;
-                stats.dropped_malformed = device.dropped_malformed();
-                stats.dropped_unknown_index = device.dropped_unknown_index();
-                shared_stats.publish(&stats);
-                let body = match control.as_mut() {
-                    Some(server) => {
-                        control::handle(&mut device, &mut server.context, request, privileged)
-                    }
-                    None => crate::uapi::render_errno(crate::uapi::errno::ENOSYS),
-                };
-                let _ = reply.send(body);
-                continue;
-            }
-            Ok(Input::Ip(packet)) => {
-                queued.fetch_sub(1, Ordering::Relaxed);
-                // A packet may only leave this interface carrying an address it
-                // owns — unless the interface forwards (ADR-0020), in which
-                // case a relayed flow re-enters with a source that belongs to
-                // nobody here. Anything else — a link-local source, or a
-                // physical address a socket was bound to before the tunnel
-                // came up — is discarded by the peer's `allowed_ips` check with
-                // no counter, no ICMP and no log. Declining it here turns a
-                // silent far-side loss into a local cause that names its
-                // address; a gateway declines only what no role legitimises.
-                let source = vallum_protocol::tunnel::packet_source(&packet);
-                let owned =
-                    source.is_some_and(|ip| addresses.iter().any(|prefix| prefix.contains(&ip)));
-                if outbound_allows(source, &addresses, forward) {
-                    if let (false, Some(ip)) = (owned, source) {
-                        if relayed_sources_noted.insert(ip) {
-                            log_info!(
-                                log,
-                                "relaying packet from {ip}: not an address here, and \
-                                 `[interface] forward` is on (ADR-0020)"
-                            );
+        let event = if let Some(injected) = injected_events.pop_front() {
+            Some(injected)
+        } else {
+            match rx.recv_timeout(wait) {
+                Ok(Input::Control {
+                    request,
+                    privileged,
+                    reply,
+                }) => {
+                    // Reassembly counters live in `segments`, so fold them in before
+                    // the request handler takes its snapshot.
+                    stats.reassembled = segments.reassembled();
+                    stats.fragments_dropped = segments.dropped();
+                    stats.fragments_rate_limited = rate_limited.load(Ordering::Relaxed);
+                    stats.control_rebind_failures = control_rebind_failures;
+                    stats.dropped_malformed = device.dropped_malformed();
+                    stats.dropped_unknown_index = device.dropped_unknown_index();
+                    shared_stats.publish(&stats);
+                    let body = match control.as_mut() {
+                        Some(server) => {
+                            control::handle(&mut device, &mut server.context, request, privileged)
                         }
-                    }
-                    Some(Event::OutboundIp { packet })
-                } else if let Some(ip) = source {
-                    if foreign_source_warned.insert(ip) {
-                        if is_link_local(&ip) {
-                            log_warn!(
+                        None => crate::uapi::render_errno(crate::uapi::errno::ENOSYS),
+                    };
+                    let _ = reply.send(body);
+                    continue;
+                }
+                Ok(Input::Ip(packet)) => {
+                    queued.fetch_sub(1, Ordering::Relaxed);
+                    // A packet may only leave this interface carrying an address it
+                    // owns — unless the interface forwards (ADR-0020), in which
+                    // case a relayed flow re-enters with a source that belongs to
+                    // nobody here. Anything else — a link-local source, or a
+                    // physical address a socket was bound to before the tunnel
+                    // came up — is discarded by the peer's `allowed_ips` check with
+                    // no counter, no ICMP and no log. Declining it here turns a
+                    // silent far-side loss into a local cause that names its
+                    // address; a gateway declines only what no role legitimises.
+                    let source = vallum_protocol::tunnel::packet_source(&packet);
+                    let owned = source
+                        .is_some_and(|ip| addresses.iter().any(|prefix| prefix.contains(&ip)));
+                    if outbound_allows(source, &addresses, forward) {
+                        if let (false, Some(ip)) = (owned, source) {
+                            if relayed_sources_noted.insert(ip) {
+                                log_info!(
+                                    log,
+                                    "relaying packet from {ip}: not an address here, and \
+                                 `[interface] forward` is on (ADR-0020)"
+                                );
+                            }
+                        }
+                        Some(Event::OutboundIp { packet })
+                    } else if let Some(ip) = source {
+                        if foreign_source_warned.insert(ip) {
+                            if is_link_local(&ip) {
+                                log_warn!(
                                 log,
                                 "dropping outbound packet from {ip}: a link-local source means \
                                  nothing across a link"
                             );
-                        } else {
-                            log_warn!(
-                                log,
-                                "dropping outbound packet from {ip}: this interface does not \
+                            } else {
+                                log_warn!(
+                                    log,
+                                    "dropping outbound packet from {ip}: this interface does not \
                                  own that address, so the peer would reject it — set \
                                  `forward = true` in [interface] if this host relays for a \
                                  peer (ADR-0020)"
+                                );
+                            }
+                        }
+                        None
+                    } else {
+                        None
+                    }
+                }
+                Ok(Input::Datagram {
+                    source,
+                    local,
+                    bytes,
+                }) => {
+                    queued.fetch_sub(1, Ordering::Relaxed);
+                    // `VRP2` migration probes are not tunnel wire format and never
+                    // see the device: they bypass segmentation (a probe is one
+                    // small fixed-size datagram by construction) and go straight
+                    // to the composition. The magic check is routing evidence
+                    // only; authentication is the driver layer's job.
+                    if migration.is_some()
+                        && crate::reach::migration::MigrationComposition::is_probe(&bytes)
+                    {
+                        if let Some(composition) = migration.as_mut() {
+                            let out = composition.on_probe(source, &bytes, clock.monotonic_ms());
+                            apply_migration_output(
+                                &socket,
+                                &device,
+                                log,
+                                out,
+                                &mut injected_events,
+                                &mut stats,
                             );
                         }
+                        None
+                    } else {
+                        // Strangers were already refused in the reader (ADR-0032), so
+                        // anything arriving here has been allowed once.
+                        //
+                        // A fragment is held here; only a whole message is an event.
+                        // The loop still ticks, which is what expires a half-assembled
+                        // message that never finished.
+                        segments
+                            .inbound(clock.monotonic_ms(), source, bytes)
+                            .map(|bytes| Event::Datagram {
+                                source,
+                                local,
+                                bytes,
+                            })
                     }
-                    None
-                } else {
-                    None
                 }
+                Err(RecvTimeoutError::Timeout) => None,
+                Err(RecvTimeoutError::Disconnected) => break,
             }
-            Ok(Input::Datagram {
-                source,
-                local,
-                bytes,
-            }) => {
-                queued.fetch_sub(1, Ordering::Relaxed);
-                // Strangers were already refused in the reader (ADR-0032), so
-                // anything arriving here has been allowed once.
-                //
-                // A fragment is held here; only a whole message is an event.
-                // The loop still ticks, which is what expires a half-assembled
-                // message that never finished.
-                segments
-                    .inbound(clock.monotonic_ms(), source, bytes)
-                    .map(|bytes| Event::Datagram {
-                        source,
-                        local,
-                        bytes,
-                    })
-            }
-            Err(RecvTimeoutError::Timeout) => None,
-            Err(RecvTimeoutError::Disconnected) => break,
         };
 
         // The device's own fail-closed admission rule is only useful if it is
@@ -1097,6 +1240,19 @@ pub fn run(
                         log,
                         "peer `{name}` established at epoch {epoch} as {role:?}"
                     );
+                    // A handshake commit is the earliest moment a migration
+                    // validator can be instantiated honestly (product ADR-0064,
+                    // D3) — and the echo path must exist before anything roams,
+                    // not when the first trigger fires.
+                    if let Some(composition) = migration.as_mut() {
+                        let suite_id = device.suite_id();
+                        if let (Some(config), Some(endpoint)) =
+                            (device.peer(peer), device.endpoint(peer))
+                        {
+                            let line = config.identity().to_public_line(suite_id);
+                            composition.track(&line, endpoint);
+                        }
+                    }
                 }
                 Action::EndpointValidationRequired {
                     peer,
@@ -1104,6 +1260,40 @@ pub fn run(
                     local,
                     bytes_received,
                 } => {
+                    // The composition gets first refusal (product ADR-0064): a
+                    // peer with pairing state is validated, and only peers
+                    // without it stay on the fail-closed log path below.
+                    let suite_id = device.suite_id();
+                    let peer_line = device
+                        .peer(peer)
+                        .map(|config| config.identity().to_public_line(suite_id));
+                    let committed = device.endpoint(peer);
+                    let mut handled = false;
+                    if let (Some(composition), Some(line), Some(committed_remote)) =
+                        (migration.as_mut(), peer_line.as_ref(), committed)
+                    {
+                        if let Some(out) = composition.observe(
+                            line,
+                            committed_remote,
+                            source,
+                            bytes_received,
+                            rng,
+                            clock.monotonic_ms(),
+                        ) {
+                            handled = true;
+                            apply_migration_output(
+                                &socket,
+                                &device,
+                                log,
+                                out,
+                                &mut injected_events,
+                                &mut stats,
+                            );
+                        }
+                    }
+                    if handled {
+                        continue;
+                    }
                     let key = (peer.index(), local, source);
                     let should_log = if endpoint_validation_noted.contains(&key) {
                         false
@@ -1147,6 +1337,13 @@ pub fn run(
                 }
                 _ => {}
             }
+        }
+
+        // Migration retransmission and expiry. Cheap when idle — the
+        // validators gate on their own deadlines — so every tick is fine.
+        if let Some(composition) = migration.as_mut() {
+            let out = composition.poll(clock.monotonic_ms());
+            apply_migration_output(&socket, &device, log, out, &mut injected_events, &mut stats);
         }
 
         if !outbound.is_empty() {

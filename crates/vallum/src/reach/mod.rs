@@ -12,6 +12,7 @@
 
 pub mod dns;
 pub mod lan;
+pub mod migration;
 pub mod punch;
 pub mod rendezvous;
 pub mod state;

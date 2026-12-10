@@ -239,14 +239,23 @@ impl DatagramSocket for MemorySocket {
             if self.mailbox.closed.load(Ordering::Relaxed) {
                 return Err(io::Error::new(io::ErrorKind::Interrupted, "socket closed"));
             }
-            // A timeout rather than a bare wait, so a close that races the wait
-            // is still noticed. The poll costs nothing measurable at this rate.
-            let (guard, _) = self
+            // Mirror what a real socket does for the daemon's reader: time out
+            // rather than wait forever. The reader's generation check — the
+            // whole rebind mechanism — only runs when `recv_from` returns, so a
+            // memory socket that blocks indefinitely would let a test's
+            // `replace` go unnoticed, a fidelity gap no production socket has.
+            let (guard, timeout) = self
                 .mailbox
                 .ready
                 .wait_timeout(queue, Duration::from_millis(50))
                 .map_err(poisoned)?;
             queue = guard;
+            if timeout.timed_out() && queue.is_empty() {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "memory socket read timeout",
+                ));
+            }
         }
     }
 

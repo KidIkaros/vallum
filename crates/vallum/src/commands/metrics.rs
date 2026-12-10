@@ -299,6 +299,21 @@ fn render(response: &Response, prefix: &str, now: u64) -> String {
             "Times the control socket could not be re-bound because its runtime directory became unreachable.",
         ),
         (
+            uapi::field::VALLUM_MIGRATIONS_VALIDATED,
+            "migrations_validated_total",
+            "Endpoint migrations validated by the reach pairing composition and committed.",
+        ),
+        (
+            uapi::field::VALLUM_MIGRATIONS_FAILED,
+            "migrations_failed_total",
+            "Migration validation transactions that failed — also the shape of a redirection attempt.",
+        ),
+        (
+            uapi::field::VALLUM_MIGRATION_PROBES_SUPPRESSED,
+            "migration_probes_suppressed_total",
+            "Migration probes withheld at the anti-amplification byte ceiling.",
+        ),
+        (
             uapi::field::VALLUM_DROPPED_MALFORMED,
             "loop_dropped_malformed_total",
             "Datagrams dropped because they did not parse as a transport message.",

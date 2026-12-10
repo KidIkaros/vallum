@@ -232,6 +232,10 @@ pub fn run(args: &RunArgs, allow_insecure_key: bool) -> Result<(), Error> {
 
     let budget = outer_budget;
 
+    // The concrete suite survives the type erasure under another name: the
+    // migration composition's drivers need a `&'static dyn CryptoSuite`, and a
+    // leaked copy of the concrete value is the honest way to make one.
+    let concrete_suite = suite;
     let suite: Arc<dyn vallum_protocol::sans_io::crypto::CryptoSuite> = Arc::new(suite);
 
     let device = Device::new(
@@ -253,6 +257,40 @@ pub fn run(args: &RunArgs, allow_insecure_key: bool) -> Result<(), Error> {
         device.peer_count(),
     );
 
+    // The migration composition (product ADR-0064): exact-local hint from the
+    // bound socket, pairing state beside the config, and a process-lifetime
+    // suite reference — one bounded leak per daemon, the documented price of
+    // the drivers' borrowed-suite lifetime. Without a usable exact-local hint
+    // there is no composition and roaming stays fail-closed, said once here.
+    let migration = match crate::reach::migration::exact_local_hint(bound) {
+        Some(hint) => {
+            let leaked: &'static dyn vallum_protocol::sans_io::crypto::CryptoSuite =
+                Box::leak(Box::new(concrete_suite));
+            let mut composition = crate::reach::migration::MigrationComposition::new(
+                leaked,
+                crate::reach::state::path_for_config(&args.config),
+                hint,
+            );
+            // Peers configured at startup with an endpoint can be tracked
+            // immediately — the echo path then exists before anything roams.
+            for (_, peer_config) in device.peers() {
+                if let Some(endpoint) = peer_config.endpoint() {
+                    let line = peer_config.identity().to_public_line(device.suite_id());
+                    composition.track(&line, endpoint);
+                }
+            }
+            Some(composition)
+        }
+        None => {
+            log_warn!(
+                log,
+                "no exact local address for migration validation (wildcard bind with no \
+                 primary IPv4): endpoint roaming stays fail-closed for every peer"
+            );
+            None
+        }
+    };
+
     let interface_name = parts.name.clone();
     let policy = run::Loop {
         tick_ms: args.tick_ms.unwrap_or(run::DEFAULT_TICK_MS),
@@ -269,6 +307,7 @@ pub fn run(args: &RunArgs, allow_insecure_key: bool) -> Result<(), Error> {
             carrier_budget_cap: resolved.carrier.budget_cap(),
             addresses: resolved.addresses.clone(),
             forward: resolved.forward,
+            migration,
             control: resolved.control.clone().map(|path| control::ControlServer {
                 path: path.clone(),
                 context: control::ControlContext {

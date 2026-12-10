@@ -214,6 +214,7 @@ struct Host {
     interface: tun::mock::MockInterface,
     shutdown: Shutdown,
     join: Option<JoinHandle<Result<LoopStats, Error>>>,
+    socket: Arc<vallum::net::SharedSocket>,
 }
 
 impl Host {
@@ -275,6 +276,19 @@ fn launch_over(
     text: String,
     listen: SocketAddr,
 ) -> Host {
+    launch_over_migration(dir, socket, prepared, text, listen, None)
+}
+
+/// As [`launch_over`], with a migration composition wired into the loop.
+#[allow(clippy::too_many_arguments)]
+fn launch_over_migration(
+    dir: &Path,
+    socket: Arc<dyn DatagramSocket>,
+    prepared: &Prepared,
+    text: String,
+    listen: SocketAddr,
+    migration: Option<vallum::reach::migration::MigrationComposition>,
+) -> Host {
     let resolved = resolve_text(dir, &prepared.name, &text).expect("the config must resolve");
     for warning in &resolved.warnings {
         eprintln!("config warning: {warning}");
@@ -329,6 +343,7 @@ fn launch_over(
     let thread_clock = Arc::clone(&clock);
     let thread_shutdown = shutdown.clone();
     let thread_name = name.clone();
+    let host_socket = Arc::clone(&shared);
     let join = thread::Builder::new()
         .name(format!("vallum-{name}"))
         .spawn(move || {
@@ -345,6 +360,7 @@ fn launch_over(
                     control,
                     addresses: resolved.addresses.clone(),
                     forward: resolved.forward,
+                    migration,
                 },
                 &mut rng,
                 Logger::new(level),
@@ -363,6 +379,7 @@ fn launch_over(
         interface,
         shutdown,
         join: Some(join),
+        socket: host_socket,
     }
 }
 
@@ -1148,4 +1165,242 @@ fn a_removed_control_socket_is_rebound_by_the_daemon() {
     );
 
     let _ = host.stop();
+}
+
+// ── migration validation composition (product ADR-0064) ─────────────
+
+/// Reach-state files as a real pairing would have written them: mirrored
+/// roles, one shared path key, keyed by the exact public lines.
+fn write_pairing_state(
+    dir: &Path,
+    a: &Prepared,
+    b: &Prepared,
+    key: &[u8; 32],
+) -> (PathBuf, PathBuf) {
+    let a_state = dir.join("a.reach-state");
+    let b_state = dir.join("b.reach-state");
+    vallum::reach::state::upsert(
+        &a_state,
+        &b.public,
+        vallum_protocol::reach::ReachRole::Offerer,
+        key,
+    )
+    .expect("write a's reach state");
+    vallum::reach::state::upsert(
+        &b_state,
+        &a.public,
+        vallum_protocol::reach::ReachRole::Joiner,
+        key,
+    )
+    .expect("write b's reach state");
+    (a_state, b_state)
+}
+
+fn composition(
+    state_path: PathBuf,
+    hint: SocketAddr,
+) -> vallum::reach::migration::MigrationComposition {
+    // One bounded leak per test daemon, exactly as the real daemon leaks one
+    // per process: the drivers borrow their suite for lifetime reasons.
+    let leaked: &'static dyn CryptoSuite = Box::leak(Box::new(suite()));
+    vallum::reach::migration::MigrationComposition::new(leaked, state_path, hint)
+}
+
+#[test]
+fn a_roaming_peer_migrates_through_validated_probes_and_traffic_follows() {
+    let dir = TempDir::new("migration");
+    let net = MemoryNetwork::new();
+
+    let a = prepare(dir.path(), "a", A_SEED);
+    let b = prepare(dir.path(), "b", B_SEED);
+    let path_key = [0x42; 32];
+    let (a_state, b_state) = write_pairing_state(dir.path(), &a, &b, &path_key);
+
+    let peers_a = peer_entry("b", &b.public, Some(socket_address(B_EP)), &["10.7.0.2/32"]);
+    let peers_b = peer_entry("a", &a.public, None, &["10.7.0.1/32"]);
+
+    let text_a = config_text(
+        "a",
+        &dir.path().join("a.key"),
+        &format!("{A_IP}/24"),
+        socket_address(A_EP),
+        Level::Warn,
+        &peers_a,
+    );
+    let text_b = config_text(
+        "b",
+        &dir.path().join("b.key"),
+        &format!("{B_IP}/24"),
+        socket_address(B_EP),
+        Level::Warn,
+        &peers_b,
+    );
+
+    let socket_a: Arc<dyn DatagramSocket> =
+        Arc::new(net.bind(socket_address(A_EP)).expect("bind a"));
+    let socket_b: Arc<dyn DatagramSocket> =
+        Arc::new(net.bind(socket_address(B_EP)).expect("bind b"));
+
+    let mut host_a = launch_over_migration(
+        dir.path(),
+        socket_a,
+        &a,
+        text_a,
+        socket_address(A_EP),
+        Some(composition(a_state, socket_address(A_EP))),
+    );
+    let mut host_b = launch_over_migration(
+        dir.path(),
+        socket_b,
+        &b,
+        text_b,
+        socket_address(B_EP),
+        Some(composition(b_state, socket_address(B_EP))),
+    );
+
+    // Establish the session in the ordinary way first.
+    let request = a_packet(A_IP, B_IP, b"before-roam");
+    host_a.send(request.clone());
+    let delivered = host_b
+        .receive(PATIENT)
+        .expect("the session never established");
+    assert_eq!(delivered, request);
+
+    // The roam: B's socket is replaced mid-session — exactly what a NAT
+    // rebinding looks like from A's chair. Nothing about the keys changes.
+    let roamed = socket_address("198.51.100.99:52100");
+    let new_socket: Arc<dyn DatagramSocket> =
+        Arc::new(net.bind(roamed).expect("bind the roamed tuple"));
+    host_b.socket.replace(new_socket);
+    // Same reader-vacation settling as the negative test: asynchronous, so wait.
+    thread::sleep(Duration::from_millis(250));
+
+    // B speaks from the new tuple. A must not commit it on proof of session
+    // keys alone — but it must validate it: challenge, echo, commit. The
+    // MockClock never advances, so no rekey handshake can ride in and mask a
+    // migration that never happened — if the probes fail, the path stays
+    // dead and every subsequent assertion here times out instead.
+    let roaming = a_packet(B_IP, A_IP, b"roamed-traffic");
+    host_b.send(roaming);
+
+    // Validation is a handful of loop iterations; the proof it completed is
+    // that A's reply traffic — which only flows to the committed endpoint —
+    // arrives at B's *new* socket. The old tuple is dead: nothing reads it.
+    let mut proof = false;
+    let deadline = Instant::now() + PATIENT;
+    while Instant::now() < deadline && !proof {
+        let reply = a_packet(A_IP, B_IP, b"after-roam");
+        host_a.send(reply.clone());
+        if let Some(delivered) = host_b.receive(Duration::from_millis(700)) {
+            assert_eq!(delivered, reply);
+            proof = true;
+        }
+    }
+    assert!(
+        proof,
+        "traffic never followed the roamed peer — the migration did not validate"
+    );
+
+    host_a.stop();
+    host_b.stop();
+}
+
+#[test]
+fn a_roaming_peer_without_pairing_state_stays_fail_closed() {
+    // Same shape, but no reach-state files: the trigger must keep the
+    // pre-composition behaviour — nothing migrates, traffic dies on the dead
+    // tuple, and the daemon is otherwise healthy.
+    let dir = TempDir::new("migration-nostate");
+    let net = MemoryNetwork::new();
+
+    let a = prepare(dir.path(), "a", A_SEED);
+    let b = prepare(dir.path(), "b", B_SEED);
+
+    let peers_a = peer_entry("b", &b.public, Some(socket_address(B_EP)), &["10.7.0.2/32"]);
+    let peers_b = peer_entry("a", &a.public, None, &["10.7.0.1/32"]);
+
+    let text_a = config_text(
+        "a",
+        &dir.path().join("a.key"),
+        &format!("{A_IP}/24"),
+        socket_address(A_EP),
+        Level::Warn,
+        &peers_a,
+    );
+    let text_b = config_text(
+        "b",
+        &dir.path().join("b.key"),
+        &format!("{B_IP}/24"),
+        socket_address(B_EP),
+        Level::Warn,
+        &peers_b,
+    );
+
+    let socket_a: Arc<dyn DatagramSocket> =
+        Arc::new(net.bind(socket_address(A_EP)).expect("bind a"));
+    let socket_b: Arc<dyn DatagramSocket> =
+        Arc::new(net.bind(socket_address(B_EP)).expect("bind b"));
+
+    // Compositions exist but point at state files that were never written.
+    let mut host_a = launch_over_migration(
+        dir.path(),
+        socket_a,
+        &a,
+        text_a,
+        socket_address(A_EP),
+        Some(composition(
+            dir.path().join("a.reach-state"),
+            socket_address(A_EP),
+        )),
+    );
+    let mut host_b = launch_over_migration(
+        dir.path(),
+        socket_b,
+        &b,
+        text_b,
+        socket_address(B_EP),
+        Some(composition(
+            dir.path().join("b.reach-state"),
+            socket_address(B_EP),
+        )),
+    );
+
+    let request = a_packet(A_IP, B_IP, b"before-roam");
+    host_a.send(request.clone());
+    let delivered = host_b
+        .receive(PATIENT)
+        .expect("the session never established");
+    assert_eq!(delivered, request);
+
+    let roamed = socket_address("198.51.100.99:52101");
+    let new_socket: Arc<dyn DatagramSocket> =
+        Arc::new(net.bind(roamed).expect("bind the roamed tuple"));
+    host_b.socket.replace(new_socket);
+
+    // Let the reader finish vacating the dead tuple before anything depends on
+    // it. Real sockets time out and the reader rebinds; the memory socket now
+    // mirrors that at 50 ms, but the switch is still asynchronous — and the
+    // honest simulation of a dead NAT binding is that nothing is *read* from
+    // the old tuple any more, not that datagrams there are undeliverable.
+    thread::sleep(Duration::from_millis(250));
+
+    host_b.send(a_packet(B_IP, A_IP, b"roamed-traffic"));
+
+    // Without pairing state there is nothing to validate with: A never
+    // commits the new tuple, and the reply dies on the dead one. A short
+    // window is the assertion — this must *not* arrive.
+    let reply = a_packet(A_IP, B_IP, b"after-roam");
+    host_a.send(reply.clone());
+    if let Some(unexpected) = host_b.receive(QUIET) {
+        panic!(
+            "a peer without pairing state must not migrate — but something was delivered: \
+             len={} head={:02x?} reply_len={}",
+            unexpected.len(),
+            &unexpected[..unexpected.len().min(24)],
+            reply.len()
+        );
+    }
+
+    host_a.stop();
+    host_b.stop();
 }

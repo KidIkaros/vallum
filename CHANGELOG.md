@@ -23,14 +23,13 @@
   seconds so ordinary human confirmation skew does not make pairing fail, while
   remaining inside the per-tuple probe-seed allowance. Vallum no longer
   hand-rolls `VRP1` hole punching or treats an unverified endpoint as a path.
-- **Endpoint migration fails closed.** Authenticated tunnel data arriving on
-  a new outer tuple is still delivered under the existing session rules, but
-  it no longer commits that tuple as the peer endpoint. The daemon passes
-  its best available local receive tuple into the tunnel (exact for concrete
-  binds, the bound wildcard tuple otherwise) and logs validation-required
-  triggers; outbound traffic remains on the committed endpoint unless the
-  protocol's handshake semantics update it or a Reach migration composition
-  explicitly validates the new exact path.
+- **Endpoint migration is validated, never passive.** Authenticated tunnel
+  data arriving on a new outer tuple is still delivered under the existing
+  session rules, but the tuple is not committed as the peer endpoint on that
+  evidence alone — first-packet traffic is not proof of path control, which
+  is the victim-consent hole protocol ADR-0065 closed. Commit happens only
+  through an explicit validated-endpoint event (see the roaming entry below)
+  or the protocol's handshake semantics.
 - **The GUI completes the ceremony again — as a real two-stage comparison.**
   `vallum reach` grows `--confirm-stdin`, a line-oriented machine-driver
   protocol: the console holds the privileged pairing child open, the desktop
@@ -40,6 +39,29 @@
   silent pass — while the two words are compared by eye. `vallum-ops` never
   answers the ceremony itself; an unanswered pipe fails closed, and forgotten
   sessions are killed after a bounded confirmation wait.
+- **Endpoint roaming returns — validated, for reach-paired peers.**
+  (ADR-0064, composing protocol ADR-0065.) A pairing's path key is now
+  persisted beside the config (`<name>.reach-state`, `0600`, schema-versioned,
+  carried by `setup --client-config`), and the daemon runs the migration
+  composition the protocol assigns to the host: per-peer `VRP2` probe drivers,
+  wire-magic demultiplexing ahead of the tunnel, anti-amplification byte
+  accounting, and commit only through the explicit validated-endpoint event.
+  A peer that roams across a NAT rebind is now followed within seconds — the
+  challenger proves the new tuple controls itself with an unpredictable
+  challenge rather than trusting first-packet traffic. Statically configured
+  peers have no pairing key and stay fail-closed by design; re-pair or pin.
+  Precision limitation: exact-local is the bound socket address with the
+  wildcard IP replaced by the primary interface address — exact on
+  single-homed hosts; multihomed precision waits on the separately gated
+  `IP_PKTINFO`/`recvmsg` seccomp expansion (phase 2, not yet ratified).
+  Validation outcomes are operator-visible three ways: journal lines per
+  transition, `vallum_migrations_validated`/`_failed`/
+  `vallum_migration_probes_suppressed` in the UAPI dump, and the
+  `migrations_*_total` Prometheus series.
+- **In-process network fidelity fix.** `MemorySocket` now times out like a
+  real socket instead of blocking forever, so the daemon reader's
+  socket-generation rebind logic is exercisable in tests — the harness gap
+  that made mid-session roaming untestable.
 - **Mixed-version pairing fails legibly.** A peer answering with `VRC1`/`VRC2`
   frames is now told apart from random garbage: the error names the version
   boundary and the lockstep upgrade instead of the protocol's bare

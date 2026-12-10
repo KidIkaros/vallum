@@ -174,6 +174,17 @@ pub mod field {
     /// "the socket was deleted" from "we lost the directory" — the second one
     /// needs an operator, and a restart.
     pub const VALLUM_CONTROL_REBIND_FAILURES: &str = "vallum_control_rebind_failures";
+    /// Endpoint migrations validated by the reach pairing composition and
+    /// committed (product ADR-0064). On a server, this counter moving is the
+    /// account of clients roaming and keeping their tunnels; flat while
+    /// laptops hop networks is how an operator first sees migration validation
+    /// broken.
+    pub const VALLUM_MIGRATIONS_VALIDATED: &str = "vallum_migrations_validated";
+    /// Migration validation transactions that failed. Also the shape a
+    /// redirection attempt takes, so the counter is security-relevant.
+    pub const VALLUM_MIGRATIONS_FAILED: &str = "vallum_migrations_failed";
+    /// Migration probes withheld at the anti-amplification byte ceiling.
+    pub const VALLUM_MIGRATION_PROBES_SUPPRESSED: &str = "vallum_migration_probes_suppressed";
     /// Initiations the responder dropped, by reason. Silent on the wire by
     /// design — an unauthenticated datagram gets no oracle — so these counters
     /// are the only account of a refusal. A server that receives an initiation
@@ -680,6 +691,15 @@ pub fn render_get(state: &DeviceState, redact: bool) -> String {
         (
             field::VALLUM_CONTROL_REBIND_FAILURES,
             stats.control_rebind_failures,
+        ),
+        (
+            field::VALLUM_MIGRATIONS_VALIDATED,
+            stats.migrations_validated,
+        ),
+        (field::VALLUM_MIGRATIONS_FAILED, stats.migrations_failed),
+        (
+            field::VALLUM_MIGRATION_PROBES_SUPPRESSED,
+            stats.migration_probes_suppressed,
         ),
         (
             field::VALLUM_HANDSHAKE_DROPPED_NO_MAC,
