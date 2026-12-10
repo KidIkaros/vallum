@@ -488,8 +488,8 @@ fn a_token_enrolment_round_trips_and_refuses_a_second_key() {
         "the ticket names the responder, not the listen port: {ticket}"
     );
     // v2 tickets end fingerprint/suite-bitmask: the server declares its
-    // ceremony suites 0x0006+0x0004+0x0003 as bits 5,3,2 — 0x002c (ADR-0052).
-    assert!(ticket.ends_with(&format!("{fingerprint}/002c")), "{ticket}");
+    // ceremony suites 0x0007+0x0006+0x0004+0x0003 as bits 6,5,3,2 — 0x006c (ADR-0066).
+    assert!(ticket.ends_with(&format!("{fingerprint}/006c")), "{ticket}");
 
     let serve = bin()
         .arg("enroll-serve")
