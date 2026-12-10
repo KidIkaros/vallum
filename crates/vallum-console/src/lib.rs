@@ -7,6 +7,7 @@
 
 pub mod actions;
 pub mod hostfacts;
+pub mod reach;
 pub mod serve;
 pub mod snapshot;
 
@@ -21,7 +22,7 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 
 use actions::{
-    BundleOut, Done, InterfaceFields, InviteFields, JoinFields, PeerFields, ReachDone, ReachFields,
+    BundleOut, Done, InterfaceFields, InviteFields, JoinFields, PeerFields, ReachFields,
     ServerSetupFields,
 };
 use snapshot::Snapshot;
@@ -80,6 +81,7 @@ struct Inner {
 pub struct Console {
     inner: Mutex<Inner>,
     wake: Condvar,
+    reach_sessions: reach::Registry,
 }
 
 impl Console {
@@ -87,6 +89,7 @@ impl Console {
         let candidates = interfaces();
         let initial = (candidates.len() == 1).then(|| PathBuf::from(&candidates[0].path));
         Self {
+            reach_sessions: reach::Registry::default(),
             inner: Mutex::new(Inner {
                 socket: initial.clone(),
                 last_socket: initial,
@@ -555,19 +558,59 @@ pub fn join_network_at(console: &Arc<Console>, fields: &JoinFields) -> Result<Do
     })
 }
 
-pub fn reach_peer_at(console: &Arc<Console>, fields: &ReachFields) -> Result<ReachDone, String> {
-    let (target, role, name, rendezvous) = actions::validate_reach_fields(fields)?;
-    let stdin_payload = format!("{target}\n{role}\n{name}\n{rendezvous}");
-    let output = run_ops_with_stdin(&["reach"], Some(&stdin_payload))?;
-    let done = actions::parse_reach_output(&output, &name);
-    let dir = std::env::var_os("VALLUM_RUNTIME_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| vallum_config::runtime_dir().to_path_buf());
-    select_path(
-        console,
-        dir.join(format!("{name}.sock")).display().to_string(),
-    );
-    Ok(done)
+impl Console {
+    /// The Reach pairing session registry (two-stage spark ceremony).
+    pub fn reach_sessions(&self) -> &reach::Registry {
+        &self.reach_sessions
+    }
+}
+
+/// Begin a two-stage Reach pairing session: the privileged ops child is held
+/// open while the human compares the spark in the GUI.
+///
+/// # Errors
+///
+/// A validation error, or a refusal while another ceremony is active.
+pub fn reach_begin_at(
+    console: &Arc<Console>,
+    fields: &ReachFields,
+) -> Result<reach::ReachBegin, String> {
+    reach::begin(console.reach_sessions(), fields)
+}
+
+/// Poll a pairing session.
+///
+/// # Errors
+///
+/// `unknown or expired reach session`.
+pub fn reach_status_at(
+    console: &Arc<Console>,
+    session: &str,
+) -> Result<reach::ReachStatus, String> {
+    reach::status(console.reach_sessions(), session)
+}
+
+/// Deliver the human's spark decision to the pairing child.
+///
+/// # Errors
+///
+/// `unknown or expired reach session`, or a pipe write failure surfaced as
+/// the session's own failure detail.
+pub fn reach_answer_at(
+    console: &Arc<Console>,
+    session: &str,
+    confirmed: bool,
+) -> Result<reach::ReachStatus, String> {
+    reach::answer(console.reach_sessions(), session, confirmed)
+}
+
+/// Abort a pairing session.
+///
+/// # Errors
+///
+/// `unknown or expired reach session`.
+pub fn reach_abort_at(console: &Arc<Console>, session: &str) -> Result<reach::ReachStatus, String> {
+    reach::abort(console.reach_sessions(), session)
 }
 
 pub fn setup_server_at(console: &Arc<Console>, fields: &ServerSetupFields) -> Result<Done, String> {
@@ -729,9 +772,25 @@ pub fn dispatch(
             let fields: JoinFields = serde_json::from_value(body).map_err(|e| e.to_string())?;
             return answer(join_network_at(console, &fields)?);
         }
-        "reach_peer" => {
+        "reach_begin" => {
             let fields: ReachFields = serde_json::from_value(body).map_err(|e| e.to_string())?;
-            return serde_json::to_value(reach_peer_at(console, &fields)?)
+            return serde_json::to_value(reach_begin_at(console, &fields)?)
+                .map_err(|error| error.to_string());
+        }
+        "reach_status" => {
+            return serde_json::to_value(reach_status_at(console, &text("session")?)?)
+                .map_err(|error| error.to_string());
+        }
+        "reach_answer" => {
+            let confirmed = body
+                .get("confirmed")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false);
+            return serde_json::to_value(reach_answer_at(console, &text("session")?, confirmed)?)
+                .map_err(|error| error.to_string());
+        }
+        "reach_abort" => {
+            return serde_json::to_value(reach_abort_at(console, &text("session")?)?)
                 .map_err(|error| error.to_string());
         }
         "setup_server" => {

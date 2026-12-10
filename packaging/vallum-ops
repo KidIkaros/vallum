@@ -230,6 +230,12 @@ reach)
     # Pair via 3-word phrase or DNS hostname passed on stdin (so phrases stay
     # off argv/ps), write the resulting client config + 0600 key into a private
     # staging dir, and install/start the tunnel service via setup --client-config.
+    # `--confirm-stdin` makes the spark answer ride the same inherited stdin pipe
+    # the payload lines arrived on: the caller (console/GUI) holds the pipe open,
+    # relays the spark to its human, and writes yes/no back. This dispatcher
+    # never answers the ceremony itself — an unanswered pipe fails closed.
+    # --timeout 300 because two humans coordinating out-of-band need longer
+    # than the CLI's 90s default before either side even starts.
     require_vallum 1.14.0
     IFS= read -r reach_target || reach_target=""
     IFS= read -r reach_role || reach_role="exit"
@@ -276,11 +282,22 @@ reach)
         --name "$reach_name"
         --out "$reach_work/$reach_name.toml"
         --key-out "$reach_work/$reach_name.key"
+        --confirm-stdin
+        --timeout 300
     )
     if [ -n "$reach_rendezvous" ]; then
         reach_cmd+=(--rendezvous "$reach_rendezvous")
     fi
-    "${reach_cmd[@]}"
+    # No `set -e` here: propagate the pairing result explicitly so a rejected
+    # or failed ceremony never falls through into `setup` reading a staging
+    # file that was never written — which would mask the child's own legible
+    # error behind a confusing "config not found" from the wrong program.
+    reach_rc=0
+    "${reach_cmd[@]}" || reach_rc=$?
+    if [ "$reach_rc" -ne 0 ]; then
+        echo "vallum-ops: reach pairing failed — nothing was enrolled" >&2
+        exit "$reach_rc"
+    fi
     "$VALLUM_BIN" setup --client-config "$reach_work/$reach_name.toml" --yes
     ;;
 remove)

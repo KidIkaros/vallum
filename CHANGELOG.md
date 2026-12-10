@@ -16,8 +16,7 @@
   immediately because vault-root derivation is already high-entropy mutual
   authentication; `--yes` remains an explicit, logged automation escape hatch.
   Non-interactive phrase pairing without `--yes` refuses rather than enrolling
-  by accident. The GUI/`vallum-ops` flow needs a two-stage confirmation UI
-  before it can complete this ceremony again.
+  by accident.
 - **NAT traversal uses the protocol's `VRP2` checklist.** Candidates carry
   provenance, probes are role- and pair-bound, and probing is limited by the
   protocol's anti-amplification budgets. Validation is paced for up to 30
@@ -30,8 +29,21 @@
   its best available local receive tuple into the tunnel (exact for concrete
   binds, the bound wildcard tuple otherwise) and logs validation-required
   triggers; outbound traffic remains on the committed endpoint unless the
-  protocol's handshake semantics update it or a future Reach migration
-  composition explicitly validates the new exact path.
+  protocol's handshake semantics update it or a Reach migration composition
+  explicitly validates the new exact path.
+- **The GUI completes the ceremony again — as a real two-stage comparison.**
+  `vallum reach` grows `--confirm-stdin`, a line-oriented machine-driver
+  protocol: the console holds the privileged pairing child open, the desktop
+  shows the spark, and the human types the four digits *as shown on the other
+  device* before anything is enrolled. The digits are checked
+  programmatically — a mismatch is a typo or a man-in-the-middle, never a
+  silent pass — while the two words are compared by eye. `vallum-ops` never
+  answers the ceremony itself; an unanswered pipe fails closed, and forgotten
+  sessions are killed after a bounded confirmation wait.
+- **Mixed-version pairing fails legibly.** A peer answering with `VRC1`/`VRC2`
+  frames is now told apart from random garbage: the error names the version
+  boundary and the lockstep upgrade instead of the protocol's bare
+  `invalid Mx header`.
 - **Usage-limit epochs are now live.** The protocol's 4 GiB rekey / 8 GiB
   reject byte axes are included in the pin. Frequent epoch turnover at high
   traffic volume is the new sizing discipline working as designed, not a

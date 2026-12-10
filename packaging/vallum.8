@@ -33,13 +33,19 @@ generates its own key, proves the fingerprint before writing, and finishes by
 verifying the handshake. \fBpeer invite\fR prints exactly this command. The
 same ticket is accepted by \fBsetup --join\fR.
 .TP
-.B "reach [PHRASE|HOST] [--server] [--rendezvous HOST:PORT] [--yes]"
+.B "reach [PHRASE|HOST] [--server] [--rendezvous HOST:PORT] [--yes|--confirm-stdin]"
 Zero-trust peer discovery and pairing. With no target, offer access and print
 a three-word phrase; with a phrase, join that offer. A hostname performs the
-self-certifying `_vallum.<domain>` DNS lookup instead. Phrase pairing prints
+self-certifying `_vallum.<domain>` DNS lookup instead — verification-only, it
+cannot enrol, and pairing flags (`--out`, `--yes`, `--confirm-stdin`) are
+refused there. Phrase pairing prints
 the same confirmation spark on both sides and requires an affirmative
 interactive match before enrolment or a config write; non-interactive use
-refuses unless the explicit escape hatch `--yes` is supplied. Auto-Reach
+refuses unless the explicit escape hatch `--yes` is supplied, or
+`--confirm-stdin` is given. `--confirm-stdin` is the machine-driver protocol:
+the caller (the desktop console) presents the spark in its own interface and
+writes `yes` on stdin only after a human compares it; blind automation belongs
+to `--yes` instead. Auto-Reach
 (`--auto --vault-key FILE`) uses high-entropy vault-root material and may
 confirm immediately. Direct candidates are validated with authenticated VRP2
 probes; there is no silent relay fallback.
@@ -201,6 +207,16 @@ Open the terminal operations console. `--snapshot` renders one frame headlessly.
 .TP
 .I /etc/vallum/*.toml
 Configuration files.
+.TP
+.I /etc/vallum/*.reach-state
+Per-pairing migration state: the shared path key and this host's role for each
+reach-paired peer, written mode 0600 beside the config when a pairing
+completes and carried by
+.BR "setup --client-config" .
+This is a symmetric secret; it is what later lets the daemon validate endpoint
+migrations with an unpredictable challenge instead of trusting first-packet
+traffic. Statically configured peers have none and their migrations stay
+fail-closed. Machine-managed; never edit by hand.
 .TP
 .I /run/vallum/*.sock
 Control sockets, mode 0600.

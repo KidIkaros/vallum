@@ -58,11 +58,11 @@ Specifically:
 ### Negative
 - Peers that cannot establish any direct candidate pair now fail to pair; there is no relayed connectivity fallback.
 - Passive data-plane roaming is slower or absent until rekey/handshake semantics or a future exact-validation composition re-establishes the endpoint. This is a deliberate security regression in convenience, not an oversight.
-- The GUI/`vallum-ops` Reach path is non-interactive today. Without `--yes` it cannot satisfy the terminal confirmation gate; a two-stage GUI confirmation flow remains required before that path is again a complete human ceremony.
+- ~~The GUI/`vallum-ops` Reach path is non-interactive today.~~ *(Resolved 2026-12-10, same pin-forward series: `--confirm-stdin` gives the console a line-oriented driver protocol and the desktop now runs a genuine two-stage comparison — the human transcribes the four digits as shown on the other device, checked programmatically, while the words are compared visually. `vallum-ops` never answers the ceremony itself.)*
 - Static peers lack the Reach-specific state needed for migration validation, so composing `SelectedPathDriver` with the tunnel is new architecture rather than a small patch.
 - Initial Reach validation still runs on the temporary pairing socket. It proves a direct pairing path, not by itself the exact long-lived tunnel socket tuple; server enrolment deliberately relies on the durable server endpoint and subsequent tunnel handshake, while full same-socket path-manager composition remains future work.
 
 ### Risks
 - **Deployment split-brain:** `VRC2` and `VRC3` peers cannot pair. Mitigation: upgrade the rendezvous/server side first, keep a `v0.3.1`-era rollback build, and treat client rollout as lockstep.
 - **NAT success regression:** real hole-punch success cannot be faithfully proven in CI. Mitigation: validate on the wingman VPS deployment and record direct-path failure rather than reintroducing silent relaying.
-- **Confirmation fatigue:** users may reflexively type yes. Mitigation: the UI must present both sparks side by side in a deliberate two-stage flow rather than hiding comparison behind a generic confirm button.
+- **Confirmation fatigue:** users may reflexively type yes. Mitigation *(implemented 2026-12-10)*: the desktop ceremony requires transcribing the four digits as shown on the other device — programmatically checked, so a mismatch is surfaced as a possible man-in-the-middle rather than clicking through — with the two words verified visually.

@@ -124,6 +124,13 @@ pub fn teardown(args: &TeardownArgs) -> Result<(), Error> {
             if let Some(key) = key {
                 let _ = std::fs::remove_file(key);
             }
+            // The pairing's migration state is a secret of this enrolment and
+            // dies with it — left behind it would outlive the very keys it
+            // was meant to migrate (product ADR-0064, D1).
+            let reach_state = crate::reach::state::path_for_config(&config_path);
+            if reach_state.exists() {
+                let _ = std::fs::remove_file(&reach_state);
+            }
             let _ = std::fs::remove_file(&config_path);
             say!("   ok    removed {}", config_path.display());
         }

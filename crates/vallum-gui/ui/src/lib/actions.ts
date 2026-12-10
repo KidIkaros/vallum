@@ -80,8 +80,35 @@ export interface ReachDone {
   interface: string
 }
 
-export const reachPeer = (fields: ReachFields) =>
-  command<ReachDone>("reach_peer", { fields })
+/** What `reach_begin` answers: the session id the rest of the ceremony
+ *  is keyed by. */
+export interface ReachBegin {
+  session: string
+}
+
+/** Live state of a two-stage Reach pairing session. The phase strings are
+ *  the console's wire vocabulary: `pairing` while the exchange runs,
+ *  `confirm` once the spark is awaiting a human decision, `validating`
+ *  after confirmation, then `done` or `failed`. */
+export interface ReachStatus {
+  phase: "pairing" | "confirm" | "validating" | "done" | "failed"
+  spark?: string
+  path?: string
+  detail: string
+  interface: string
+}
+
+export const reachBegin = (fields: ReachFields) =>
+  command<ReachBegin>("reach_begin", { fields })
+
+export const reachStatus = (session: string) =>
+  command<ReachStatus>("reach_status", { session })
+
+export const reachAnswer = (session: string, confirmed: boolean) =>
+  command<ReachStatus>("reach_answer", { session, confirmed })
+
+export const reachAbort = (session: string) =>
+  command<ReachStatus>("reach_abort", { session })
 
 /** Fields for the "Host a Server" wizard. */
 export interface ServerSetupFields {

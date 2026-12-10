@@ -792,6 +792,24 @@ fn as_client_config(path: &Path, args: &SetupArgs) -> Result<(), Error> {
         }
         say!("   config     {}", config_path.display());
         say!("   key        {}", key_path.display());
+        // The reach pairing that produced this config may have left its
+        // migration state beside the source file. Carry it the same way the
+        // key rides — the daemon's roaming composition looks for it beside
+        // the installed config, and a pairing artifact that dies in staging
+        // is roaming silently lost (product ADR-0064, D1).
+        let state_source = crate::reach::state::path_for_config(path);
+        if state_source.exists() {
+            let state_path = directory.join(format!("{name}.reach-state"));
+            match std::fs::copy(&state_source, &state_path) {
+                Ok(_) => {
+                    let _ = std::os::unix::fs::chown(&state_path, Some(0), Some(0));
+                    say!("   reach      {}", state_path.display());
+                }
+                Err(error) => say!(
+                    "   warning    could not carry reach state: {error} — roaming stays fail-closed"
+                ),
+            }
+        }
         if args.no_service {
             // The files are placed; the unit is not installed. Where there is
             // no systemd, or the units belong to something else, this is the

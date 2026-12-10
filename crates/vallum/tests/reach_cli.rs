@@ -50,6 +50,7 @@ fn test_ipv4() -> Option<Ipv4Addr> {
 struct CapturedChild {
     child: Child,
     lines: Arc<Mutex<Vec<String>>>,
+    stdin: Option<std::process::ChildStdin>,
 }
 
 impl CapturedChild {
@@ -63,7 +64,43 @@ impl CapturedChild {
         if let Some(stderr) = child.stderr.take() {
             capture_lines(stderr, Arc::clone(&lines));
         }
-        Self { child, lines }
+        Self {
+            child,
+            lines,
+            stdin: None,
+        }
+    }
+
+    /// Spawn with a piped stdin the test keeps — the machine-driver contract
+    /// of `--confirm-stdin` rather than an inherited non-terminal.
+    fn spawn_driven(command: &mut Command) -> Self {
+        command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = command.spawn().expect("spawn reach cli process");
+        let lines = Arc::new(Mutex::new(Vec::new()));
+        if let Some(stdout) = child.stdout.take() {
+            capture_lines(stdout, Arc::clone(&lines));
+        }
+        if let Some(stderr) = child.stderr.take() {
+            capture_lines(stderr, Arc::clone(&lines));
+        }
+        let stdin = child.stdin.take();
+        Self {
+            child,
+            lines,
+            stdin,
+        }
+    }
+
+    fn answer(&mut self, text: &str) {
+        use std::io::Write;
+        let stdin = self.stdin.as_mut().expect("driven child has stdin");
+        stdin
+            .write_all(text.as_bytes())
+            .expect("write confirmation answer");
+        stdin.flush().expect("flush confirmation answer");
     }
 
     fn output(&self) -> String {
@@ -162,6 +199,17 @@ fn spawn_pair(
     label: &str,
     yes: bool,
 ) -> (CapturedChild, CapturedChild, PairPaths, String) {
+    spawn_pair_mode(dir, port, label, yes, false)
+}
+
+#[allow(clippy::too_many_lines)]
+fn spawn_pair_mode(
+    dir: &std::path::Path,
+    port: u16,
+    label: &str,
+    yes: bool,
+    driven: bool,
+) -> (CapturedChild, CapturedChild, PairPaths, String) {
     let paths = PairPaths {
         offer_out: dir.join(format!("{label}-offer.toml")),
         offer_key: dir.join(format!("{label}-offer.key")),
@@ -186,7 +234,14 @@ fn spawn_pair(
     if yes {
         offer_cmd.arg("--yes");
     }
-    let offerer = CapturedChild::spawn(&mut offer_cmd);
+    if driven {
+        offer_cmd.arg("--confirm-stdin");
+    }
+    let offerer = if driven {
+        CapturedChild::spawn_driven(&mut offer_cmd)
+    } else {
+        CapturedChild::spawn(&mut offer_cmd)
+    };
 
     let phrase_line = offerer
         .wait_line("Reach phrase:", Duration::from_secs(8))
@@ -215,7 +270,14 @@ fn spawn_pair(
     if yes {
         join_cmd.arg("--yes");
     }
-    let joiner = CapturedChild::spawn(&mut join_cmd);
+    if driven {
+        join_cmd.arg("--confirm-stdin");
+    }
+    let joiner = if driven {
+        CapturedChild::spawn_driven(&mut join_cmd)
+    } else {
+        CapturedChild::spawn(&mut join_cmd)
+    };
     (offerer, joiner, paths, phrase)
 }
 
@@ -281,6 +343,39 @@ fn reach_cli_refuses_noninteractive_phrase_pairing_but_explicit_yes_completes() 
     assert!(accepted_paths.offer_out.exists());
     assert!(accepted_paths.join_out.exists());
 
+    // The migration composition's input artifact (product ADR-0064, D1): each
+    // pairing writes its half of the path-key state beside the config it just
+    // produced — mirrored roles on the two hosts. Without these, roaming
+    // stays fail-closed for a reach-paired peer, which is the whole point of
+    // having paired.
+    for (config, expect_offerer) in [
+        (&accepted_paths.offer_out, true),
+        (&accepted_paths.join_out, false),
+    ] {
+        let state_path = vallum::reach::state::path_for_config(config);
+        assert!(
+            state_path.exists(),
+            "pairing did not persist its reach state beside {}",
+            config.display()
+        );
+        let text = std::fs::read_to_string(&state_path).expect("read reach state");
+        assert!(text.contains("schema = 1"), "state schema missing");
+        let role_line = text
+            .lines()
+            .find(|line| line.starts_with("role = "))
+            .expect("state has a role");
+        let want = if expect_offerer {
+            "\"offerer\""
+        } else {
+            "\"joiner\""
+        };
+        assert!(
+            role_line.contains(want),
+            "wrong role in {}: {role_line}",
+            state_path.display()
+        );
+    }
+
     let offer_output = offerer.output();
     let join_output = joiner.output();
     let offer_spark = offer_output
@@ -296,6 +391,112 @@ fn reach_cli_refuses_noninteractive_phrase_pairing_but_explicit_yes_completes() 
     assert_eq!(offer_spark, join_spark);
     assert!(offerer.output().contains("Traversal resolved"));
     assert!(joiner.output().contains("Traversal resolved"));
+
+    drop(offerer);
+    drop(joiner);
+    drop(rendezvous);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Extract the spark value from a `Confirmation spark:` line.
+fn spark_of(output: &str) -> Option<String> {
+    output
+        .lines()
+        .find_map(|line| line.strip_prefix("Confirmation spark:").map(str::trim))
+        .map(str::to_owned)
+}
+
+#[test]
+fn reach_cli_confirm_stdin_driver_completes_only_after_matching_sparks() {
+    if test_ipv4().is_none() {
+        eprintln!("skipping: no usable non-loopback IPv4 interface");
+        return;
+    }
+    let dir = scratch("driven");
+    let port = ephemeral_loopback_port();
+    let mut rendezvous_cmd = bin();
+    rendezvous_cmd.args([
+        "reach",
+        "rendezvous",
+        "--listen",
+        &format!("127.0.0.1:{port}"),
+    ]);
+    let rendezvous = CapturedChild::spawn(&mut rendezvous_cmd);
+    wait_for_rendezvous(port);
+
+    // The machine-driver ceremony: stdin is a pipe the test holds open, exactly
+    // the shape the console uses. The driver must see both sparks, compare
+    // them itself, and only then write the answer.
+    let (mut offerer, mut joiner, paths, _) = spawn_pair_mode(&dir, port, "driven", false, true);
+
+    let offer_spark_line = offerer
+        .wait_line("Confirmation spark:", Duration::from_secs(20))
+        .unwrap_or_else(|| panic!("offerer never reached confirmation\n{}", offerer.output()));
+    let join_spark_line = joiner
+        .wait_line("Confirmation spark:", Duration::from_secs(20))
+        .unwrap_or_else(|| panic!("joiner never reached confirmation\n{}", joiner.output()));
+    let offer_spark = spark_of(&offer_spark_line).expect("offerer spark value");
+    let join_spark = spark_of(&join_spark_line).expect("joiner spark value");
+    assert_eq!(
+        offer_spark, join_spark,
+        "the driver observed mismatched sparks before answering"
+    );
+
+    // Both sides get the affirmative answer only after the comparison.
+    offerer.answer("yes\n");
+    joiner.answer("yes\n");
+
+    let offer_status = offerer
+        .wait_status(Duration::from_secs(25))
+        .expect("driven offerer did not exit");
+    let join_status = joiner
+        .wait_status(Duration::from_secs(25))
+        .expect("driven joiner did not exit");
+    assert!(
+        offer_status.success(),
+        "driven offerer failed\n{}",
+        offerer.output()
+    );
+    assert!(
+        join_status.success(),
+        "driven joiner failed\n{}",
+        joiner.output()
+    );
+    assert!(paths.offer_out.exists());
+    assert!(paths.join_out.exists());
+    drop(offerer);
+    drop(joiner);
+
+    // The negative half: a driver that answers `no` must fail the ceremony on
+    // both sides with no config written — the GUI's "they don't match" path.
+    let (mut offerer, mut joiner, refused, _) = spawn_pair_mode(&dir, port, "no", false, true);
+    offerer
+        .wait_line("Confirmation spark:", Duration::from_secs(20))
+        .unwrap_or_else(|| panic!("offerer never reached confirmation\n{}", offerer.output()));
+    joiner
+        .wait_line("Confirmation spark:", Duration::from_secs(20))
+        .unwrap_or_else(|| panic!("joiner never reached confirmation\n{}", joiner.output()));
+    offerer.answer("no\n");
+    joiner.answer("no\n");
+    let offer_status = offerer
+        .wait_status(Duration::from_secs(20))
+        .expect("rejecting offerer did not exit");
+    let join_status = joiner
+        .wait_status(Duration::from_secs(20))
+        .expect("rejecting joiner did not exit");
+    assert!(!offer_status.success());
+    assert!(!join_status.success());
+    for (label, proc) in [("offerer", &offerer), ("joiner", &joiner)] {
+        assert!(
+            proc.output().contains("not affirmatively matched"),
+            "{label} did not report the rejection\n{}",
+            proc.output()
+        );
+    }
+    assert!(
+        !refused.offer_out.exists() && !refused.join_out.exists(),
+        "a rejected pairing wrote a config"
+    );
 
     drop(offerer);
     drop(joiner);

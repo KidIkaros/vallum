@@ -65,3 +65,46 @@ pub fn poll_lan_m1(slot_id: &[u8; 32], timeout: Duration) -> Option<Vec<u8>> {
     }
     None
 }
+
+/// Pick the IPv4 address the kernel would use for an internet destination.
+///
+/// A UDP `connect` does not send a packet; it only asks the routing table for
+/// a source selection. If there is no default route, fall back to the first
+/// usable interface address so same-LAN use can still be attempted. Shared by
+/// the reach pairing socket bind and the migration composition's exact-local
+/// substitution — both need the same answer to "which address of mine would a
+/// peer actually see".
+#[must_use]
+pub fn primary_ipv4() -> Option<Ipv4Addr> {
+    let probe = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
+    if probe.connect((Ipv4Addr::new(192, 0, 2, 1), 9)).is_ok() {
+        if let Ok(local) = probe.local_addr() {
+            if let std::net::IpAddr::V4(ip) = local.ip() {
+                if !ip.is_loopback() && !ip.is_unspecified() && !ip.is_link_local() {
+                    return Some(ip);
+                }
+            }
+        }
+    }
+    first_interface_ipv4()
+}
+
+fn first_interface_ipv4() -> Option<Ipv4Addr> {
+    let addrs = nix::ifaddrs::getifaddrs().ok()?;
+    for ifaddr in addrs {
+        let Some(storage) = ifaddr.address else {
+            continue;
+        };
+        if let Some(v4) = storage.as_sockaddr_in() {
+            let ip = v4.ip();
+            if !ip.is_loopback()
+                && !ip.is_unspecified()
+                && !ip.is_link_local()
+                && !ip.is_multicast()
+            {
+                return Some(ip);
+            }
+        }
+    }
+    None
+}

@@ -35,8 +35,9 @@ echo "== desk service tests (account/device, URI handler, join dispatcher)"
 # sudo-safe stdin channels (#32): ticket/token/desk-origin on lines 1/2/3.
 python3 -m unittest discover -s service -p 'test_*.py'
 sh service/test_vallum_ops_join.sh
+sh service/test_vallum_ops_reach.sh
 echo "== shell syntax"
-bash -n scripts/install.sh scripts/release.sh scripts/e2e-netns.sh scripts/seccomp-trace.sh scripts/seccomp-enforce.sh scripts/seccomp-log.sh scripts/verify-remote.sh scripts/check-zstd-ignores.sh scripts/check-state-coverage.sh scripts/accept-desk-restore.sh scripts/accept-deployment-backup.sh scripts/accept-isolation.sh scripts/accept-agent-enrol.sh scripts/accept-tenancy.sh scripts/accept-carriers.sh scripts/backup-deployment.sh scripts/check-trust-anchor.sh scripts/check-doc-addresses.sh service/test_vallum_ops_join.sh
+bash -n scripts/install.sh scripts/release.sh scripts/e2e-netns.sh scripts/seccomp-trace.sh scripts/seccomp-enforce.sh scripts/seccomp-log.sh scripts/verify-remote.sh scripts/check-zstd-ignores.sh scripts/check-state-coverage.sh scripts/accept-desk-restore.sh scripts/accept-deployment-backup.sh scripts/accept-isolation.sh scripts/accept-agent-enrol.sh scripts/accept-tenancy.sh scripts/accept-carriers.sh scripts/backup-deployment.sh scripts/check-trust-anchor.sh scripts/check-doc-addresses.sh service/test_vallum_ops_join.sh service/test_vallum_ops_reach.sh
 echo "== zstd ignore guard"
 scripts/check-zstd-ignores.sh
 echo "== durable state coverage"

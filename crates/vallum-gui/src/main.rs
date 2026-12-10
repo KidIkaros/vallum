@@ -11,7 +11,7 @@ use tauri::{Emitter, State};
 use vallum_console::actions;
 use vallum_console::actions::{
     BundleOut, Done, InterfaceFields, InviteFields, JoinFields, KeyOut, MtuTuneOut, PeerFields,
-    QrFrame, ReachDone, ReachFields, ServerSetupFields,
+    QrFrame, ReachFields, ServerSetupFields,
 };
 use vallum_console::snapshot;
 use vallum_console::*;
@@ -100,8 +100,36 @@ fn join_network(console: State<'_, Arc<Console>>, fields: JoinFields) -> Result<
 }
 
 #[tauri::command]
-fn reach_peer(console: State<'_, Arc<Console>>, fields: ReachFields) -> Result<ReachDone, String> {
-    reach_peer_at(&console, &fields)
+fn reach_begin(
+    console: State<'_, Arc<Console>>,
+    fields: ReachFields,
+) -> Result<vallum_console::reach::ReachBegin, String> {
+    reach_begin_at(&console, &fields)
+}
+
+#[tauri::command]
+fn reach_status(
+    console: State<'_, Arc<Console>>,
+    session: String,
+) -> Result<vallum_console::reach::ReachStatus, String> {
+    reach_status_at(&console, &session)
+}
+
+#[tauri::command]
+fn reach_answer(
+    console: State<'_, Arc<Console>>,
+    session: String,
+    confirmed: bool,
+) -> Result<vallum_console::reach::ReachStatus, String> {
+    reach_answer_at(&console, &session, confirmed)
+}
+
+#[tauri::command]
+fn reach_abort(
+    console: State<'_, Arc<Console>>,
+    session: String,
+) -> Result<vallum_console::reach::ReachStatus, String> {
+    reach_abort_at(&console, &session)
 }
 
 #[tauri::command]
@@ -455,7 +483,10 @@ fn main() {
             save_runtime,
             tune_mtu,
             join_network,
-            reach_peer,
+            reach_begin,
+            reach_status,
+            reach_answer,
+            reach_abort,
             take_uri_intent,
             record_account,
             recorded_account,
@@ -547,7 +578,10 @@ mod transport_parity_tests {
         "save_runtime",
         "tune_mtu",
         "join_network",
-        "reach_peer",
+        "reach_begin",
+        "reach_status",
+        "reach_answer",
+        "reach_abort",
         "setup_server",
         "close_enrollment",
     ];

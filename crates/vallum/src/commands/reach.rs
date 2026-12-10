@@ -4,7 +4,7 @@
 //! capability-scoped enrolment, self-certifying DNS, and rendezvous serving (`ADR-0061`).
 
 use std::io::{BufRead, IsTerminal, Write};
-use std::net::{Ipv4Addr, SocketAddr, ToSocketAddrs, UdpSocket};
+use std::net::{SocketAddr, ToSocketAddrs, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
@@ -134,6 +134,13 @@ pub struct ReachArgs {
     #[arg(long)]
     pub yes: bool,
 
+    /// Read the confirmation answer from stdin even when stdin is not a
+    /// terminal. This is the machine-driver protocol: the caller must present
+    /// the spark in its own interface and write `yes` only after a human
+    /// compares it. Blind automation belongs to `--yes`, not this flag.
+    #[arg(long)]
+    pub confirm_stdin: bool,
+
     /// Timeout in seconds waiting for peer handshake + traversal.
     #[arg(long, default_value_t = 90)]
     pub timeout: u64,
@@ -224,7 +231,41 @@ fn run_reach(args: &ReachArgs, allow_insecure_key: bool) -> Result<(), Error> {
     run_offerer(args, allow_insecure_key)
 }
 
+/// Write the pairing's migration state beside the config that enrolment just
+/// wrote (product ADR-0064, D1). Best-effort by design: pairing has already
+/// succeeded at this point, and a missing state file degrades roaming to the
+/// fail-closed default — inconvenient, never insecure — so a write failure is
+/// a warning, not a pairing failure.
+fn persist_reach_state(
+    path: &std::path::Path,
+    peer_line: &str,
+    role: ReachRole,
+    path_key: &[u8; 32],
+) {
+    match crate::reach::state::upsert(path, peer_line, role, path_key) {
+        Ok(()) => {}
+        Err(error) => say!(
+            "warning: could not persist reach migration state to {}: {error} \
+             — pairing is complete, but endpoint roaming will stay fail-closed for this peer",
+            path.display()
+        ),
+    }
+}
+
 fn run_dns_reach(args: &ReachArgs, domain: &str) -> Result<(), Error> {
+    // Tier-3 DNS reach is verification-only: it confirms a server you already
+    // know against its `_vallum.` TXT fingerprint. There is no enrolment
+    // payload behind it, so a caller asking for pairing artifacts (`--out`,
+    // or a machine driver waiting for a confirmation that can never come)
+    // has confused verification with pairing — refuse legibly instead of
+    // exiting 0 and leaving the staging file unwritten.
+    if args.out.is_some() || args.confirm_stdin || args.yes {
+        return Err(Error::Usage(format!(
+            "`vallum reach {domain}` is verification-only — a hostname cannot pair or enrol. \
+             To join a network, pair with its 3-word phrase (e.g. `vallum reach 28-gravel-iris`); \
+             to verify a server you already trust against DNS, re-run without `--out`."
+        )));
+    }
     let rec = resolve_vallum_txt(domain, args.dns_resolver)?;
     let suite_id = parse_suite(&args.suite)?;
     let suite = Suite::from_id(suite_id).map_err(|e| Error::Suite(e.to_string()))?;
@@ -331,6 +372,9 @@ fn run_offerer(args: &ReachArgs, allow_insecure_key: bool) -> Result<(), Error> 
 
     let timeout = Duration::from_secs(args.timeout);
     let m2 = mailbox_get(rv_addr, &slot.slot_id, 2, timeout)?;
+    if let Some(error) = mixed_version_error(&m2, "M2 join answer") {
+        return Err(error);
+    }
 
     let capability = build_capability(args, &effective_subnet);
     let mut allocated_ip = String::from("10.77.0.2");
@@ -371,7 +415,7 @@ fn run_offerer(args: &ReachArgs, allow_insecure_key: bool) -> Result<(), Error> 
         .map_err(|e| Error::Usage(format!("reach join verification failed: {e}")))?;
 
     mailbox_put(rv_addr, &slot.slot_id, 3, m3)?;
-    let outcome = confirm_reach_outcome(unconfirmed, args.auto, args.yes)?;
+    let outcome = confirm_reach_outcome(unconfirmed, args.auto, args.yes, args.confirm_stdin)?;
 
     let peer_punch_candidates = match server_config_opt.as_ref() {
         Some((_, overlay_networks)) => {
@@ -421,6 +465,12 @@ fn run_offerer(args: &ReachArgs, allow_insecure_key: bool) -> Result<(), Error> 
         cfile.add_peer(&record)?;
         cfile.validate()?;
         let _ = cfile.save()?;
+        persist_reach_state(
+            &crate::reach::state::path_for_config(&args.config),
+            &outcome.peer_public_line,
+            ReachRole::Offerer,
+            &outcome.path_key,
+        );
         let apply = syncconf_running(&args.config)?;
         say!(
             "Enrolled peer `{peer_name_final}` ({allocated_ip}) — UAPI sync: {}",
@@ -444,6 +494,12 @@ fn run_offerer(args: &ReachArgs, allow_insecure_key: bool) -> Result<(), Error> 
             endpoint: &ep_str,
             allowed_ips: &p2p_allowed,
         })?;
+        persist_reach_state(
+            &crate::reach::state::path_for_config(out_path),
+            &outcome.peer_public_line,
+            ReachRole::Offerer,
+            &outcome.path_key,
+        );
         say!("Wrote P2P host config to {}", out_path.display());
     }
 
@@ -508,6 +564,9 @@ fn run_joiner(
         .ok_or_else(|| Error::Usage("no valid rendezvous server configured".to_owned()))?;
 
     let (matched_slot, m1) = await_offer_m1(&slot, &prev_slot, rv_addr, !args.no_lan, timeout)?;
+    if let Some(error) = mixed_version_error(&m1, "M1 offer") {
+        return Err(error);
+    }
 
     let join_payload = JoinerPayload {
         public_line: my_public_line,
@@ -521,10 +580,13 @@ fn run_joiner(
 
     mailbox_put(rv_addr, &matched_slot.slot_id, 2, m2)?;
     let m3 = mailbox_get(rv_addr, &matched_slot.slot_id, 3, timeout)?;
+    if let Some(error) = mixed_version_error(&m3, "M3 confirmation") {
+        return Err(error);
+    }
     let unconfirmed = joiner
         .finish(&suite, &m3)
         .map_err(|e| Error::Usage(format!("reach confirmation failed: {e}")))?;
-    let outcome = confirm_reach_outcome(unconfirmed, args.auto, args.yes)?;
+    let outcome = confirm_reach_outcome(unconfirmed, args.auto, args.yes, args.confirm_stdin)?;
 
     let direct_timeout = DIRECT_PATH_TIMEOUT.min(timeout);
     say!(
@@ -561,6 +623,12 @@ fn run_joiner(
         endpoint: &final_endpoint,
         allowed_ips: &allowed,
     })?;
+    persist_reach_state(
+        &crate::reach::state::path_for_config(&out_path),
+        &outcome.peer_public_line,
+        ReachRole::Joiner,
+        &outcome.path_key,
+    );
 
     say!(
         "Reach paired! Assigned {my_addr_cidr}, endpoint={final_endpoint}, allowed_ips={allowed:?}"
@@ -630,11 +698,14 @@ fn select_client_endpoint(path: ReachPath, outcome: &ReachOutcome) -> String {
 /// Phrase Reach is a low-entropy human ceremony, so the spark is an affirmative
 /// gate before enrolment/config writes. Auto-Reach derives a high-entropy slot
 /// from the vault root and confirms immediately; `--yes` is the explicit
-/// automation escape hatch and is logged as such.
+/// automation escape hatch and is logged as such. `--confirm-stdin` keeps the
+/// blocking answer read but accepts it from a pipe: the machine driver
+/// (console/GUI) is then responsible for the human comparison.
 fn confirm_reach_outcome(
     outcome: UnconfirmedReachOutcome,
     auto_reach: bool,
     yes: bool,
+    confirm_stdin: bool,
 ) -> Result<ReachOutcome, Error> {
     let spark = outcome.confirmation().to_string();
     say!("Confirmation spark: {spark}");
@@ -647,7 +718,7 @@ fn confirm_reach_outcome(
         );
         return Ok(outcome.confirm_match());
     }
-    if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
+    if !confirm_stdin && (!std::io::stdin().is_terminal() || !std::io::stdout().is_terminal()) {
         outcome.reject();
         return Err(Error::Usage(
             concat!(
@@ -659,7 +730,7 @@ fn confirm_reach_outcome(
     }
 
     say!("Compare this spark with the other device over a trusted channel.");
-    let confirmed = prompt_spark_confirmation()?;
+    let confirmed = prompt_spark_confirmation(confirm_stdin)?;
     if confirmed {
         Ok(outcome.confirm_match())
     } else {
@@ -670,13 +741,23 @@ fn confirm_reach_outcome(
     }
 }
 
-fn prompt_spark_confirmation() -> Result<bool, Error> {
+fn prompt_spark_confirmation(machine_driver: bool) -> Result<bool, Error> {
     let mut stdout = std::io::stdout();
-    write!(
-        stdout,
-        "Type `yes` only if the other device shows exactly this spark: "
-    )
-    .map_err(Error::Io)?;
+    if machine_driver {
+        // Line-oriented protocol: the driver parses whole lines, so the
+        // instruction must end with a newline rather than inline-prompt.
+        writeln!(
+            stdout,
+            "Awaiting confirmation: write `yes` on stdin only after a human compares the spark."
+        )
+        .map_err(Error::Io)?;
+    } else {
+        write!(
+            stdout,
+            "Type `yes` only if the other device shows exactly this spark: "
+        )
+        .map_err(Error::Io)?;
+    }
     stdout.flush().map_err(Error::Io)?;
     let mut answer = String::new();
     std::io::stdin()
@@ -689,6 +770,24 @@ fn prompt_spark_confirmation() -> Result<bool, Error> {
         answer.trim().to_ascii_lowercase().as_str(),
         "y" | "yes"
     ))
+}
+
+/// Pre-scan an exchange frame's wire magic so a mixed-version pairing fails
+/// with the operational truth — lockstep upgrade — rather than the protocol's
+/// bare `invalid Mx header`. Returns `None` for current `VRC3` frames and for
+/// frames too short to judge (the protocol parser errors on those anyway).
+fn mixed_version_error(frame: &[u8], stage: &str) -> Option<Error> {
+    if frame.len() < 4 || &frame[..4] == b"VRC3" {
+        return None;
+    }
+    let seen = match &frame[..4] {
+        b"VRC1" => "VRC1",
+        b"VRC2" => "VRC2",
+        _ => return None,
+    };
+    Some(Error::Usage(format!(
+        "the peer's {stage} uses {seen} Reach frames, which predate the VRC3 boundary:          Reach versions do not interoperate across it. The other device runs an older          vallum release — upgrade both sides to the same release and retry."
+    )))
 }
 
 fn compile_reach_allowed(
@@ -743,7 +842,7 @@ fn discover_candidates(
     hint_endpoint: Option<&str>,
     rng: &mut OsRng,
 ) -> Result<(UdpSocket, Vec<vallum_protocol::reach::ReachCandidate>), Error> {
-    let bind_ip = primary_ipv4_addr().ok_or_else(|| {
+    let bind_ip = crate::reach::lan::primary_ipv4().ok_or_else(|| {
         Error::Usage(
             "reach could not find a usable non-loopback IPv4 interface for exact path validation"
                 .to_owned(),
@@ -781,40 +880,6 @@ fn discover_candidates(
 /// A UDP `connect` does not send a packet; it only asks the routing table for
 /// a source selection. If there is no default route, fall back to the first
 /// usable interface address so same-LAN pairing can still be attempted.
-fn primary_ipv4_addr() -> Option<Ipv4Addr> {
-    let probe = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
-    if probe.connect((Ipv4Addr::new(192, 0, 2, 1), 9)).is_ok() {
-        if let Ok(local) = probe.local_addr() {
-            if let std::net::IpAddr::V4(ip) = local.ip() {
-                if !ip.is_loopback() && !ip.is_unspecified() && !ip.is_link_local() {
-                    return Some(ip);
-                }
-            }
-        }
-    }
-    first_interface_ipv4()
-}
-
-fn first_interface_ipv4() -> Option<Ipv4Addr> {
-    let addrs = nix::ifaddrs::getifaddrs().ok()?;
-    for ifaddr in addrs {
-        let Some(storage) = ifaddr.address else {
-            continue;
-        };
-        if let Some(v4) = storage.as_sockaddr_in() {
-            let ip = v4.ip();
-            if !ip.is_loopback()
-                && !ip.is_unspecified()
-                && !ip.is_link_local()
-                && !ip.is_multicast()
-            {
-                return Some(ip);
-            }
-        }
-    }
-    None
-}
-
 fn filter_overlay_candidates(
     candidates: Vec<vallum_protocol::reach::ReachCandidate>,
     overlay_networks: &[IpNet],
@@ -1047,8 +1112,37 @@ fn write_peer_config(spec: &PeerConfigSpec<'_>) -> Result<(), Error> {
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
+    #![allow(clippy::expect_used)]
 
     use super::*;
+
+    #[test]
+    fn vrc1_and_vrc2_frames_produce_lockstep_upgrade_errors() {
+        for magic in [b"VRC1", b"VRC2"] {
+            let mut frame = magic.to_vec();
+            frame.extend_from_slice(&[0u8; 32]);
+            let error =
+                mixed_version_error(&frame, "M1 offer").expect("a pre-VRC3 magic is explained");
+            let text = error.to_string();
+            assert!(text.contains(std::str::from_utf8(magic).unwrap()), "{text}");
+            assert!(text.contains("do not interoperate"), "{text}");
+            assert!(text.contains("upgrade"), "{text}");
+        }
+    }
+
+    #[test]
+    fn current_and_unknown_frames_are_not_rewritten() {
+        let mut vrc3 = b"VRC3".to_vec();
+        vrc3.extend_from_slice(&[0u8; 32]);
+        assert!(mixed_version_error(&vrc3, "M1 offer").is_none());
+        let mut garbage = b"XYZZ".to_vec();
+        garbage.extend_from_slice(&[0u8; 32]);
+        assert!(
+            mixed_version_error(&garbage, "M1 offer").is_none(),
+            "unrecognized garbage stays the protocol parser's error"
+        );
+        assert!(mixed_version_error(b"VR", "M1 offer").is_none());
+    }
 
     fn temp_test_dir(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("vallum-reach-{tag}-{}", std::process::id()));
