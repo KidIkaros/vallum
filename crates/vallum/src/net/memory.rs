@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Rebindable [`SharedSocket`] wrapper and the in-process [`MemoryNetwork`]
-//! used by tests to exercise roaming and source-address validation.
+//! used by tests to exercise endpoint movement and source-address validation.
 
 use std::collections::{HashMap, VecDeque};
 use std::io;

@@ -5,6 +5,8 @@
 **Supersedes**: ADR-0016 (NAT traversal and relay). Amends ADR-0013 (server provisioning is a CLI).
 **Deciders**: the maintainer
 
+> **2026-12-10 amendment:** protocol `v0.4.0` and [ADR-0063](0063-v0-4-0-pin-forward-reach-and-endpoint-validation.md) supersede this record's passive "any authenticated source becomes its address" roaming description. Endpoint migration is now validation-gated. The external-agent/coordination-plane separation may still inform future work, but no relay implementation is part of the current Vallum boundary.
+
 ## Context
 
 Vallum today is a **hub-and-spoke** tunnel: one server, N clients, peers described

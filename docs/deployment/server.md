@@ -179,6 +179,31 @@ One command, but the server generated the private key. `--forget-key` deletes
 its copy immediately; without it the key stays in `/etc/vallum/clients/` so the
 bundle can be re-issued. The bundle contains the private key: treat it as one.
 
+### Pairing a device with Vallum Reach
+
+Reach is the zero-copy pairing path when both devices are in front of you:
+
+```sh
+# on the server
+sudo vallum reach --server --endpoint vpn.example.com:51820
+
+# on the joining device, using the phrase the server printed
+vallum reach 42-amber-falcon --name laptop
+```
+
+Both sides print the same confirmation spark. Compare it over the trusted
+channel — the terminal in front of you, a call, or another verified path — and
+answer `yes` only when it matches exactly. Enrolment and config writes wait for
+that affirmative answer. Non-interactive phrase pairing refuses by design;
+`--yes` is a blind automation escape hatch, not a substitute for comparison.
+
+Reach is direct-only. The rendezvous service is a blind mailbox plus STUN
+mapping server, not a data relay; the mailbox client uses the matching TCP
+port and STUN uses UDP. If no candidate pair validates, pairing fails
+honestly. The v0.4.0 wire format is `VRC3` and does not interoperate
+with `VRC2`: upgrade the rendezvous/server side first, keep a rollback build,
+and treat client rollout as lockstep.
+
 ## 5. Manage peers
 
 ```sh
@@ -251,16 +276,20 @@ identity verify` checks one by hand.
 
 ## 8. Pin an endpoint
 
-A peer roams by default: a laptop changes networks and the tunnel follows. That
-is also the one place an active man in the middle can redirect a tunnel.
+A peer is unpinned by default: a completed authenticated handshake may establish
+or replace its endpoint when the device genuinely moves networks. Since the
+v0.4.0 protocol migration, authenticated payload traffic by itself no longer
+moves the endpoint on the first packet; exact data-plane migration requires
+validated path evidence. That boundary is also the one place an active man in
+the middle would otherwise redirect a tunnel.
 
 ```sh
 sudo vallum peer add laptop --public-key-file laptop.pub \
     --endpoint 203.0.113.7:51820 --pin-endpoint
 ```
 
-A pinned peer refuses a handshake from any other address. It also stops NAT
-rebinding working, which is why it is opt-in and per peer.
+A pinned peer refuses a handshake from any other address. It also stops even
+handshake-based NAT rebinding, which is why it is opt-in and per peer.
 
 ## How the pieces fit
 

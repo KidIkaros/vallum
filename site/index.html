@@ -224,9 +224,9 @@ sudo vallum setup --remote you@vpn.example.com</code></pre>
       <li>Not a fleet. One self-hosted server per deployment, sized by its hardware. No regions, no
         anycast, no autoscaling claims
         (<a href="https://github.com/KidIkaros/vallum/blob/main/docs/adr/0047-the-account-is-not-the-device.md">ADR-0047</a>).</li>
-      <li>Not a relay. NAT traversal and relaying are bounded by a written list of what we will and will
-        not do
-        (<a href="https://github.com/KidIkaros/vallum/blob/main/docs/adr/0016-nat-traversal.md">ADR-0016</a>).</li>
+      <li>Not a relay. NAT traversal uses validated direct paths; when no direct path exists,
+        pairing fails rather than moving data through a relay
+        (<a href="https://github.com/KidIkaros/vallum/blob/main/docs/adr/0063-v0-4-0-pin-forward-reach-and-endpoint-validation.md">ADR-0063</a>).</li>
       <li>Not audited. The post-quantum legs ride an experimental SDK and no external audit has been
         performed. Read the
         <a href="https://github.com/KidIkaros/vallum/blob/main/docs/security-model.md">security model</a>

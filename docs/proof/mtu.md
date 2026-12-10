@@ -135,9 +135,10 @@ misconfiguration instead of a silently fragmented (or black-holed) path.
 4. **No change to the receiver's bounds.** `MAX_FRAGMENT_DATA` still caps a
    fragment at 1442; a smaller budget is always below it.
 5. **The configured budget is the IPv6 worst case, deliberately.** One daemon
-   has one configured budget (`outer_mtu − 48`) because a peer's endpoint can
-   roam to the other family, so `listen` is not a safe predictor. The
-   **segmenter** then chooses per message: `budget_for(destination)` gives a v4
-   destination the 20 header bytes back (capped at `MAX_OUTER_DATAGRAM`), and a
-   v6 destination the configured budget. The config's derived inner MTU stays
-   conservative for the same roaming reason.
+   has one configured budget (`outer_mtu − 48`) because a peer's endpoint may
+   change family through a handshake, validated migration, or operator update,
+   so `listen` is not a safe predictor. The **segmenter** then chooses per
+   message: `budget_for(destination)` gives a v4 destination the 20 header
+   bytes back (capped at `MAX_OUTER_DATAGRAM`), and a v6 destination the
+   configured budget. The config's derived inner MTU stays conservative for
+   the same endpoint-family reason.

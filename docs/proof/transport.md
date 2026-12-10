@@ -71,10 +71,12 @@ data plane, and refuse every one of the following without losing the session:
 | a malformed, truncated or oversize datagram | `Message::parse` |
 | a configuration whose addresses overlap or whose identity is duplicated | `Device::new` |
 
-And, positively: **an endpoint is learned only from authenticated traffic.** An
-`InitHello` is answered at the address it came from, but a peer's endpoint is
-updated only when `InitConf` or an opened data packet proves the peer's key. A
-junk handshake therefore cannot redirect a peer.
+And, positively: **an endpoint is never committed merely because payload
+traffic authenticated.** An `InitHello` is answered at the address it came
+from, and endpoint establishment still requires the authenticated handshake
+round trip. A later opened data packet on a different outer tuple only raises
+an exact endpoint-validation trigger; junk handshakes and authenticated but
+unvalidated payload traffic therefore cannot redirect a peer.
 
 **Success criterion.** `cargo test -p vallum-tunnel` — 24 integration tests and 11
 unit tests, all over the real tri-hybrid suite, with a deterministic RNG and a
@@ -459,8 +461,10 @@ Line numbers are as of this gate.
 ## 5. References
 
 - Jason A. Donenfeld, *WireGuard: Next Generation Kernel Network Tunnel*, NDSS
-  2017 — cryptokey routing, the TAI64N guard, `mac1`/`mac2` and the cookie reply,
-  and the endpoint-learned-from-authenticated-traffic rule.
+  2017 — cryptokey routing, the TAI64N guard, `mac1`/`mac2` and the cookie reply.
+  Vallum inherited WireGuard's endpoint-learning rule initially; protocol ADR-0065
+  narrowed it so authenticated payload traffic alone is not endpoint-migration
+  consent.
 - `docs/proof/eck-pfs-psk.md` §8 — the P6.1/P6.2 amendment defining the
   `CookieReply` message and the sealed peer hint the device consumes.
 - `docs/proof/ratchet-pcs.md` §2.3 — why the *index*, not a trial decryption,

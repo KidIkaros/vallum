@@ -450,11 +450,12 @@ fn check_sandbox(resolved: &crate::config::Resolved) -> Check {
 fn check_carrier(carrier: vallum_config::Carrier) -> Check {
     let detail = match carrier {
         vallum_config::Carrier::Udp => {
-            "udp (the default): datagrams, one packet each, and peers may roam".to_owned()
+            "udp (the default): datagrams, one packet each, with handshake-based endpoint mobility"
+                .to_owned()
         }
         vallum_config::Carrier::Lwo => {
-            "lwo: zero-overhead UDP header masking (SplitMix64 tail-keyed XOR); peers may roam \
-             and unmodified `udp` listeners auto-detect it"
+            "lwo: zero-overhead UDP header masking (SplitMix64 tail-keyed XOR); UDP mobility \
+             semantics are preserved and unmodified `udp` listeners auto-detect it"
                 .to_owned()
         }
         vallum_config::Carrier::Auto => {

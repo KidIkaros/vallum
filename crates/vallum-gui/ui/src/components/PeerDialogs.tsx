@@ -254,7 +254,7 @@ function PeerForm({
         />
       </Field>
       <div className="grid grid-cols-2 gap-3">
-        <Field label="address" hint="where to reach them, e.g. 203.0.113.7:51820 — empty means they roam" error={show("endpoint")}>
+        <Field label="address" hint="where to reach them, e.g. 203.0.113.7:51820 — empty means a completed handshake may learn it" error={show("endpoint")}>
           <Input
             value={fields.endpoint}
             onChange={(e) => set("endpoint")(e.target.value)}

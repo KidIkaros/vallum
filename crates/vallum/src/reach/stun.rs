@@ -6,6 +6,7 @@ use std::collections::HashSet;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
 use std::time::Duration;
 
+use vallum_protocol::reach::ReachCandidate;
 use vallum_protocol::sans_io::crypto::Randomness;
 
 /// RFC 8489 STUN magic cookie.
@@ -182,39 +183,26 @@ pub fn query_mapped_addr(
     result
 }
 
-/// Collect deduplicated usable interface candidate addresses bound to `bound.port()`
-/// using safe `nix::ifaddrs::getifaddrs` (zero `unsafe`).
+/// Collect typed candidates that honestly correspond to one bound UDP socket.
+///
+/// The host candidate is usable only when the socket is bound to an exact
+/// non-loopback interface address. A server-observed candidate shares that
+/// socket as its private base; advertising interface addresses that this
+/// socket cannot source from would validate the wrong path.
 #[must_use]
-pub fn collect_local_candidates(bound: SocketAddr, mapped: Option<SocketAddr>) -> Vec<SocketAddr> {
+pub fn collect_local_candidates(
+    bound: SocketAddr,
+    mapped: Option<SocketAddr>,
+) -> Vec<ReachCandidate> {
     let mut out = Vec::new();
     let mut seen = HashSet::new();
 
     if !bound.ip().is_unspecified() && is_usable_ip(&bound.ip()) && seen.insert(bound) {
-        out.push(bound);
-    }
-    if let Ok(addrs) = nix::ifaddrs::getifaddrs() {
-        for ifaddr in addrs {
-            let Some(storage) = ifaddr.address else {
-                continue;
-            };
-            let ip = if let Some(v4) = storage.as_sockaddr_in() {
-                Some(IpAddr::V4(v4.ip()))
-            } else {
-                storage.as_sockaddr_in6().map(|v6| IpAddr::V6(v6.ip()))
-            };
-            if let Some(ip) = ip {
-                if is_usable_ip(&ip) {
-                    let cand = SocketAddr::new(ip, bound.port());
-                    if seen.insert(cand) {
-                        out.push(cand);
-                    }
-                }
-            }
-        }
+        out.push(ReachCandidate::host(bound));
     }
     if let Some(ext) = mapped {
         if is_usable_ip(&ext.ip()) && seen.insert(ext) {
-            out.push(ext);
+            out.push(ReachCandidate::server_observed(ext));
         }
     }
     out

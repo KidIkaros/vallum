@@ -402,7 +402,7 @@ fn peer_verdict_names_a_next_step_only_where_one_exists() {
     assert!(App::peer_verdict_at(&peer, now).starts_with("quiet — last handshake 10m ago;"));
     // Stale with no keepalive names keepalive; with one it does not.
     peer.last_handshake = Some((now - 7200, 0));
-    assert!(App::peer_verdict_at(&peer, now).contains("keepalive is set if it roams"));
+    assert!(App::peer_verdict_at(&peer, now).contains("keepalive is set if the peer is NATted"));
     peer.keepalive = Some(25);
     assert!(!App::peer_verdict_at(&peer, now).contains("keepalive"));
     // Rotation overrides everything: the open rotation is the news.

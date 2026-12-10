@@ -6,6 +6,8 @@
 **Builds on**: ADR-0061 (Vallum Reach), ADR-0055 (vault root secret / Auto-Reach), ADR-0059 (protocol vs product boundary)
 **Research basis**: `Post-RSA Architecture/Vallum Reach — Pairing & NAT-Traversal Research Report.md` (Obsidian)
 
+> **2026-12-10 amendment:** the CPace and mandatory-spark direction remains. Implementation references to `VRC2`, `VRR1`, relay allocation, and unchanged punch/relay key derivation are superseded by [ADR-0063](0063-v0-4-0-pin-forward-reach-and-endpoint-validation.md) and protocol `v0.4.0`: the shipped wire format is `VRC3`, relay allocation is removed, and path keys feed direct-only `VRP2` validation.
+
 ## Context
 
 ADR-0061's mitigation requirement for the 3-word pairing path was explicit: *"PAKE/ephemeral KEM with strict per-slot attempt limits … rather than offline-crackable hashes."* The shipped implementation (`vallum-reach` v0.2.x, wire format `VRC1`) took the ephemeral-KEM half of that requirement but not the PAKE half: the human phrase (`<channel>-<word1>-<word2>`, ~22.6 bits of entropy, modulo-biased channel) is fed directly into a KDF producing `bootstrap_key`, which AEAD-seals `M1`. Any observer of `M1` — the rendezvous operator, a LAN neighbor receiving the multicast beacon, or a network attacker — can enumerate the ~6.5-million phrase space offline and test each candidate by trial AEAD open. The phrase is acting as a low-entropy password in a construction that is offline-crackable *today, classically, in seconds-to-minutes*. This contradicts ADR-0061's stated threat model.

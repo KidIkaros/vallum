@@ -281,7 +281,7 @@ dependencies.
 | 13 | the loop reports what it did | `LoopStats` | gate asserts `established`, `datagrams_sent`, `packets_delivered`; e2e asserts the log line |
 | 14 | `SIGTERM` stops the loop and logs the counters | `Shutdown`, `run.rs` | e2e |
 | 15 | a failed OS draw is fatal | `entropy::OsRng` | `entropy::tests` |
-| 16 | an endpoint is learned only from authenticated traffic | `vallum-tunnel::Device` | gate and e2e (B is configured with no endpoint) |
+| 16 | endpoint establishment requires the authenticated handshake; payload migration is validation-gated | `vallum-tunnel::Device` | gate and e2e (B is configured with no endpoint) |
 | 17 | a wrong privilege level is reported as a privilege problem | `Error::Interface` | manual: the binary prints the hint (§0a) |
 
 Rows 12 and 17 are the honest gaps: no test in `cargo test` covers them, because no
@@ -299,9 +299,9 @@ namespace it owns, which is enough for `TUNSETIFF`.
 
 It checks, in order: the outer network is up; both keys differ; both daemons stay
 up; `ping 10.7.0.2` from one namespace succeeds; both daemons log an establishment
-with opposite roles; B's config has no endpoint, so B learned A's address from the
-handshake; the reverse direction succeeds; a 1228-byte inner packet succeeds; both
-daemons exit on `SIGTERM` after logging their counters.
+with opposite roles; B's config has no endpoint, so B establishes A's address through
+the completed handshake; the reverse direction succeeds; a 1228-byte inner packet
+succeeds; both daemons exit on `SIGTERM` after logging their counters.
 
 The measured output of a clean run on this host, as of P6.7:
 

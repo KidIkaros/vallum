@@ -499,7 +499,7 @@ function PeerDetail({
         </div>
       )}
       <Row label="VPN IPs">{peer.allowed_ips.join(", ") || "—"}</Row>
-      <Row label="Remote Endpoint">{peer.endpoint || "Roaming (updates automatically)"}</Row>
+      <Row label="Remote Endpoint">{peer.endpoint || "No fixed endpoint — learned by handshake"}</Row>
       <Row label="Data Transferred">
         {bytes(peer.rx_bytes)} received / {bytes(peer.tx_bytes)} sent
       </Row>

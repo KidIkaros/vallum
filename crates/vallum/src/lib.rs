@@ -22,7 +22,7 @@
 //! - [`net`] — the datagram socket, behind [`net::DatagramSocket`]. The real one
 //!   is a `UdpSocket`; [`net::MemoryNetwork`] is an in-process network with
 //!   per-address mailboxes, so a test can model source addresses, loss, and
-//!   roaming.
+//!   endpoint movement.
 //! - [`clock`] — the two clocks the transport asks for. A test supplies both.
 //! - [`config`] — the TOML file, parsed with `serde`, validated by
 //!   [`vallum_tunnel`]'s own rules rather than re-implemented here.

@@ -84,7 +84,7 @@ groups:
             Above the 2,000-peer target. Move peers to another daemon, or switch
             to the 0x0002 suite if the threat model allows it.
 
-      # Delivery ratio below threshold (0.1) across the rolling window indicates
+      # Delivery ratio below threshold (0.1) across the active fixed window indicates
       # the tunnel is sending packets that the far side is not receiving or answering.
       - alert: VallumPeerDeliveryLow
         expr: vallum_peer_delivery_ratio < 0.1

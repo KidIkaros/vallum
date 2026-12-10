@@ -106,7 +106,8 @@ the message layout, without privileges —
    the kernel routes to the interface; installing that route is the operator's
    job, and the routing layer itself has no special case (tested).
 7. **The configured budget is still `outer_mtu − 48`**, the v6 worst case,
-   because a peer's endpoint can roam to the other family. The *segmenter* uses
-   the destination family per message (`budget_for`), so a v4 peer gets the 20
-   header bytes back — see `mtu.md` §5. The config's derived inner MTU stays
-   conservative for the same reason.
+   because a peer's endpoint may change family through a handshake, validated
+   migration, or operator update. The *segmenter* uses the destination family
+   per message (`budget_for`), so a v4 peer gets the 20 header bytes back — see
+   `mtu.md` §5. The config's derived inner MTU stays conservative for the same
+   reason.

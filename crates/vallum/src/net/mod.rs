@@ -10,11 +10,12 @@
 //!
 //! # Why a whole network, not a mock socket
 //!
-//! A tunnel's correctness depends on *addresses* — a peer roams to the source of
-//! authenticated traffic, and a spoofed source must not be believed. A mock that
-//! returns a canned address would not exercise any of that. `MemoryNetwork` binds
-//! each socket to a real `SocketAddr` and delivers with the sender's own address,
-//! so roaming and source-address checks behave exactly as they do on a wire.
+//! A tunnel's correctness depends on *addresses* — handshake-driven endpoint
+//! learning, local receive metadata, and validation-required triggers all mean
+//! real tuples rather than labels. A mock that returns a canned address
+//! would not exercise any of that. `MemoryNetwork` binds each socket to a real
+//! `SocketAddr` and delivers with the sender's own address, so endpoint and
+//! source-address checks behave exactly as they do on a wire.
 
 use std::collections::{HashMap, HashSet};
 use std::io::{self, Read, Write};

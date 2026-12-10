@@ -86,7 +86,10 @@ the handshake — check `vallum doctor` and the forward chain.
 ## Notes
 
 - **Both sides need an endpoint** if both dial; a site-to-site link with one
-  static address works too — leave the endpoint off on the side that roams.
+  static address works too — leave the roaming host's endpoint unset in the
+  static host's peer entry. A completed handshake can establish that endpoint,
+  but since the v0.4.0 endpoint-validation boundary, authenticated payload
+  traffic by itself no longer migrates an existing endpoint.
 - **Overlapping LANs cannot be routed.** `192.168.1.0/24` on both sides is
   ambiguous; renumber one.
 - **MTU.** A site-to-site link that itself runs over another tunnel needs

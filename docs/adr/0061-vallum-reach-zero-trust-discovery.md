@@ -5,6 +5,8 @@
 **Deciders**: agent (drafting from operator design dialogue; pending operator ratification)
 **Builds on**: ADR-0014 (identity documents & timed validity), ADR-0016 & ADR-0027 (mesh external agent over UAPI, roaming endpoints, opaque relay), ADR-0049 (seamless device enrolment — human is not a courier), ADR-0055 (deterministic seed import / vault custody), ADR-0058 (WebKit-free console), ADR-0059 (Vallum is the protocol; the VPN is a product), ADR-0060 (SSH enrolment leaves the product)
 
+> **2026-12-10 amendment:** [ADR-0063](0063-v0-4-0-pin-forward-reach-and-endpoint-validation.md) supersedes this record's Tier 4 relay fallback, opaque relay client responsibility, and `VRP1`-era hole-punch implementation. The Reach problem statement, zero-trust capability model, blind rendezvous/STUN/DNS direction, and product/protocol split remain; the current implementation is direct-only `VRP2`.
+
 ## Context
 
 Following the protocol/product split ([ADR-0059](0059-vallum-is-the-protocol-the-vpn-is-a-product.md)), a clean-slate end-to-end UX dogfood walkthrough was conducted on 2026-12-07 from a freshly uninstalled host. It surfaced both immediate implementation friction and a deeper architectural gap in how two Vallum nodes find and trust each other.

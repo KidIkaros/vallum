@@ -327,9 +327,11 @@ separate approximation of it.
   **Still out:** per-app DNS beyond the pushed resolver, per-app metrics and
   alerts, and riding a split (prefix-list) tunnel. Per ADR-0023's second
   amendment.
-- **NAT traversal and relay.** ADR-0016 is `proposed` and deliberately says what
-  Vallum will *not* do. Stays proposed until someone needs it behind a symmetric
-  NAT.
+- **NAT traversal.** Vallum Reach now validates direct paths with `VRP2`;
+  ADR-0063 removed the experimental opaque relay rather than treating relayed
+  connectivity as a silent fallback. Symmetric-NAT/CGNAT-to-CGNAT connectivity
+  remains out of scope unless a deliberately designed external relay system is
+  proposed and ratified.
 - **Layer 4 stream conduit & reverse-proxy TLS carrier ([ADR-0042](adr/0042-layer4-tls-and-adaptive-mtu.md)).**
   All seven Layer-3 Alpha readiness gates above are now closed. Post-Alpha expands
   Vallum from L3-only (`/dev/net/tun` + `root`) into rootless userspace **Layer 4**

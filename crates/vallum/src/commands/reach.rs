@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! `vallum reach`: zero-trust 4-tier peer discovery, 3-word pairing,
-//! capability-scoped enrolment, self-certifying DNS, and relay serving (`ADR-0061`).
+//! `vallum reach`: zero-trust peer discovery, 3-word pairing,
+//! capability-scoped enrolment, self-certifying DNS, and rendezvous serving (`ADR-0061`).
 
+use std::io::{BufRead, IsTerminal, Write};
 use std::net::{Ipv4Addr, SocketAddr, ToSocketAddrs, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
@@ -14,7 +15,8 @@ use ipnet::IpNet;
 use vallum_protocol::reach::{
     compile_allowed_ips, derive_auto_slot, derive_phrase_slot, epoch_window, format_dns_txt,
     generate_phrase, parse_phrase, public_line_fingerprint, verify_public_line, JoinerPayload,
-    OffererPayload, ReachCapability, ReachJoiner, ReachOfferer, ReachOutcome,
+    OffererPayload, ReachCapability, ReachJoiner, ReachOfferer, ReachOutcome, ReachRole,
+    UnconfirmedReachOutcome,
 };
 use vallum_protocol::sans_io::crypto::CryptoSuite;
 use vallum_protocol::Suite;
@@ -27,12 +29,12 @@ use crate::entropy::{self, OsRng};
 use crate::keys;
 use crate::reach::dns::resolve_vallum_txt;
 use crate::reach::lan::{announce_m1, poll_lan_m1};
-use crate::reach::punch::{establish_path, PunchConfig, ReachPath};
-use crate::reach::relay::{mailbox_get, mailbox_put, run_relay_server, RelayConfig};
+use crate::reach::punch::{establish_path, PunchConfig, ReachPath, DIRECT_PATH_TIMEOUT};
+use crate::reach::rendezvous::{mailbox_get, mailbox_put, run_rendezvous_server, RendezvousConfig};
 use crate::reach::stun::{collect_local_candidates, query_mapped_addr};
 use crate::{say, Error};
 
-/// Default blind rendezvous + STUN + opaque relay endpoint (`wingman-vps`).
+/// Default blind rendezvous + STUN endpoint (`wingman-vps`).
 pub const DEFAULT_RENDEZVOUS: &str = "107.175.238.82:51822";
 
 /// Capability role offered or requested during Reach pairing.
@@ -49,7 +51,7 @@ pub enum RoleArg {
 /// Top-level `vallum reach` arguments (`vallum reach [TARGET]`).
 #[derive(Debug, Args)]
 pub struct ReachArgs {
-    /// Subcommand (`relay` or `dns-record`) when not running interactive reach.
+    /// Subcommand (`rendezvous` or `dns-record`) when not running interactive reach.
     #[command(subcommand)]
     pub command: Option<ReachSubcommand>,
 
@@ -83,7 +85,7 @@ pub struct ReachArgs {
     #[arg(long, value_name = "HOST:PORT")]
     pub endpoint: Option<String>,
 
-    /// Blind rendezvous / STUN / relay server address (`VALLUM_REACH_RENDEZVOUS`).
+    /// Blind rendezvous / STUN server address (`VALLUM_REACH_RENDEZVOUS`).
     #[arg(long, value_name = "HOST:PORT")]
     pub rendezvous: Option<String>,
 
@@ -127,9 +129,10 @@ pub struct ReachArgs {
     #[arg(long)]
     pub no_lan: bool,
 
-    /// Disable Tier 4 opaque relay fallback (require direct punch).
+    /// Accept the confirmation spark without prompting. This is an explicit
+    /// automation escape hatch; human-driven phrase pairing should compare it.
     #[arg(long)]
-    pub no_relay: bool,
+    pub yes: bool,
 
     /// Timeout in seconds waiting for peer handshake + traversal.
     #[arg(long, default_value_t = 90)]
@@ -139,22 +142,18 @@ pub struct ReachArgs {
 /// Subcommands under `vallum reach`.
 #[derive(Debug, Subcommand)]
 pub enum ReachSubcommand {
-    /// Run the blind `VRM1` rendezvous + built-in STUN + Tier 4 `VRR1` opaque UDP relay server.
-    Relay(RelayArgs),
+    /// Run the blind `VRM1` rendezvous mailbox + built-in STUN server.
+    Rendezvous(RendezvousArgs),
     /// Print the `_vallum.<domain>` PQConnect DNS TXT record for a server config.
     DnsRecord(DnsRecordArgs),
 }
 
-/// Arguments for `vallum reach relay`.
+/// Arguments for `vallum reach rendezvous`.
 #[derive(Debug, Args)]
-pub struct RelayArgs {
-    /// UDP address to bind (`VRM1` + STUN + `VRR1` control).
+pub struct RendezvousArgs {
+    /// UDP address to bind (`VRM1` mailbox + STUN).
     #[arg(long, default_value = "0.0.0.0:51822")]
     pub listen: SocketAddr,
-
-    /// Port range (`START-END`) for opaque UDP forwarder allocations.
-    #[arg(long, default_value = "52000-52099")]
-    pub relay_ports: String,
 
     /// Mailbox slot TTL in seconds.
     #[arg(long, default_value_t = 300)]
@@ -176,18 +175,15 @@ pub struct DnsRecordArgs {
 /// Dispatch `vallum reach`.
 pub fn run(args: &ReachArgs, allow_insecure_key: bool) -> Result<(), Error> {
     match &args.command {
-        Some(ReachSubcommand::Relay(r)) => run_relay_cmd(r),
+        Some(ReachSubcommand::Rendezvous(r)) => run_rendezvous_cmd(r),
         Some(ReachSubcommand::DnsRecord(d)) => run_dns_record_cmd(d, allow_insecure_key),
         None => run_reach(args, allow_insecure_key),
     }
 }
 
-fn run_relay_cmd(args: &RelayArgs) -> Result<(), Error> {
-    let (start, end) = parse_port_range(&args.relay_ports)?;
-    let cfg = RelayConfig {
+fn run_rendezvous_cmd(args: &RendezvousArgs) -> Result<(), Error> {
+    let cfg = RendezvousConfig {
         listen: args.listen,
-        relay_port_start: start,
-        relay_port_end: end,
         slot_ttl: Duration::from_secs(args.ttl),
     };
     let shutdown = Arc::new(AtomicBool::new(false));
@@ -195,12 +191,10 @@ fn run_relay_cmd(args: &RelayArgs) -> Result<(), Error> {
     let _ = signal_hook::flag::register(signal_hook::consts::SIGINT, Arc::clone(&flag));
     let _ = signal_hook::flag::register(signal_hook::consts::SIGTERM, flag);
     say!(
-        "vallum reach relay listening on {} (opaque UDP forwarders {}-{})",
-        args.listen,
-        start,
-        end
+        "vallum reach rendezvous listening on {} (TCP mailbox + UDP STUN; no data relay)",
+        args.listen
     );
-    run_relay_server(cfg, shutdown)
+    run_rendezvous_server(cfg, shutdown)
 }
 
 fn run_dns_record_cmd(args: &DnsRecordArgs, allow_insecure_key: bool) -> Result<(), Error> {
@@ -342,7 +336,7 @@ fn run_offerer(args: &ReachArgs, allow_insecure_key: bool) -> Result<(), Error> 
     let mut allocated_ip = String::from("10.77.0.2");
     let mut peer_name_final = args.name.clone().unwrap_or_else(|| "reach-peer".to_owned());
 
-    let (outcome, m3) = offerer
+    let (unconfirmed, m3) = offerer
         .accept_join(&suite, &mut rng, &m2, |jp| {
             if args.name.is_none() && !jp.device_name.trim().is_empty() {
                 peer_name_final = sanitize_name(&jp.device_name);
@@ -372,13 +366,12 @@ fn run_offerer(args: &ReachArgs, allow_insecure_key: bool) -> Result<(), Error> 
                 tunnel_cidr: server_cidr.clone(),
                 peer_ip: allocated_ip.clone(),
                 suite_id,
-                relay_hint: if args.no_relay { None } else { Some(rv_addr) },
             })
         })
         .map_err(|e| Error::Usage(format!("reach join verification failed: {e}")))?;
 
     mailbox_put(rv_addr, &slot.slot_id, 3, m3)?;
-    say!("Confirmation spark: {}", outcome.confirmation);
+    let outcome = confirm_reach_outcome(unconfirmed, args.auto, args.yes)?;
 
     let peer_punch_candidates = match server_config_opt.as_ref() {
         Some((_, overlay_networks)) => {
@@ -386,31 +379,31 @@ fn run_offerer(args: &ReachArgs, allow_insecure_key: bool) -> Result<(), Error> 
         }
         None => outcome.peer_candidates.clone(),
     };
+    let direct_timeout = DIRECT_PATH_TIMEOUT.min(timeout);
+    say!(
+        "Validating the direct path (up to {}s)...",
+        direct_timeout.as_secs()
+    );
     let path = establish_path(
         &sock,
         &suite,
         &mut rng,
         &PunchConfig {
-            punch_key: &outcome.punch_key,
+            path_key: &outcome.path_key,
+            role: ReachRole::Offerer,
+            local_candidates: &my_candidates,
             peer_candidates: &peer_punch_candidates,
-            relay_server: if args.no_relay {
-                None
-            } else {
-                outcome.relay_hint
-            },
-            relay_token: outcome.relay_token,
-            direct_timeout: Duration::from_secs(4),
+            direct_timeout,
         },
     )?;
     say!("Traversal resolved: {path:?}");
 
     if let Some((mut cfile, _)) = server_config_opt {
-        let endpoint_for_peer = match path {
-            // In Direct server mode, let the server roam dynamically when the peer dials :listen_port.
-            ReachPath::Direct(_) => None,
-            ReachPath::Relayed(addr) => Some(addr.to_string()),
-        };
-        let peer_allowed = compile_allowed_ips(&outcome.capability, true, &allocated_ip);
+        // In server mode the joining peer initiates; the server learns its
+        // endpoint through the authenticated tunnel handshake rather than
+        // pinning the temporary Reach tuple.
+        let endpoint_for_peer = None;
+        let peer_allowed = compile_reach_allowed(&outcome.capability, true, &allocated_ip)?;
         let record = PeerRecord {
             name: peer_name_final.clone(),
             public_key: outcome.peer_public_line.clone(),
@@ -434,15 +427,13 @@ fn run_offerer(args: &ReachArgs, allow_insecure_key: bool) -> Result<(), Error> 
             apply.describe()
         );
     } else if let Some(out_path) = args.out.as_deref() {
-        let ep_str = match path {
-            ReachPath::Direct(addr) | ReachPath::Relayed(addr) => addr.to_string(),
-        };
+        let ep_str = path.remote.to_string();
         let key_ref = args
             .key
             .clone()
             .unwrap_or_else(|| default_key_path_for(out_path, "reach-host"));
         let p2p_addrs = std::slice::from_ref(&effective_subnet);
-        let p2p_allowed = compile_allowed_ips(&outcome.capability, true, &allocated_ip);
+        let p2p_allowed = compile_reach_allowed(&outcome.capability, true, &allocated_ip)?;
         write_peer_config(&PeerConfigSpec {
             out_toml: out_path,
             key_path: &key_ref,
@@ -520,7 +511,7 @@ fn run_joiner(
 
     let join_payload = JoinerPayload {
         public_line: my_public_line,
-        candidates: my_candidates,
+        candidates: my_candidates.clone(),
         requested_capability: build_capability(args, &join_subnet),
         device_name: dev_name.clone(),
     };
@@ -530,26 +521,26 @@ fn run_joiner(
 
     mailbox_put(rv_addr, &matched_slot.slot_id, 2, m2)?;
     let m3 = mailbox_get(rv_addr, &matched_slot.slot_id, 3, timeout)?;
-    let outcome = joiner
+    let unconfirmed = joiner
         .finish(&suite, &m3)
         .map_err(|e| Error::Usage(format!("reach confirmation failed: {e}")))?;
+    let outcome = confirm_reach_outcome(unconfirmed, args.auto, args.yes)?;
 
-    say!("Confirmation spark: {}", outcome.confirmation);
-
+    let direct_timeout = DIRECT_PATH_TIMEOUT.min(timeout);
+    say!(
+        "Validating the direct path (up to {}s)...",
+        direct_timeout.as_secs()
+    );
     let path = establish_path(
         &sock,
         &suite,
         &mut rng,
         &PunchConfig {
-            punch_key: &outcome.punch_key,
+            path_key: &outcome.path_key,
+            role: ReachRole::Joiner,
+            local_candidates: &my_candidates,
             peer_candidates: &outcome.peer_candidates,
-            relay_server: if args.no_relay {
-                None
-            } else {
-                outcome.relay_hint
-            },
-            relay_token: outcome.relay_token,
-            direct_timeout: Duration::from_secs(4),
+            direct_timeout,
         },
     )?;
     say!("Traversal resolved: {path:?}");
@@ -557,7 +548,7 @@ fn run_joiner(
     let final_endpoint = select_client_endpoint(path, &outcome);
     let prefix_len = outcome.tunnel_cidr.split_once('/').map_or("20", |(_, p)| p);
     let my_addr_cidr = format!("{}/{prefix_len}", outcome.assigned_ip);
-    let allowed = compile_allowed_ips(&outcome.capability, false, &outcome.assigned_ip);
+    let allowed = compile_reach_allowed(&outcome.capability, false, &outcome.assigned_ip)?;
 
     let joiner_addrs = std::slice::from_ref(&my_addr_cidr);
     write_peer_config(&PeerConfigSpec {
@@ -622,22 +613,94 @@ fn await_offer_m1(
 }
 
 fn select_client_endpoint(path: ReachPath, outcome: &ReachOutcome) -> String {
-    match path {
-        ReachPath::Relayed(addr) => addr.to_string(),
-        ReachPath::Direct(punched) => {
-            if let Some(first) = outcome.peer_candidates.first() {
-                // When `--server` advertised its daemon port (e.g. :51820) on the same public IP
-                // that the temporary punch socket responded from, target the daemon port directly.
-                if first.ip() == punched.ip()
-                    && first.port() != punched.port()
-                    && !outcome.peer_candidates[1..].contains(first)
-                {
-                    return first.to_string();
-                }
-            }
-            punched.to_string()
+    let punched = path.remote;
+    if let Some(first) = outcome.peer_candidates.first() {
+        // When `--server` advertised its daemon port (e.g. :51820) on the
+        // same public IP that the Reach probe validated, prefer the durable
+        // daemon endpoint over the temporary pairing tuple.
+        if first.address.ip() == punched.ip() && first.address.port() != punched.port() {
+            return first.address.to_string();
         }
     }
+    punched.to_string()
+}
+
+/// Apply the product's confirmation policy and release the confirmed outcome.
+///
+/// Phrase Reach is a low-entropy human ceremony, so the spark is an affirmative
+/// gate before enrolment/config writes. Auto-Reach derives a high-entropy slot
+/// from the vault root and confirms immediately; `--yes` is the explicit
+/// automation escape hatch and is logged as such.
+fn confirm_reach_outcome(
+    outcome: UnconfirmedReachOutcome,
+    auto_reach: bool,
+    yes: bool,
+) -> Result<ReachOutcome, Error> {
+    let spark = outcome.confirmation().to_string();
+    say!("Confirmation spark: {spark}");
+    if auto_reach {
+        return Ok(outcome.confirm_match());
+    }
+    if yes {
+        eprintln!(
+            "vallum: warning: confirmation spark accepted without comparison by explicit --yes"
+        );
+        return Ok(outcome.confirm_match());
+    }
+    if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
+        outcome.reject();
+        return Err(Error::Usage(
+            concat!(
+                "reach phrase pairing requires interactive confirmation of the spark; ",
+                "run in a terminal or pass --yes if verification happens out-of-band"
+            )
+            .to_owned(),
+        ));
+    }
+
+    say!("Compare this spark with the other device over a trusted channel.");
+    let confirmed = prompt_spark_confirmation()?;
+    if confirmed {
+        Ok(outcome.confirm_match())
+    } else {
+        outcome.reject();
+        Err(Error::Usage(
+            "reach pairing rejected: confirmation spark was not affirmatively matched".to_owned(),
+        ))
+    }
+}
+
+fn prompt_spark_confirmation() -> Result<bool, Error> {
+    let mut stdout = std::io::stdout();
+    write!(
+        stdout,
+        "Type `yes` only if the other device shows exactly this spark: "
+    )
+    .map_err(Error::Io)?;
+    stdout.flush().map_err(Error::Io)?;
+    let mut answer = String::new();
+    std::io::stdin()
+        .lock()
+        .read_line(&mut answer)
+        .map_err(|error| {
+            Error::Usage(format!("could not read the confirmation answer: {error}"))
+        })?;
+    Ok(matches!(
+        answer.trim().to_ascii_lowercase().as_str(),
+        "y" | "yes"
+    ))
+}
+
+fn compile_reach_allowed(
+    capability: &ReachCapability,
+    is_offerer: bool,
+    peer_tunnel_ip: &str,
+) -> Result<Vec<String>, Error> {
+    compile_allowed_ips(capability, is_offerer, peer_tunnel_ip).map_err(|e| {
+        Error::Usage(format!(
+            "reach capability cannot compile to allowed_ips: {e}"
+        ))
+    })
 }
 
 fn build_capability(args: &ReachArgs, subnet: &str) -> ReachCapability {
@@ -679,38 +742,89 @@ fn discover_candidates(
     rendezvous: Option<SocketAddr>,
     hint_endpoint: Option<&str>,
     rng: &mut OsRng,
-) -> Result<(UdpSocket, Vec<SocketAddr>), Error> {
-    let sock = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).map_err(Error::Io)?;
+) -> Result<(UdpSocket, Vec<vallum_protocol::reach::ReachCandidate>), Error> {
+    let bind_ip = primary_ipv4_addr().ok_or_else(|| {
+        Error::Usage(
+            "reach could not find a usable non-loopback IPv4 interface for exact path validation"
+                .to_owned(),
+        )
+    })?;
+    let sock = UdpSocket::bind((bind_ip, 0)).map_err(Error::Io)?;
     let local_bound = sock.local_addr().map_err(Error::Io)?;
     let mapped =
         rendezvous.and_then(|rv| query_mapped_addr(&sock, rv, rng, Duration::from_millis(800)));
 
-    let mut out = Vec::new();
+    let mut out: Vec<vallum_protocol::reach::ReachCandidate> = Vec::new();
     if let Some(ep_str) = hint_endpoint {
         if let Ok(mut addrs) = ep_str.to_socket_addrs() {
             if let Some(ep) = addrs.next() {
-                out.push(ep);
+                let configured = vallum_protocol::reach::ReachCandidate::configured(ep);
+                if !out.iter().any(|candidate| candidate.address == ep) {
+                    out.push(configured);
+                }
             }
         }
     }
     for cand in collect_local_candidates(local_bound, mapped) {
-        if !out.contains(&cand) {
+        if !out
+            .iter()
+            .any(|candidate| candidate.address == cand.address)
+        {
             out.push(cand);
         }
     }
     Ok((sock, out))
 }
 
+/// Pick the IPv4 address the kernel would use for an internet destination.
+///
+/// A UDP `connect` does not send a packet; it only asks the routing table for
+/// a source selection. If there is no default route, fall back to the first
+/// usable interface address so same-LAN pairing can still be attempted.
+fn primary_ipv4_addr() -> Option<Ipv4Addr> {
+    let probe = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
+    if probe.connect((Ipv4Addr::new(192, 0, 2, 1), 9)).is_ok() {
+        if let Ok(local) = probe.local_addr() {
+            if let std::net::IpAddr::V4(ip) = local.ip() {
+                if !ip.is_loopback() && !ip.is_unspecified() && !ip.is_link_local() {
+                    return Some(ip);
+                }
+            }
+        }
+    }
+    first_interface_ipv4()
+}
+
+fn first_interface_ipv4() -> Option<Ipv4Addr> {
+    let addrs = nix::ifaddrs::getifaddrs().ok()?;
+    for ifaddr in addrs {
+        let Some(storage) = ifaddr.address else {
+            continue;
+        };
+        if let Some(v4) = storage.as_sockaddr_in() {
+            let ip = v4.ip();
+            if !ip.is_loopback()
+                && !ip.is_unspecified()
+                && !ip.is_link_local()
+                && !ip.is_multicast()
+            {
+                return Some(ip);
+            }
+        }
+    }
+    None
+}
+
 fn filter_overlay_candidates(
-    candidates: Vec<SocketAddr>,
+    candidates: Vec<vallum_protocol::reach::ReachCandidate>,
     overlay_networks: &[IpNet],
-) -> Vec<SocketAddr> {
+) -> Vec<vallum_protocol::reach::ReachCandidate> {
     candidates
         .into_iter()
         .filter(|candidate| {
             !overlay_networks
                 .iter()
-                .any(|network| network.contains(&candidate.ip()))
+                .any(|network| network.contains(&candidate.address.ip()))
         })
         .collect()
 }
@@ -870,26 +984,6 @@ fn sanitize_name(raw: &str) -> String {
     }
 }
 
-fn parse_port_range(spec: &str) -> Result<(u16, u16), Error> {
-    let (a, b) = spec
-        .split_once('-')
-        .ok_or_else(|| Error::Usage(format!("invalid port range `{spec}` (expected START-END)")))?;
-    let start: u16 = a
-        .trim()
-        .parse()
-        .map_err(|_| Error::Usage(format!("invalid start port `{a}`")))?;
-    let end: u16 = b
-        .trim()
-        .parse()
-        .map_err(|_| Error::Usage(format!("invalid end port `{b}`")))?;
-    if end < start {
-        return Err(Error::Usage(
-            "relay end port must be >= start port".to_owned(),
-        ));
-    }
-    Ok((start, end))
-}
-
 struct PeerConfigSpec<'a> {
     out_toml: &'a Path,
     key_path: &'a Path,
@@ -979,9 +1073,12 @@ mod tests {
     #[test]
     fn server_candidates_exclude_the_overlay_being_provisioned() {
         let overlay: IpNet = "10.7.0.1/20".parse().unwrap();
-        let public = "107.175.238.82:51820".parse().unwrap();
-        let lan = "192.168.1.10:51820".parse().unwrap();
-        let overlay_ep = "10.7.0.1:51820".parse().unwrap();
+        let public =
+            vallum_protocol::reach::ReachCandidate::host("107.175.238.82:51820".parse().unwrap());
+        let lan =
+            vallum_protocol::reach::ReachCandidate::host("192.168.1.10:51820".parse().unwrap());
+        let overlay_ep =
+            vallum_protocol::reach::ReachCandidate::host("10.7.0.1:51820".parse().unwrap());
         let filtered = filter_overlay_candidates(
             vec![public, overlay_ep, lan],
             std::slice::from_ref(&overlay),

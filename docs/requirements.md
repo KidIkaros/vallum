@@ -258,7 +258,7 @@ client's side of the resolver, where the trust already is. See
 
 A tunnel is **carrying** if traffic transmitted across it is being acknowledged or returned by the remote peer:
 
-- **Window:** rolling 60-second window of transmitted and received packets per peer (`vallum_window_sent`, `vallum_window_received`).
+- **Window:** fixed 60-second, path-scoped accounting windows of transmitted and received packets per peer. The UAPI compatibility fields (`vallum_window_sent`, `vallum_window_received`) report the open window once either direction has traffic, otherwise the most recently closed window.
 - **Delivery ratio:** `vallum_peer_delivery_ratio = window_received / window_sent`. An idle peer (0 sent) reports `1.0`.
 - **Degraded threshold:** ratio < `0.1` after at least 100 datagrams sent in the window. A ratio below 0.1 indicates the tunnel is sending into a void (e.g. far-side dropped sessions, routing blackhole, or anti-spoofing rejection).
 - **Verdict mapping in `vallum status`:**

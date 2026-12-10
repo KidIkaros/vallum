@@ -73,7 +73,11 @@ Refuse a handshake from any address other than \fBendpoint\fR. Requires an
 endpoint. Closes the roaming-mischief case at the cost of NAT rebinding.
 .TP
 .B endpoint
-An address or hostname; resolved at load, not periodically.
+An address or hostname; resolved at load, not periodically. When absent the
+peer has no fixed endpoint and a completed authenticated handshake may
+establish one. Since the v0.4.0 endpoint-validation boundary, authenticated
+payload traffic by itself does not migrate an existing endpoint; passive
+data-plane migration requires exact path validation.
 .TP
 .B allowed_ips
 Both the destinations routed to the peer and the sources accepted from it.

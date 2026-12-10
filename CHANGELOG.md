@@ -1,5 +1,42 @@
 # Changelog
 
+## Unreleased — vallum-protocol v0.4.0 pin-forward
+
+- **Reach moves to `VRC3` direct-only pairing (ADR-0063).** The product now
+  pins `vallum-protocol` `v0.4.0`; Reach peers must upgrade in lockstep because
+  `VRC2` frames are rejected at the wire boundary. The experimental opaque
+  `VRR1` data relay, relay hints/tokens, relay-port serving flags, and silent
+  relay fallback are removed. `vallum reach rendezvous` is the blind mailbox
+  plus STUN service only. If no validated direct candidate pair exists,
+  pairing now fails honestly instead of changing topology behind the user's
+  back.
+- **The confirmation spark is a real gate.** Phrase pairing requires an
+  affirmative terminal confirmation before the outcome is consumed, a peer
+  is inserted, or a config is written. Auto-Reach still confirms
+  immediately because vault-root derivation is already high-entropy mutual
+  authentication; `--yes` remains an explicit, logged automation escape hatch.
+  Non-interactive phrase pairing without `--yes` refuses rather than enrolling
+  by accident. The GUI/`vallum-ops` flow needs a two-stage confirmation UI
+  before it can complete this ceremony again.
+- **NAT traversal uses the protocol's `VRP2` checklist.** Candidates carry
+  provenance, probes are role- and pair-bound, and probing is limited by the
+  protocol's anti-amplification budgets. Validation is paced for up to 30
+  seconds so ordinary human confirmation skew does not make pairing fail, while
+  remaining inside the per-tuple probe-seed allowance. Vallum no longer
+  hand-rolls `VRP1` hole punching or treats an unverified endpoint as a path.
+- **Endpoint migration fails closed.** Authenticated tunnel data arriving on
+  a new outer tuple is still delivered under the existing session rules, but
+  it no longer commits that tuple as the peer endpoint. The daemon passes
+  its best available local receive tuple into the tunnel (exact for concrete
+  binds, the bound wildcard tuple otherwise) and logs validation-required
+  triggers; outbound traffic remains on the committed endpoint unless the
+  protocol's handshake semantics update it or a future Reach migration
+  composition explicitly validates the new exact path.
+- **Usage-limit epochs are now live.** The protocol's 4 GiB rekey / 8 GiB
+  reject byte axes are included in the pin. Frequent epoch turnover at high
+  traffic volume is the new sizing discipline working as designed, not a
+  regression by itself.
+
 ## 1.14.0 — 2026-12-05 — the WebKit-free console, per-account tenancy, carriers v1
 
 - **`vallum-console`: the console for machines where the cockpit cannot

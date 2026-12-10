@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Blind rendezvous mailbox (`VRM1`), built-in RFC 8489 STUN responder, and
-//! Tier 4 opaque UDP datagram relay (`VRR1`).
+//! Blind rendezvous mailbox (`VRM1`) and built-in RFC 8489 STUN responder.
+//!
+//! This is deliberately not a data-plane relay. Vallum Reach uses the server
+//! only to exchange opaque handshake messages and to observe UDP socket
+//! mappings; direct-path establishment either validates a peer endpoint or
+//! fails explicitly.
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
@@ -12,40 +16,31 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use vallum_protocol::reach::{
-    decode_mailbox_request, decode_mailbox_response, decode_relay_request, decode_relay_response,
-    encode_mailbox_request, encode_mailbox_response, encode_relay_request, encode_relay_response,
-    MailboxRequest, MailboxResponse, RelayRequest, RelayResponse, MAX_MAILBOX_PACKET,
+    decode_mailbox_request, decode_mailbox_response, encode_mailbox_request,
+    encode_mailbox_response, MailboxRequest, MailboxResponse, MAX_MAILBOX_PACKET,
 };
 
 use crate::reach::stun::{encode_binding_response, parse_binding_request};
 use crate::Error;
 
 const MAX_SLOTS: usize = 256;
-const MAX_RELAYS: usize = 128;
 const RATE_WINDOW: Duration = Duration::from_secs(60);
 const RATE_MAX_PUT_PER_IP: usize = 60;
 const RATE_MAX_GET_PER_IP: usize = 600;
-const RELAY_IDLE_TTL: Duration = Duration::from_secs(300);
 
-/// Configuration for [`run_relay_server`].
+/// Configuration for [`run_rendezvous_server`].
 #[derive(Debug, Clone)]
-pub struct RelayConfig {
-    /// Listening UDP socket for `VRM1` mailbox, STUN, and `VRR1` relay allocation requests.
+pub struct RendezvousConfig {
+    /// Listening UDP socket for `VRM1` mailbox and STUN requests.
     pub listen: SocketAddr,
-    /// First port for allocated opaque UDP forwarders (use `0` for OS-ephemeral range).
-    pub relay_port_start: u16,
-    /// Last inclusive port for allocated opaque UDP forwarders (`0` for ephemeral).
-    pub relay_port_end: u16,
     /// Expiration duration for unconsumed mailbox slots.
     pub slot_ttl: Duration,
 }
 
-impl Default for RelayConfig {
+impl Default for RendezvousConfig {
     fn default() -> Self {
         Self {
             listen: SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 51822),
-            relay_port_start: 52000,
-            relay_port_end: 52099,
             slot_ttl: Duration::from_secs(300),
         }
     }
@@ -61,34 +56,35 @@ struct ServerState {
     slots: HashMap<[u8; 32], SlotEntry>,
     put_rates: HashMap<IpAddr, Vec<Instant>>,
     get_rates: HashMap<IpAddr, Vec<Instant>>,
-    relays: HashMap<[u8; 16], (u16, Instant)>,
-    next_port_offset: u16,
 }
 
-/// Bind and run the blind rendezvous (TCP + UDP fallback) + STUN + opaque UDP relay server until `shutdown` is set.
-pub fn run_relay_server(cfg: RelayConfig, shutdown: Arc<AtomicBool>) -> Result<(), Error> {
+/// Bind and run the blind rendezvous (TCP + UDP fallback) + STUN server until `shutdown` is set.
+pub fn run_rendezvous_server(
+    cfg: RendezvousConfig,
+    shutdown: Arc<AtomicBool>,
+) -> Result<(), Error> {
     let sock = UdpSocket::bind(cfg.listen).map_err(Error::Io)?;
     let local = sock.local_addr().map_err(Error::Io)?;
     let tcp = TcpListener::bind(local).map_err(Error::Io)?;
-    run_relay_with_sockets(sock, tcp, cfg, shutdown)
+    run_rendezvous_with_sockets(sock, tcp, cfg, shutdown)
 }
 
-/// Run the relay server on an already-bound UDP socket, binding matching TCP on the same address.
-pub fn run_relay_on_socket(
+/// Run the rendezvous server on an already-bound UDP socket, binding matching TCP on the same address.
+pub fn run_rendezvous_on_socket(
     sock: UdpSocket,
-    cfg: RelayConfig,
+    cfg: RendezvousConfig,
     shutdown: Arc<AtomicBool>,
 ) -> Result<(), Error> {
     let local = sock.local_addr().map_err(Error::Io)?;
     let tcp = TcpListener::bind(local).map_err(Error::Io)?;
-    run_relay_with_sockets(sock, tcp, cfg, shutdown)
+    run_rendezvous_with_sockets(sock, tcp, cfg, shutdown)
 }
 
-/// Run the relay server on already-bound UDP and TCP sockets (used cleanly in tests too).
-pub fn run_relay_with_sockets(
+/// Run the rendezvous server on already-bound UDP and TCP sockets (used cleanly in tests too).
+pub fn run_rendezvous_with_sockets(
     sock: UdpSocket,
     tcp: TcpListener,
-    cfg: RelayConfig,
+    cfg: RendezvousConfig,
     shutdown: Arc<AtomicBool>,
 ) -> Result<(), Error> {
     sock.set_read_timeout(Some(Duration::from_millis(200)))
@@ -128,12 +124,6 @@ pub fn run_relay_with_sockets(
             if let Ok(bytes) = encode_mailbox_response(&resp) {
                 let _ = sock.send_to(&bytes, src);
             }
-            continue;
-        }
-
-        if let Ok(RelayRequest::Alloc { token }) = decode_relay_request(pkt) {
-            let resp = handle_relay_alloc(&state, &cfg, cfg.listen.ip(), token);
-            let _ = sock.send_to(&encode_relay_response(&resp), src);
         }
     }
 
@@ -144,7 +134,7 @@ pub fn run_relay_with_sockets(
 fn run_tcp_mailbox(
     tcp: TcpListener,
     state: Arc<Mutex<ServerState>>,
-    cfg: Arc<RelayConfig>,
+    cfg: Arc<RendezvousConfig>,
     shutdown: Arc<AtomicBool>,
 ) {
     while !shutdown.load(Ordering::Relaxed) {
@@ -166,7 +156,7 @@ fn handle_tcp_client(
     mut stream: TcpStream,
     peer_ip: IpAddr,
     state: &Mutex<ServerState>,
-    cfg: &RelayConfig,
+    cfg: &RendezvousConfig,
 ) {
     let _ = stream.set_nonblocking(false);
     let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
@@ -234,7 +224,7 @@ fn admit_bucket(
 
 fn handle_mailbox(
     state: &Mutex<ServerState>,
-    cfg: &RelayConfig,
+    cfg: &RendezvousConfig,
     ip: IpAddr,
     req: MailboxRequest,
 ) -> MailboxResponse {
@@ -278,7 +268,7 @@ fn handle_mailbox(
                 // Retransmission of the same message is an idempotent retry;
                 // replacement is a mailbox race/takeover attempt and loses.
                 Some(existing) if *existing == payload => MailboxResponse::Ok,
-                Some(_) => MailboxResponse::Error(4),
+                Some(_) => MailboxResponse::Conflict,
             }
         }
         MailboxRequest::Get { slot_id, stage } => {
@@ -298,105 +288,6 @@ fn handle_mailbox(
             MailboxResponse::Payload(data)
         }
         _ => MailboxResponse::Error(3),
-    }
-}
-
-fn handle_relay_alloc(
-    state: &Mutex<ServerState>,
-    cfg: &RelayConfig,
-    bind_ip: IpAddr,
-    token: [u8; 16],
-) -> RelayResponse {
-    let now = Instant::now();
-    let Ok(mut st) = state.lock() else {
-        return RelayResponse::Denied;
-    };
-    st.relays
-        .retain(|_, (_, created)| now.duration_since(*created) < RELAY_IDLE_TTL);
-
-    if let Some(&(port, _)) = st.relays.get(&token) {
-        return RelayResponse::Allocated { port };
-    }
-    if st.relays.len() >= MAX_RELAYS {
-        return RelayResponse::Denied;
-    }
-
-    let sock = bind_relay_socket(cfg, bind_ip, &mut st.next_port_offset);
-    let Ok(fwd_sock) = sock else {
-        return RelayResponse::Denied;
-    };
-    let Ok(local) = fwd_sock.local_addr() else {
-        return RelayResponse::Denied;
-    };
-    let port = local.port();
-    st.relays.insert(token, (port, now));
-
-    thread::spawn(move || run_opaque_forwarder(fwd_sock));
-    RelayResponse::Allocated { port }
-}
-
-fn bind_relay_socket(
-    cfg: &RelayConfig,
-    bind_ip: IpAddr,
-    next_offset: &mut u16,
-) -> std::io::Result<UdpSocket> {
-    if cfg.relay_port_start == 0 || cfg.relay_port_end < cfg.relay_port_start {
-        return UdpSocket::bind(SocketAddr::new(bind_ip, 0));
-    }
-    let span = cfg.relay_port_end - cfg.relay_port_start + 1;
-    for step in 0..span {
-        let port = cfg.relay_port_start + ((*next_offset).wrapping_add(step) % span);
-        if let Ok(sock) = UdpSocket::bind(SocketAddr::new(bind_ip, port)) {
-            *next_offset = (*next_offset).wrapping_add(step + 1) % span;
-            return Ok(sock);
-        }
-    }
-    UdpSocket::bind(SocketAddr::new(bind_ip, 0))
-}
-
-fn run_opaque_forwarder(sock: UdpSocket) {
-    const PEER_REBIND_GRACE: Duration = Duration::from_secs(10);
-
-    let _ = sock.set_read_timeout(Some(Duration::from_secs(5)));
-    let now0 = Instant::now();
-    let mut slots: [(Option<SocketAddr>, Instant); 2] = [(None, now0), (None, now0)];
-    let mut last_active = now0;
-    let mut buf = [0u8; 4096];
-
-    while last_active.elapsed() < RELAY_IDLE_TTL {
-        let (n, src) = match sock.recv_from(&mut buf) {
-            Ok(v) => v,
-            Err(e)
-                if e.kind() == std::io::ErrorKind::WouldBlock
-                    || e.kind() == std::io::ErrorKind::TimedOut =>
-            {
-                continue;
-            }
-            Err(_) => break,
-        };
-        let now = Instant::now();
-        last_active = now;
-
-        let idx = if slots[0].0 == Some(src) {
-            0
-        } else if slots[1].0 == Some(src) {
-            1
-        } else if slots[0].0.is_none() {
-            0
-        } else if slots[1].0.is_none() {
-            1
-        } else if now.duration_since(slots[0].1) >= PEER_REBIND_GRACE && slots[0].1 <= slots[1].1 {
-            0
-        } else if now.duration_since(slots[1].1) >= PEER_REBIND_GRACE {
-            1
-        } else {
-            continue;
-        };
-
-        slots[idx] = (Some(src), now);
-        if let Some(other) = slots[1 - idx].0 {
-            let _ = sock.send_to(&buf[..n], other);
-        }
     }
 }
 
@@ -435,6 +326,11 @@ pub fn mailbox_put(
                 MailboxResponse::RateLimited => {
                     return Err(Error::Usage("rendezvous rate-limited".to_owned()));
                 }
+                MailboxResponse::Conflict => {
+                    return Err(Error::Usage(
+                        "rendezvous slot is occupied by a different payload".to_owned(),
+                    ));
+                }
                 MailboxResponse::Error(c) => {
                     return Err(Error::Usage(format!(
                         "rendezvous rejected write (code {c})"
@@ -472,6 +368,11 @@ pub fn mailbox_get(
                 thread::sleep(remaining.min(Duration::from_secs(2)));
                 continue;
             }
+            Ok(MailboxResponse::Conflict) => {
+                return Err(Error::Usage(
+                    "rendezvous reported a conflicting mailbox write".to_owned(),
+                ));
+            }
             _ => {}
         }
         let remaining = deadline.saturating_duration_since(Instant::now());
@@ -486,37 +387,6 @@ pub fn mailbox_get(
     )))
 }
 
-/// Request an opaque UDP forwarder port on `server` for `token`.
-pub fn request_relay_port(server: SocketAddr, token: [u8; 16]) -> Result<SocketAddr, Error> {
-    let req = encode_relay_request(&RelayRequest::Alloc { token });
-    let sock = bind_client_for(server)?;
-    let _ = sock.set_read_timeout(Some(Duration::from_secs(2)));
-    let mut buf = [0u8; 64];
-
-    for _ in 0..3 {
-        sock.send_to(&req, server).map_err(Error::Io)?;
-        if let Ok((n, src)) = sock.recv_from(&mut buf) {
-            if src == server {
-                if let Ok(RelayResponse::Allocated { port }) = decode_relay_response(&buf[..n]) {
-                    return Ok(SocketAddr::new(server.ip(), port));
-                }
-            }
-        }
-    }
-    Err(Error::Usage(format!(
-        "relay server {server} could not allocate opaque forwarder port"
-    )))
-}
-
-fn bind_client_for(target: SocketAddr) -> Result<UdpSocket, Error> {
-    let ip = if target.is_ipv4() {
-        IpAddr::V4(Ipv4Addr::UNSPECIFIED)
-    } else {
-        IpAddr::from([0u8; 16])
-    };
-    UdpSocket::bind((ip, 0)).map_err(Error::Io)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -524,7 +394,7 @@ mod tests {
     #[test]
     fn get_rate_budget_exceeds_put_cap_for_long_polling() {
         let state = Mutex::new(ServerState::default());
-        let cfg = RelayConfig::default();
+        let cfg = RendezvousConfig::default();
         let ip = IpAddr::V4(Ipv4Addr::new(198, 51, 100, 10));
         let slot_id = [7u8; 32];
 
@@ -563,7 +433,7 @@ mod tests {
     #[test]
     fn mailbox_put_is_first_write_wins_with_idempotent_retry() {
         let state = Mutex::new(ServerState::default());
-        let cfg = RelayConfig::default();
+        let cfg = RendezvousConfig::default();
         let ip = IpAddr::V4(Ipv4Addr::new(198, 51, 100, 11));
         let slot_id = [9u8; 32];
         let put = |payload: &[u8]| {
@@ -581,7 +451,7 @@ mod tests {
 
         assert!(matches!(put(b"legitimate"), MailboxResponse::Ok));
         assert!(matches!(put(b"legitimate"), MailboxResponse::Ok));
-        assert!(matches!(put(b"replacement"), MailboxResponse::Error(4)));
+        assert!(matches!(put(b"replacement"), MailboxResponse::Conflict));
         assert!(matches!(
             handle_mailbox(&state, &cfg, ip, MailboxRequest::Get { slot_id, stage: 1 }),
             MailboxResponse::Payload(bytes) if bytes == b"legitimate"

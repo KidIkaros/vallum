@@ -555,6 +555,14 @@ pub fn handle(
     }
 }
 
+fn settled_window_counts(current: (u64, u64), last: (u64, u64)) -> (u64, u64) {
+    if current.0 > 0 || current.1 > 0 {
+        current
+    } else {
+        last
+    }
+}
+
 fn snapshot(device: &Device, context: &ControlContext) -> uapi::DeviceState {
     let mut peers = Vec::new();
     // Read once so every peer in one answer is aged against the same instant.
@@ -569,6 +577,12 @@ fn snapshot(device: &Device, context: &ControlContext) -> uapi::DeviceState {
             ),
             None => (0, 0, None, 0),
         };
+        let (window_sent, window_received) = device.stats(id).map_or((0, 0), |stats| {
+            settled_window_counts(
+                (stats.window_current_sent, stats.window_current_received),
+                (stats.window_last_sent, stats.window_last_received),
+            )
+        });
         peers.push(uapi::PeerState {
             name: config.name().to_owned(),
             public_key: config.identity().kem().as_bytes().to_vec(),
@@ -586,8 +600,8 @@ fn snapshot(device: &Device, context: &ControlContext) -> uapi::DeviceState {
             tx_bytes,
             rejected,
             rx_bytes,
-            window_sent: device.stats(id).map_or(0, |stats| stats.window_sent),
-            window_received: device.stats(id).map_or(0, |stats| stats.window_received),
+            window_sent,
+            window_received,
             last_received_age_ms: device
                 .stats(id)
                 .and_then(|stats| stats.last_received_ms)
@@ -882,6 +896,15 @@ mod tests {
             clock: Arc::new(crate::clock::SystemClock::new()),
             stats: Arc::new(crate::run::SharedStats::default()),
         }
+    }
+
+    #[test]
+    fn settled_window_counts_preserve_the_compat_mapping() {
+        assert_eq!(settled_window_counts((0, 0), (40, 30)), (40, 30));
+        assert_eq!(settled_window_counts((5, 0), (40, 30)), (5, 0));
+        assert_eq!(settled_window_counts((0, 2), (40, 30)), (0, 2));
+        assert_eq!(settled_window_counts((5, 2), (40, 30)), (5, 2));
+        assert_eq!(settled_window_counts((0, 0), (0, 0)), (0, 0));
     }
 
     #[test]

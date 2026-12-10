@@ -33,6 +33,24 @@ generates its own key, proves the fingerprint before writing, and finishes by
 verifying the handshake. \fBpeer invite\fR prints exactly this command. The
 same ticket is accepted by \fBsetup --join\fR.
 .TP
+.B "reach [PHRASE|HOST] [--server] [--rendezvous HOST:PORT] [--yes]"
+Zero-trust peer discovery and pairing. With no target, offer access and print
+a three-word phrase; with a phrase, join that offer. A hostname performs the
+self-certifying `_vallum.<domain>` DNS lookup instead. Phrase pairing prints
+the same confirmation spark on both sides and requires an affirmative
+interactive match before enrolment or a config write; non-interactive use
+refuses unless the explicit escape hatch `--yes` is supplied. Auto-Reach
+(`--auto --vault-key FILE`) uses high-entropy vault-root material and may
+confirm immediately. Direct candidates are validated with authenticated VRP2
+probes; there is no silent relay fallback.
+.TP
+.B "reach rendezvous [--listen ADDR:PORT]"
+Run the blind VRM1 mailbox and STUN service used for discovery. The mailbox
+client uses the matching TCP port; STUN uses UDP. It does not relay tunnel data.
+.TP
+.B "reach dns-record --config FILE --endpoint HOST:PORT"
+Print the `_vallum.<domain>` DNS TXT record for a server config.
+.TP
 .B run --config FILE
 Run the tunnel. Requires CAP_NET_ADMIN for the interface and socket.
 .TP

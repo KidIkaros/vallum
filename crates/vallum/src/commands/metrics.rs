@@ -400,9 +400,9 @@ fn render(response: &Response, prefix: &str, now: u64) -> String {
         (
             "peer_delivery_ratio",
             "gauge",
-            "Datagrams received over datagrams sent in the last window; 1 when \
-             nothing was sent. Below 1 means the tunnel is sending and not \
-             getting answers, which handshake age cannot show.",
+            "Datagrams received over datagrams sent in the most recently active \
+             path-scoped window; 1 when nothing was sent. Below 1 means the \
+             tunnel is sending and not getting answers, which handshake age cannot show.",
         ),
         (
             "peer_last_handshake_seconds",

@@ -12,7 +12,7 @@ The one change that unblocks the rest. Define a per-peer delivery ratio from
 counters that already exist:
 
 ```
-delivered / (delivered + rejected)      over a rolling window
+datagrams received / datagrams sent      over fixed 60 s path-scoped windows
 ```
 
 Both numbers are already maintained in `device/data.rs`. What is missing is:
@@ -26,9 +26,10 @@ Do **not** build a new probe. An end-to-end probe is a second mechanism for a
 signal the data plane already produces on its own traffic.
 
 **Implemented as `vallum_peer_delivery_ratio`** — datagrams received over
-datagrams sent, per peer, over a 60 s window, exposed in uapi
-(`vallum_window_sent`, `vallum_window_received`) and as a metric. An idle peer
-reports `1`, not `0`, because nothing sent is not the same as nothing delivered.
+datagrams sent, per peer, over the most recently active fixed 60 s path-scoped
+window, exposed in uapi (`vallum_window_sent`, `vallum_window_received`) and as
+a metric. An idle peer reports `1`, not `0`, because nothing sent is not the
+same as nothing delivered.
 
 ### The limitation this metric has, stated up front
 

@@ -170,9 +170,9 @@ the wire** before any shaper pads it. At 25 s that is 3.4 B/s; at 1 s, 86 B/s â‰
 
 ## 5. What P6.6 does **not** claim
 
-1. **It is not NAT traversal.** There is no STUN, no ICE, no hole punching. The
-   keepalive *maintains* a mapping; it does not discover an address or create a
-   mapping that no packet could create.
+1. **It is not NAT traversal by itself.** The keepalive *maintains* a mapping;
+   it does not discover an address or create a mapping that no packet could
+   create. Vallum Reach's STUN and `VRP2` validation are separate machinery.
 2. **It does not guarantee a mapping survives.** NAT lifetimes vary. The interval
    must be shorter than the smallest lifetime on the path, and the daemon does not
    know or tune that number.

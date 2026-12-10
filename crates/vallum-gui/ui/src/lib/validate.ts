@@ -53,7 +53,7 @@ export function keepaliveProblem(text: string): string | null {
 
 export function endpointProblem(text: string): string | null {
   const value = text.trim()
-  if (value === "") return null // blank means the peer roams
+  if (value === "") return null // blank means no configured endpoint; a completed handshake may establish one
   const lastColon = value.lastIndexOf(":")
   if (lastColon <= 0) return "host:port, e.g. 203.0.113.7:51820"
   const port = Number(value.slice(lastColon + 1))

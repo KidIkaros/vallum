@@ -530,9 +530,9 @@ pub struct PeerState {
     pub tx_bytes: u64,
     /// Wire bytes received.
     pub rx_bytes: u64,
-    /// Datagrams sent in the most recent delivery window.
+    /// Datagrams sent in the most recently active path-scoped delivery window.
     pub window_sent: u64,
-    /// Datagrams received and opened in the most recent delivery window.
+    /// Datagrams received and opened in the same path-scoped delivery window.
     pub window_received: u64,
     /// Milliseconds since a datagram from this peer last opened; `None` when
     /// nothing has ever arrived. Aged by the daemon, because the stamps live on

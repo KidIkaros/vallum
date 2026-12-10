@@ -61,6 +61,8 @@ pub const DEFAULT_TICK_MS: u64 = 100;
 /// an idle tick, because under load there is no idle tick.
 const ENDPOINT_REFRESH_MS: u64 = 100;
 
+const ENDPOINT_VALIDATION_LOG_LIMIT: usize = 1024;
+
 /// Queued events past which the device is told it is under load.
 pub const DEFAULT_UNDER_LOAD_DEPTH: usize = 64;
 
@@ -344,7 +346,11 @@ impl std::fmt::Debug for Attached {
 #[derive(Debug)]
 pub(crate) enum Input {
     Ip(Vec<u8>),
-    Datagram(SocketAddr, Vec<u8>),
+    Datagram {
+        source: SocketAddr,
+        local: SocketAddr,
+        bytes: Vec<u8>,
+    },
     /// A control request, answered on the loop thread. `privileged` is the
     /// accept loop's SO_PEERCRED verdict — false for a `vallum`-group console,
     /// whose `get` is rendered with secrets redacted (ADR-0048).
@@ -748,6 +754,11 @@ pub fn run(
     // so `datagrams_failed` stays 0), nothing comes back, and the daemon looks
     // perfectly healthy from the inside.
     let mut silent: HashSet<usize> = HashSet::new();
+    // Uncommitted authenticated migration candidates already explained. The
+    // fail-closed transport keeps sending to the old endpoint; this log is the
+    // operator-visible reason until a host Reach validation composition is wired.
+    let mut endpoint_validation_noted: HashSet<(usize, SocketAddr, SocketAddr)> = HashSet::new();
+    let mut endpoint_validation_suppressed = false;
 
     let mut last_control_check = Instant::now();
     // Times the control socket could not be re-bound because the runtime
@@ -967,7 +978,11 @@ pub fn run(
                     None
                 }
             }
-            Ok(Input::Datagram(source, bytes)) => {
+            Ok(Input::Datagram {
+                source,
+                local,
+                bytes,
+            }) => {
                 queued.fetch_sub(1, Ordering::Relaxed);
                 // Strangers were already refused in the reader (ADR-0032), so
                 // anything arriving here has been allowed once.
@@ -977,7 +992,11 @@ pub fn run(
                 // message that never finished.
                 segments
                     .inbound(clock.monotonic_ms(), source, bytes)
-                    .map(|bytes| Event::Datagram { source, bytes })
+                    .map(|bytes| Event::Datagram {
+                        source,
+                        local,
+                        bytes,
+                    })
             }
             Err(RecvTimeoutError::Timeout) => None,
             Err(RecvTimeoutError::Disconnected) => break,
@@ -1078,6 +1097,46 @@ pub fn run(
                         log,
                         "peer `{name}` established at epoch {epoch} as {role:?}"
                     );
+                }
+                Action::EndpointValidationRequired {
+                    peer,
+                    source,
+                    local,
+                    bytes_received,
+                } => {
+                    let key = (peer.index(), local, source);
+                    let should_log = if endpoint_validation_noted.contains(&key) {
+                        false
+                    } else if endpoint_validation_noted.len() < ENDPOINT_VALIDATION_LOG_LIMIT {
+                        endpoint_validation_noted.insert(key);
+                        true
+                    } else {
+                        if !endpoint_validation_suppressed {
+                            endpoint_validation_suppressed = true;
+                            log_warn!(
+                                log,
+                                "endpoint validation log limit reached; further uncommitted migration candidates are suppressed"
+                            );
+                        }
+                        false
+                    };
+                    if should_log {
+                        let name = device
+                            .peer(peer)
+                            .map_or_else(|| peer.to_string(), |config| config.name().to_owned());
+                        log_warn!(
+                            log,
+                            concat!(
+                                "peer `{name}`: authenticated traffic arrived on unvalidated path ",
+                                "{local} <- {source} ({bytes_received} bytes); endpoint migration ",
+                                "remains fail-closed until that path is validated"
+                            ),
+                            name = name,
+                            local = local,
+                            source = source,
+                            bytes_received = bytes_received
+                        );
+                    }
                 }
                 Action::Refused { peer, reason } => {
                     stats.refusals += 1;
@@ -1297,7 +1356,20 @@ fn spawn_udp_reader(
                             continue;
                         }
                         queued.fetch_add(1, Ordering::Relaxed);
-                        if tx.send(Input::Datagram(source, buf[..n].to_vec())).is_err() {
+                        let bytes = buf[..n].to_vec();
+                        let Ok(local) = current.local_addr() else {
+                            log_debug!(log, "socket could not report its local address");
+                            queued.fetch_sub(1, Ordering::Relaxed);
+                            continue;
+                        };
+                        if tx
+                            .send(Input::Datagram {
+                                source,
+                                local,
+                                bytes,
+                            })
+                            .is_err()
+                        {
                             break;
                         }
                     }

@@ -1329,7 +1329,7 @@ impl App {
             }
             HandshakeFreshness::Old => {
                 let keepalive = if peer.keepalive.is_none() {
-                    ", and keepalive is set if it roams"
+                    ", and keepalive is set if the peer is NATted"
                 } else {
                     ""
                 };

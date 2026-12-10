@@ -2306,13 +2306,16 @@ public_key = "{old}"
     fn parse_reach_output_extracts_spark_and_path() {
         let sample = "\
 vallum: Confirmation spark: 2085 (magpie laurel)
-vallum: Traversal resolved: Direct(107.175.238.82:60053)
+vallum: Traversal resolved: ReachPath { local: 192.0.2.10:60053, remote: 107.175.238.82:51820 }
 vallum: Wrote config
 ";
         let done = parse_reach_output(sample, "laptop");
         assert_eq!(done.interface, "laptop");
         assert_eq!(done.spark.as_deref(), Some("2085 (magpie laurel)"));
-        assert_eq!(done.path.as_deref(), Some("Direct(107.175.238.82:60053)"));
+        assert_eq!(
+            done.path.as_deref(),
+            Some("ReachPath { local: 192.0.2.10:60053, remote: 107.175.238.82:51820 }")
+        );
         assert!(done.message.contains("laptop"));
     }
 }

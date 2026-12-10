@@ -67,7 +67,7 @@ struct Cli {
 enum Command {
     /// Set this machine up as a server, or as a client.
     Setup(SetupArgs),
-    /// Zero-trust 3-word pairing, STUN/hole-punch, DNS discovery, or relay serving.
+    /// Zero-trust 3-word pairing, validated direct-path discovery, DNS, or rendezvous serving.
     Reach(ReachArgs),
     /// Run the tunnel described by a configuration file.
     Run(RunArgs),

@@ -63,3 +63,5 @@
 | [0059](0059-vallum-is-the-protocol-the-vpn-is-a-product.md) | Vallum is the protocol; the VPN is a product | agent default — pending operator ratification | 2026-12-09 |
 | [0060](0060-ssh-enrolment-leaves-the-product.md) | SSH enrolment leaves the product (reverses enrolment half of ADR-0035) | agent default — pending operator ratification | 2026-12-06 |
 | [0061](0061-vallum-reach-zero-trust-discovery.md) | Vallum Reach — zero-trust peer discovery, pairing, and seamless connection | agent default — pending operator ratification | 2026-12-07 |
+| [0062](0062-reach-pairing-authentication-cpace.md) | Reach pairing authentication — CPace, phrase-as-password, mandatory confirmation spark | direction ratified; implementation detail pending review | 2026-12-08 |
+| [0063](0063-v0-4-0-pin-forward-reach-and-endpoint-validation.md) | vallum-protocol v0.4.0 pin-forward — direct-only Reach and the endpoint-validation boundary | agent default — pending operator ratification | 2026-12-10 |
