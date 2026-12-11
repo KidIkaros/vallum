@@ -87,6 +87,26 @@ in_ns() { # $1 namespace name, rest command
     nsenter -t "$(cat "$WORK/ns/$name.holder")" -n -- "$@"
 }
 
+# A device is a machine, and a machine is its filesystem: the fixture's
+# network namespaces would otherwise share the lab's one /etc/vallum, which
+# presents all four devices to the enrolment collision detector as a single
+# machine — and the detector then correctly refuses what the fixture
+# incorrectly asks. Each device command that touches /etc/vallum therefore
+# runs with the device's own backing directory bind-mounted over it, so the
+# detector (and the daemon) see exactly what a real separate machine sees.
+# The backing directory lives under $WORK so the lab root can still read
+# the enrolled configs for its assertions.
+in_ns_private() { # $1 namespace name, rest command — with a device-private /etc/vallum
+    local name=$1; shift
+    local vdir="$WORK/ns/$name.vallum"
+    mkdir -p "$vdir"
+    nsenter -t "$(cat "$WORK/ns/$name.holder")" -n --         unshare -m --propagation private -- sh -c '
+            mount --bind "$1" /etc/vallum || exit 91
+            shift
+            exec "$@"
+        ' sh "$vdir" "$@"
+}
+
 crosses() { # $1 seconds, $2 namespace, rest: ping args — retry until one reply
     local wait=$1 ns=$2; shift 2
     local deadline=$((SECONDS + wait))
@@ -239,17 +259,17 @@ PY
     # A failed assert above prints nothing; the traceback is already in the log.
     [ -s "$WORK/$2.uri" ] || bad "the desk connect URI failed the loopback scheme rewrite"
     joinlog="$WORK/$2.join.log"
-    in_ns "$ns" bash -c "setsid $BIN join - --key '$key' --name '$ns' < '$WORK/$2.uri' > '$joinlog' 2>&1 & echo \$! > '$WORK/$2.join.pid'"
+    in_ns_private "$ns" bash -c "setsid $BIN join - --key '$key' --name '$ns' < '$WORK/$2.uri' > '$joinlog' 2>&1 & echo \$! > '$WORK/$2.join.pid'"
     # `join` finishes by proving a handshake through the machine's live
     # daemon. The config lands first; as soon as it does the daemon comes
     # up inside the 35-second proof window (the accept-agent-enrol pattern).
     for _ in $(seq 1 100); do
-        [ -f "/etc/vallum/$ns.toml" ] && break
+        [ -f "$WORK/ns/$ns.vallum/$ns.toml" ] && break
         kill -0 "$(cat "$WORK/$2.join.pid")" 2>/dev/null || break
         sleep 0.2
     done
-    [ -f "/etc/vallum/$ns.toml" ] || { cat "$joinlog" >&2; bad "join $ns wrote no config"; }
-    in_ns "$ns" bash -c "setsid $BIN run --config '/etc/vallum/$ns.toml' > '$WORK/$2.log' 2>&1 & echo \$! > '$WORK/$2.pid'"
+    [ -f "$WORK/ns/$ns.vallum/$ns.toml" ] || { cat "$joinlog" >&2; bad "join $ns wrote no config"; }
+    in_ns_private "$ns" bash -c "setsid $BIN run --config '/etc/vallum/$ns.toml' > '$WORK/$2.log' 2>&1 & echo \$! > '$WORK/$2.pid'"
     for _ in $(seq 1 200); do
         kill -0 "$(cat "$WORK/$2.join.pid")" 2>/dev/null || break
         sleep 0.2
@@ -257,15 +277,15 @@ PY
     grep -q "enrolled \`$ns\`" "$joinlog" || { cat "$joinlog" >&2; bad "join $ns did not enrol"; }
     grep -q 'ok    handshake with the server' "$joinlog" || { cat "$joinlog" >&2; bad "join $ns did not handshake"; }
     sleep 0.4
-    python3 - "$ns" <<'PY' > "$WORK/$2.inner"
+    python3 - "$ns" "$WORK" <<'PY' > "$WORK/$2.inner"
 import re, sys
-text = open(f'/etc/vallum/{sys.argv[1]}.toml').read()
+text = open(f'{sys.argv[2]}/ns/{sys.argv[1]}.vallum/{sys.argv[1]}.toml').read()
 match = re.search(r'addresses = \["(10\.77\.0\.\d+)/24"\]', text)
 if not match:
     match = re.search(r'address = "(10\.77\.0\.\d+)/24"', text)
 print(match.group(1) if match else '')
 PY
-    [ -s "$WORK/$2.inner" ] || { cat "/etc/vallum/$ns.toml" >&2; bad "could not read $ns tunnel address"; }
+    [ -s "$WORK/$2.inner" ] || { cat "$WORK/ns/$ns.vallum/$ns.toml" >&2; bad "could not read $ns tunnel address"; }
 }
 
 signup_oip1_account alpha-code
@@ -293,11 +313,11 @@ ok "desk slices constrained enrolment: alpha .2/.3, beta .7/.8"
 # live desk answer through that config. The account read runs in the outer
 # namespace because that is where the loopback-only lab desk listens; the
 # config and credential are the real enrolment output.
-grep -q "token = \"$OIP1_TOKEN\"" /etc/vallum/alpha1.toml \
-    || { cat /etc/vallum/alpha1.toml >&2; bad "alpha1 config did not seal the exact OIP-1 account"; }
-grep -qF "endpoint = \"$DESK_URL\"" /etc/vallum/alpha1.toml \
+grep -q "token = \"$OIP1_TOKEN\"" "$WORK/ns/alpha1.vallum/alpha1.toml" \
+    || { cat "$WORK/ns/alpha1.vallum/alpha1.toml" >&2; bad "alpha1 config did not seal the exact OIP-1 account"; }
+grep -qF "endpoint = \"$DESK_URL\"" "$WORK/ns/alpha1.vallum/alpha1.toml" \
     || bad "alpha1 config did not record the desk endpoint"
-"$BIN" account --config /etc/vallum/alpha1.toml --json > "$WORK/account.json" 2>&1 \
+"$BIN" account --config "$WORK/ns/alpha1.vallum/alpha1.toml" --json > "$WORK/account.json" 2>&1 \
     || { cat "$WORK/account.json" >&2; bad "vallum account failed for the OIP-1 enrolment"; }
 python3 - "$WORK/account.json" <<'PY' || { cat "$WORK/account.json" >&2; bad "vallum account did not read the live desk account"; }
 import json, sys
@@ -336,7 +356,7 @@ ok "tenancy map has two non-overlapping account slice groups"
 # WAN traffic still needs the full-tunnel default this lab does not ask
 # vallum-quick to install.
 for ns in alpha1 alpha2 beta1 beta2; do
-    iface=$(grep -m1 '^name' "/etc/vallum/$ns.toml" | cut -d'"' -f2)
+    iface=$(grep -m1 '^name' "$WORK/ns/$ns.vallum/$ns.toml" | cut -d'"' -f2)
     [ -n "$iface" ] || bad "$ns config names no interface"
     in_ns "$ns" ip route add default via "$INNER_SRV" dev "$iface" 2>/dev/null || true
 done
