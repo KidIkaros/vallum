@@ -1154,6 +1154,31 @@ pub fn serve(config_path: &Path) -> Result<(), Error> {
                 say!("ipv6 unavailable ({v6_error}); enrolment is ipv4-only");
             })
     })?;
+    // Replies must carry the source address the client wrote to, or a NAT
+    // between the two drops them: the reply tuple no longer matches the
+    // mapping the request created (issue #68 — the hairpin enrolment death).
+    // A wildcard-bound `send_to` lets the kernel pick the source from the
+    // route, which is wrong whenever the responding host is multihomed — and
+    // a full-tunnel client makes every server multihomed for this purpose,
+    // because the route back to the client is the tunnel interface. The fix
+    // is the Stevens-canonical one: capture the request's destination with
+    // recvmsg and echo it as the reply's source with a pktinfo control
+    // message. Where the kernel cannot honour that, enrolment keeps today's
+    // best-effort behaviour rather than refusing to answer at all.
+    let local = socket
+        .local_addr()
+        .map_err(|error| Error::Usage(format!("socket: {error}")))?;
+    if local.is_ipv6() {
+        nix::sys::socket::setsockopt(
+            &socket,
+            nix::sys::socket::sockopt::Ipv6RecvPacketInfo,
+            &true,
+        )
+        .map_err(|error| Error::Usage(format!("ipv6 pktinfo: {error}")))?;
+    } else {
+        nix::sys::socket::setsockopt(&socket, nix::sys::socket::sockopt::Ipv4PacketInfo, &true)
+            .map_err(|error| Error::Usage(format!("ipv4 pktinfo: {error}")))?;
+    }
     // A timeout so the cookie secret can rotate on schedule.
     socket
         .set_read_timeout(Some(Duration::from_secs(1)))
@@ -1196,8 +1221,10 @@ pub fn serve(config_path: &Path) -> Result<(), Error> {
     }
 
     let mut buf = vec![0u8; MAX_DATAGRAM];
+    let mut cmsg_buf = [0u8; 128];
     loop {
-        let Ok((size, source)) = socket.recv_from(&mut buf) else {
+        let Some((size, source, local_dest)) = recv_with_dest(&socket, &mut buf, &mut cmsg_buf)
+        else {
             if let Ok(mut guard) = state.lock() {
                 guard.maybe_rotate();
             }
@@ -1208,8 +1235,102 @@ pub fn serve(config_path: &Path) -> Result<(), Error> {
             .ok()
             .and_then(|mut guard| guard.handle_datagram(source.ip(), &buf[..size]));
         if let Some(datagram) = reply {
-            let _ = socket.send_to(&datagram, source);
+            send_with_source(&socket, &datagram, &source, local_dest.as_ref());
         }
+    }
+}
+
+/// The request's own destination address, captured with the datagram — the
+/// address the reply must claim as its source, byte-exact as the kernel
+/// reported it so no address-family translation ever has to be trusted.
+#[cfg(target_os = "linux")]
+enum PktInfo {
+    V4(libc::in_pktinfo),
+    V6(libc::in6_pktinfo),
+}
+
+/// `recv_from` plus the packet-info control message. `None` covers both real
+/// errors and the read timeout the loop uses to rotate cookie secrets; the
+/// caller cannot cheaply distinguish and need not.
+#[cfg(target_os = "linux")]
+fn recv_with_dest(
+    socket: &UdpSocket,
+    buf: &mut [u8],
+    cmsg_buf: &mut [u8],
+) -> Option<(usize, std::net::SocketAddr, Option<PktInfo>)> {
+    use nix::sys::socket::{recvmsg, ControlMessageOwned, MsgFlags, SockaddrStorage};
+    use std::io::IoSliceMut;
+    use std::os::unix::io::AsRawFd;
+
+    let mut iov = [IoSliceMut::new(buf)];
+    let msg = recvmsg::<SockaddrStorage>(
+        socket.as_raw_fd(),
+        &mut iov,
+        Some(cmsg_buf),
+        MsgFlags::empty(),
+    )
+    .ok()?;
+    let storage = msg.address?;
+    let source: std::net::SocketAddr = if let Some(v4) = storage.as_sockaddr_in() {
+        (*v4).into()
+    } else {
+        let std_v6: std::net::SocketAddrV6 = (*storage.as_sockaddr_in6()?).into();
+        std_v6.into()
+    };
+    let mut local = None;
+    if let Ok(cmsgs) = msg.cmsgs() {
+        for cmsg in cmsgs {
+            match cmsg {
+                ControlMessageOwned::Ipv4PacketInfo(info) => local = Some(PktInfo::V4(info)),
+                ControlMessageOwned::Ipv6PacketInfo(info) => local = Some(PktInfo::V6(info)),
+                _ => {}
+            }
+        }
+    }
+    Some((msg.bytes, source, local))
+}
+
+/// Send a reply claiming the request's destination as its source. The
+/// pktinfo control message is the whole point — it is what makes the reply
+/// tuple match the NAT mapping the request created. A missing capture (an
+/// elderly kernel, an exotic path) falls back to the historical bare
+/// `send_to` rather than dropping the reply: wrong-source is the defect this
+/// exists to fix, but silence is worse where the old behaviour happened to
+/// work.
+#[cfg(target_os = "linux")]
+fn send_with_source(
+    socket: &UdpSocket,
+    datagram: &[u8],
+    dest: &std::net::SocketAddr,
+    local: Option<&PktInfo>,
+) {
+    use nix::sys::socket::{sendmsg, ControlMessage, MsgFlags, SockaddrStorage};
+    use std::io::IoSlice;
+    use std::os::unix::io::AsRawFd;
+
+    let Some(info) = local else {
+        let _ = socket.send_to(datagram, dest);
+        return;
+    };
+    let iov = [IoSlice::new(datagram)];
+    let cmsg = match info {
+        PktInfo::V4(v4) => ControlMessage::Ipv4PacketInfo(v4),
+        PktInfo::V6(v6) => ControlMessage::Ipv6PacketInfo(v6),
+    };
+    let storage = SockaddrStorage::from(*dest);
+    let sent = sendmsg(
+        socket.as_raw_fd(),
+        &iov,
+        &[cmsg],
+        MsgFlags::empty(),
+        Some(&storage),
+    );
+    if sent.is_err() {
+        // A source the kernel refuses to claim must not silence the answer —
+        // the historical behaviour is the correct fallback, because the paths
+        // where pktinfo fails are the paths where route-picked sources were
+        // already correct.
+        let _ = socket.send_to(datagram, dest);
     }
 }
 
@@ -2714,5 +2835,54 @@ mod tests {
         )
         .expect_err("synthetic invite returns no reply after cookie exchange");
         assert!(err.to_string().contains("no valid enrolment reply"));
+    }
+    /// Issue #68: a responder bound to the wildcard address must answer from
+    /// the address the client wrote to — byte-exact — or a NAT between the
+    /// two drops the reply, because it no longer matches the mapping the
+    /// request created. The hairpin enrolment death was exactly this: the
+    /// route-picked source was the tunnel interface, not the public endpoint.
+    /// The loopback pair stands in for a multihomed server: 127.0.0.2 is a
+    /// local address that is not the kernel's default choice, the same shape
+    /// as the production failure.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn replies_claim_the_request_destination_as_source() {
+        let responder = UdpSocket::bind(("0.0.0.0", 0)).unwrap();
+        nix::sys::socket::setsockopt(&responder, nix::sys::socket::sockopt::Ipv4PacketInfo, &true)
+            .unwrap();
+        responder
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let port = responder.local_addr().unwrap().port();
+
+        let client = UdpSocket::bind(("0.0.0.0", 0)).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        client.send_to(b"probe", ("127.0.0.2", port)).unwrap();
+
+        let mut buf = [0u8; 512];
+        let mut cmsg = [0u8; 128];
+        let (size, source, local) =
+            recv_with_dest(&responder, &mut buf, &mut cmsg).expect("the probe arrives");
+        assert_eq!(&buf[..size], b"probe");
+        let Some(PktInfo::V4(info)) = local else {
+            panic!("the capture carries the request destination");
+        };
+        assert_eq!(
+            std::net::Ipv4Addr::from(info.ipi_addr.s_addr.to_be()),
+            std::net::Ipv4Addr::new(127, 0, 0, 2),
+            "the capture is byte-exact the address the client wrote to"
+        );
+
+        send_with_source(&responder, b"reply", &source, Some(&PktInfo::V4(info)));
+        let mut rbuf = [0u8; 512];
+        let (n, peer) = client.recv_from(&mut rbuf).expect("the reply arrives");
+        assert_eq!(&rbuf[..n], b"reply");
+        assert_eq!(
+            peer.ip(),
+            IpAddr::V4(std::net::Ipv4Addr::new(127, 0, 0, 2)),
+            "the reply source is the request destination, not the route pick"
+        );
     }
 }
