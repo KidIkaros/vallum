@@ -20,7 +20,11 @@ for conf in /etc/vallum/*.toml; do
 done
 nft delete table inet vallum_policy >/dev/null 2>&1 && log "removed the policy table"
 
-# 1b. Detach routing tables, DNS, and any dns-proxy managed by vallum-quick.
+# 1b. The watchdogs first: a live watchdog reconciles missing routes back IN
+#     within seconds, so detaching while it runs is a race panic can lose.
+systemctl stop 'vallum-quick-watch@*' >/dev/null 2>&1 && log "stopped vallum-quick-watch@*"
+
+# 1c. Detach routing tables, DNS, and any dns-proxy managed by vallum-quick.
 for conf in /etc/vallum/*.toml; do
     [ -f "$conf" ] || continue
     /usr/bin/vallum-quick detach "$conf" >/dev/null 2>&1 && log "detached routing/DNS ($conf)"

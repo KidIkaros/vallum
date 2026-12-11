@@ -206,6 +206,32 @@ impl RoutePlan {
         Self { commands }
     }
 
+    /// Whether every route this plan adds is actually present in the kernel,
+    /// checked against the live routing table rather than any bookkeeping.
+    ///
+    /// The kernel is the only honest source for this question, because it
+    /// removes state behind everyone's back: the tunnel interface is
+    /// process-owned, so any daemon exit — crash, stop, restart — destroys
+    /// it, and every route referencing it dies with it. A plan record that
+    /// says "attached" while the kernel says otherwise is exactly the drift
+    /// production hit (issue #63): tunnel healthy, egress silently direct.
+    /// Rules are not verified: they never reference the interface, so the
+    /// drift modes that matter all cost routes, and the repair re-applies
+    /// the whole plan idempotently anyway.
+    pub(crate) fn present_in_kernel(&self) -> bool {
+        let mut saw_route = false;
+        for command in &self.commands {
+            if !is_route_add(command) {
+                continue;
+            }
+            saw_route = true;
+            if !route_already_present(command) {
+                return false;
+            }
+        }
+        saw_route
+    }
+
     pub(crate) fn render(&self) -> String {
         let mut out = String::new();
         for command in &self.commands {

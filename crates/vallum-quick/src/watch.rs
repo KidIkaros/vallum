@@ -385,13 +385,25 @@ pub(crate) fn watch(
     if !guarded {
         eprintln!("vallum-quick: {interface}: no routes of its own to guard");
     }
-    let mut attached = read_plan(&state_path(&interface)).is_some();
     let mut degraded_since: Option<Instant> = None;
     let leak_interval = leak_check_interval();
     let mut last_leak_check: Option<Instant> = None;
+    // Restore failures are retried every poll — that is the point of the
+    // loop — but a permanent failure must not fill the journal at poll rate.
+    let mut restore_failures: u64 = 0;
 
     loop {
         if guarded {
+            // `attached` is read off the kernel, every tick, never remembered.
+            // Bookkeeping cannot see the drift that matters: the interface is
+            // process-owned, so any daemon exit destroys it and the kernel
+            // collects the routes — the plan record on disk says "attached"
+            // the whole time. The incident that proved this (issue #63) had
+            // the tunnel healthy and the egress silently direct for a quarter
+            // of an hour, with every bookkeeping surface in agreement that
+            // nothing was wrong.
+            let attached =
+                read_plan(&state_path(&interface)).is_some_and(|plan| plan.present_in_kernel());
             let health = session_health(&socket);
             let age = health.as_ref().and_then(|h| h.age);
             let delivery = health.as_ref().and_then(|h| h.worst_delivery);
@@ -426,23 +438,33 @@ pub(crate) fn watch(
                         }
                     };
                     withdraw_for_failure(&config, &interface, table, failure_policy, dry_run, &msg);
-                    attached = false;
                 }
                 Verdict::Restore => {
                     degraded_since = None;
                     if dry_run {
-                        println!("would restore {interface}: the session is back and carrying");
+                        println!("would restore {interface}: the session is live but the routes are absent");
                     } else {
                         match apply_routes(&config, &interface, table, false) {
                             Ok(()) => {
-                                attached = true;
+                                restore_failures = 0;
                                 last_leak_check = None;
+                                // One line covers both causes and the operator
+                                // loses nothing: a returning session and
+                                // kernel drift are both "the routes were
+                                // absent while the session was live", and the
+                                // journal timeline says which.
                                 eprintln!(
-                                    "vallum-quick: {interface}: session is back and carrying — routes restored"
+                                    "vallum-quick: {interface}: session is live but the routes were absent — re-applied"
                                 );
                             }
                             Err(error) => {
-                                eprintln!("vallum-quick: {interface}: could not restore: {error}");
+                                restore_failures += 1;
+                                if restore_failures == 1 || restore_failures.is_multiple_of(100) {
+                                    eprintln!(
+                                        "vallum-quick: {interface}: could not restore: {error}                                          (retrying every {}s)",
+                                        WATCH_POLL.as_secs()
+                                    );
+                                }
                             }
                         }
                     }

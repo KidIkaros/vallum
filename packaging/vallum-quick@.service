@@ -1,9 +1,15 @@
 [Unit]
 Description=Vallum host networking for %i (routes, DNS, hooks)
 Documentation=man:vallum-quick(8) man:vallum.toml(5)
-Requires=vallum@%i.service
+# Ordering and pull-in only — deliberately NOT Requires/PartOf. This unit's
+# state is host networking, not daemon lifetime: coupling them meant any
+# daemon stop or restart tore the routes down and nothing ever put them back
+# (issue #63 — a quarter hour of silently unprotected direct egress in
+# production). The watchdog reconciles daemon interruptions; intentional
+# teardown is `systemctl stop vallum-quick@X` (or vallum-panic), which is the
+# only event that should run the detach.
+Wants=vallum@%i.service
 After=vallum@%i.service
-PartOf=vallum@%i.service
 
 [Service]
 # One shot: apply the config's routes, DNS and hooks once the daemon owns the
