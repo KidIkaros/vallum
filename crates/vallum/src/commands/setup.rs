@@ -1255,6 +1255,143 @@ fn display_enrolment_policy(facts: &EnrolmentFacts) {
 
 /// Write the enrolled config and its key, and either install the service
 /// (as root) or say how to run it.
+/// The locally relevant facts of one tunnel config, for collision detection.
+///
+/// "Effective" means after the same normalization the daemon applies:
+/// `with_local_fwmark` injects the default fwmark into full tunnels that
+/// name none, and `auto` resolves to the policy table every full tunnel
+/// shares by default — the sharing is the point: two configs that resolve
+/// alike will program the same kernel objects.
+struct LocalTunnelFacts {
+    name: String,
+    fwmark: Option<u32>,
+    table_resolved: Option<String>,
+    prefixes: Vec<ipnet::IpNet>,
+}
+
+/// The table `vallum-quick` resolves `auto` to. Duplicated here rather than
+/// imported: the quick crate keeps it crate-private, and the enrolment check
+/// only needs to compare resolutions, not program routes.
+const AUTO_POLICY_TABLE: &str = "51820";
+
+fn local_tunnel_facts(name: &str, config_text: &str) -> Option<LocalTunnelFacts> {
+    let normalized = vallum_config::with_local_fwmark(config_text);
+    let config: vallum_config::Config = toml::from_str(&normalized).ok()?;
+    let full_tunnel = config.peers.iter().any(|peer| {
+        peer.allowed_ips
+            .iter()
+            .any(|ip| ip == "0.0.0.0/0" || ip == "::/0")
+    });
+    let table_resolved = if full_tunnel {
+        match config.quick.table.as_deref().unwrap_or("auto") {
+            "auto" => Some(AUTO_POLICY_TABLE.to_owned()),
+            "off" => None,
+            explicit => Some(explicit.to_owned()),
+        }
+    } else {
+        None
+    };
+    let prefixes = config
+        .interface
+        .addresses
+        .iter()
+        .filter_map(|address| address.parse::<ipnet::IpNet>().ok())
+        .collect();
+    Some(LocalTunnelFacts {
+        name: name.to_owned(),
+        fwmark: config.interface.fwmark.filter(|mark| *mark != 0),
+        table_resolved,
+        prefixes,
+    })
+}
+
+/// Detect collisions between an about-to-be-placed enrolment and the tunnel
+/// configs already on this machine.
+///
+/// Returns `(refusals, warnings)`. The refusals are the cascade of issue
+/// #61, found by live dogfooding: a scratch enrolment shared the production
+/// tunnel's subnet, fwmark, and policy table; its teardown then ripped the
+/// shared policy objects out from under production, and full-tunnel egress
+/// died machine-wide with no error anywhere. The prevention is here, at the
+/// one funnel every enrolment passes through, because the shared fate is
+/// created at placement time — not at attach time, when it is already too
+/// late to shape the enrolment decision.
+///
+/// Two checks refuse, because both create shared kernel state that no
+/// teardown can attribute to exactly one owner:
+///
+///   - two full tunnels resolving to the same policy table, and
+///   - overlapping interface prefixes.
+///
+/// A shared fwmark *without* a shared table warns instead of refusing:
+/// power-user multi-tunnel shapes can be deliberate, and the fwmark rule is
+/// what they share. The warning is where they learn what that means.
+fn enrolment_collisions(
+    new_text: &str,
+    new_name: &str,
+    directory: &Path,
+) -> (Vec<String>, Vec<String>) {
+    let mut refusals = Vec::new();
+    let mut warnings = Vec::new();
+    let Some(new) = local_tunnel_facts(new_name, new_text) else {
+        return (refusals, warnings);
+    };
+    let Ok(entries) = std::fs::read_dir(directory) else {
+        return (refusals, warnings);
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|ext| ext.to_str()) != Some("toml") {
+            continue;
+        }
+        let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) else {
+            continue;
+        };
+        if stem == new_name {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        let Some(existing) = local_tunnel_facts(stem, &text) else {
+            continue;
+        };
+        if let (Some(new_table), Some(existing_table)) =
+            (&new.table_resolved, &existing.table_resolved)
+        {
+            if new_table == existing_table {
+                refusals.push(format!(
+                    "`{new_name}` and `{}` are both full tunnels resolving to policy table                      {new_table} — they would program the same kernel rules and routes, and                      either one's teardown would strip the other's (this exact cascade killed                      production egress in dogfooding). One full tunnel per machine is the                      supported shape; remove or reconfigure one of them.",
+                    existing.name
+                ));
+            }
+        }
+        for new_prefix in &new.prefixes {
+            for existing_prefix in &existing.prefixes {
+                if new_prefix.contains(&existing_prefix.network())
+                    || existing_prefix.contains(&new_prefix.network())
+                {
+                    refusals.push(format!(
+                        "`{new_name}` claims {new_prefix} but `{}` already claims                          {existing_prefix} on this machine — overlapping tunnel prefixes                          blackhole each other (the kernel picks one route; the other's                          packets exit through the wrong interface and die at the server's                          anti-spoofing check).",
+                        existing.name
+                    ));
+                }
+            }
+        }
+        if refusals.is_empty() {
+            if let (Some(new_mark), Some(existing_mark)) = (new.fwmark, existing.fwmark) {
+                if new_mark == existing_mark {
+                    warnings.push(format!(
+                        "`{new_name}` shares fwmark {new_mark} with `{}` — policy rules keyed                          on that mark treat both daemons' traffic alike. Deliberate                          multi-tunnel shapes can want this; accidental ones blackhole.",
+                        existing.name
+                    ));
+                }
+            }
+        }
+    }
+    (refusals, warnings)
+}
+
 fn place_config(
     name: &str,
     config_text: &str,
@@ -1366,6 +1503,30 @@ fn place_config_in(
                 config_text = vallum_config::with_outer_mtu(&config_text, measured);
             }
         }
+    }
+
+    // Collision detection runs on the final text, before anything lands on
+    // disk — the enrolment facts (subnet) and the local facts (fwmark,
+    // resolved table) only exist together here. A refusal strands nothing:
+    // the key is already written, but the config never is, so no unit is
+    // enabled and no tunnel starts. The invite, however, was spent at
+    // redemption — the refusal says so, because the operator needs to know
+    // to mint a fresh one after untangling the collision.
+    let (refusals, warnings) = enrolment_collisions(&config_text, name, &directory);
+    for warning in &warnings {
+        say!("   warn  {warning}");
+    }
+    if !refusals.is_empty() {
+        let mut message = String::from(
+            "refusing to enrol — the tunnel would collide with what is already here:\n",
+        );
+        for refusal in &refusals {
+            message.push_str(&format!("  · {refusal}\n"));
+        }
+        message.push_str(
+            "the invite was spent redeeming this enrolment — mint a fresh one after              untangling the collision. Nothing was written but the key file.",
+        );
+        return Err(Error::Precondition(message));
     }
 
     crate::keys::write_private(&config_path, config_text.as_bytes())?;
@@ -1912,6 +2073,84 @@ mod tests {
         )
     }
 
+    /// Build a minimal client config text with the given interface address,
+    /// fwmark presence, and full-tunnel-ness — the three inputs the collision
+    /// detector reads.
+    fn collision_test_config(address: &str, full_tunnel: bool) -> String {
+        let allowed = if full_tunnel {
+            "0.0.0.0/0"
+        } else {
+            "10.8.0.0/24"
+        };
+        format!(
+            "[interface]\nprivate_key = \"x.key\"\naddresses = [\"{address}\"]\n\n[[peer]]\nname = \"server\"\npublic_key = \"vallum1:0006:serverkem:serversign\"\nendpoint = \"vpn.example.com:51820\"\nallowed_ips = [\"{allowed}\"]\n"
+        )
+    }
+
+    #[test]
+    fn two_full_tunnels_on_one_machine_are_refused_at_enrolment() {
+        // Issue #61: the production cascade — a second full tunnel sharing
+        // fwmark and policy table, whose teardown then stripped the first's.
+        let dir = std::env::temp_dir().join(format!("vallum-collide-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("laptop.toml"),
+            collision_test_config("10.7.0.2/20", true),
+        )
+        .unwrap();
+        let new_text =
+            vallum_config::with_local_fwmark(&collision_test_config("10.8.0.2/24", true));
+        let (refusals, _) = enrolment_collisions(&new_text, "scratch", &dir);
+        assert!(
+            refusals.iter().any(|r| r.contains("policy table")),
+            "two full tunnels resolving to the same policy table must refuse: {refusals:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn overlapping_prefixes_are_refused_at_enrolment() {
+        // The other half of the dogfooding cascade: 10.7.0.3/20 enrolment
+        // into a machine already claiming 10.7.0.2/20 — the kernel routes
+        // one way and the server's anti-spoofing drops the other.
+        let dir = std::env::temp_dir().join(format!("vallum-collide-sub-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("laptop.toml"),
+            collision_test_config("10.7.0.2/20", true),
+        )
+        .unwrap();
+        // A split tunnel on a non-colliding table still must not share the subnet.
+        let new_text = collision_test_config("10.7.0.9/20", false);
+        let (refusals, _) = enrolment_collisions(&new_text, "scratch", &dir);
+        assert!(
+            refusals.iter().any(|r| r.contains("10.7.0")),
+            "overlapping interface prefixes must refuse: {refusals:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_split_tunnel_on_a_distinct_subnet_enrols_clean() {
+        // The supported multi-tunnel shape: split tunnels, distinct subnets —
+        // no policy table in play, nothing shared. The detector must not
+        // false-positive on the one shape that is safe.
+        let dir = std::env::temp_dir().join(format!("vallum-collide-ok-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("laptop.toml"),
+            collision_test_config("10.7.0.2/20", true),
+        )
+        .unwrap();
+        let new_text = collision_test_config("10.9.0.2/24", false);
+        let (refusals, _) = enrolment_collisions(&new_text, "scratch", &dir);
+        assert!(
+            refusals.is_empty(),
+            "a distinct split tunnel must enrol clean: {refusals:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn honest_answer_extracts_and_round_trips() {
         let answer = honest_answer();
@@ -2207,6 +2446,12 @@ mod tests {
 
         // A desk-less enrolment (file/SSH, or a URI without desk=) records
         // the token alone; the config must still parse with no endpoint.
+        // A fresh directory: two full tunnels side by side are the collision
+        // shape enrolment now refuses (issue #61), which is correct — just
+        // not what this test is about.
+        let dir2 = std::env::temp_dir().join(format!("vallum-join-desk2-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir2);
+        std::fs::create_dir_all(&dir2).unwrap();
         std::env::remove_var("VALLUM_DESK_ENDPOINT");
         place_config_in(
             "desk-b",
@@ -2215,10 +2460,10 @@ mod tests {
             "10.99.90.7/32",
             "?",
             None,
-            &dir,
+            &dir2,
         )
         .unwrap();
-        let parsed = vallum_config::Config::load(&dir.join("desk-b.toml")).unwrap();
+        let parsed = vallum_config::Config::load(&dir2.join("desk-b.toml")).unwrap();
         assert_eq!(parsed.account.token.as_deref(), Some(token));
         assert!(parsed.account.endpoint.is_none());
 
@@ -2231,7 +2476,7 @@ mod tests {
             "10.99.90.7/32",
             "?",
             None,
-            &dir,
+            &dir2,
         )
         .expect_err("a non-https desk origin must be refused");
         assert!(err.to_string().contains("VALLUM_DESK_ENDPOINT"), "{err}");
