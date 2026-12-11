@@ -1,6 +1,62 @@
 # Changelog
 
-## Unreleased — vallum-protocol v0.4.0 pin-forward
+## 1.15.0 — 2026-12-10 — validated roaming made correct, egress made enforceable, silence made visible
+
+- **Egress enforcement is real now.** Policy routing alone could never seal
+  a full tunnel: any process binding a socket to the physical interface —
+  `curl --interface`, `ping -I`, anything deliberate — fell through the
+  policy rules and left in the clear. A full-tunnel attach now installs one
+  nftables table (`inet vallum-quick-guard`, a single output chain) that
+  accepts tunnel/loopback egress, fwmark-carrying packets (the system's
+  exemption mechanism, unforgeable without `CAP_NET_ADMIN`), and
+  destinations that cannot transit the public internet — and drops
+  everything else in the families the tunnel actually claims. Removal is
+  structural: every route-teardown path takes the guard with it, the
+  watchdog re-applies it on drift, and fallback-withdraw drops it because
+  open egress is the point there. Families the tunnel does not claim are
+  untouched — a v4-only tunnel does not drop v6 (that coverage question is
+  tracked separately). `table = "off"` opts out along with managed routing.
+  Behavior change: a host without nftables now refuses full-tunnel attach
+  rather than attaching unprotected.
+- **The leak checker actually runs.** The watchdog sandbox stripped
+  `CAP_NET_RAW`, so the active probe designed to verify the egress guard
+  had never once run — every verdict since deployment was silently
+  `skipped`. With the capability restored and the guard in place, the
+  verdict now reports what the Mullvad §9.8 model intends: probes either
+  escape (the guard failed open, and the verdict says so) or they do not.
+- **Migration validation survives real roaming.** A production dogfooding
+  sweep found the validation budget silently dying after eight migrations —
+  minutes-long blackouts with no signal anywhere, the plausible shape of
+  long-standing intermittent connectivity loss. Validators now re-anchor at
+  every established session: the budget is per-session as the protocol
+  intends, validation state is operator-visible per peer in the UAPI dump,
+  and a spent budget is logged and counted rather than silent. Committed
+  endpoints are translated back to the wire domain at the composition
+  boundary, a validated migration that loses a rekey race is discarded as
+  stale instead of regressing the endpoint, and drivers are reconciled
+  against configured peers on every control-plane apply.
+- **Validation is now measurable, not just correct.** The exposition carries
+  per-peer gauges (`vallum_peer_migration_validating`,
+  `_validation_attempts`, `_max_validations` — absent for never-paired
+  peers rather than falsely zero) and a device counter for stale-drop
+  events. Three alert rules ship in `packaging/vallum-alerts.yml`, framed
+  as the evidence inverse: their silence is the proof that validation is
+  fast, budgets outlast roaming, and the staleness protection holds.
+- **The egress lifecycle no longer strands the host.** Stopping the daemon
+  used to strip policy routing permanently — tunnel healthy, traffic
+  silently direct, nothing anywhere to say so. The watchdog now verifies
+  the kernel state rather than trusting bookkeeping, and repairs drift
+  within seconds; enrolment enables the watchdog alongside the quick unit
+  as designed. Enrolment also refuses tunnels that would collide with an
+  existing one (fwmark/table overlap or overlapping interface prefixes)
+  instead of cascading into policy-routing corruption. Route application
+  converges instead of stacking duplicates on every restore.
+- **Operator legibility throughout.** A control-plane EPERM no longer
+  renders as rebind-feature text ("needs root" is the honest answer),
+  control-plane errors are logged daemon-side where they can be seen, and
+  `set_local_hint` wiring reaches the console paths that needed it.
+
+### The vallum-protocol v0.4.0 pin-forward
 
 - **Reach moves to `VRC3` direct-only pairing (ADR-0063).** The product now
   pins `vallum-protocol` `v0.4.0`; Reach peers must upgrade in lockstep because
