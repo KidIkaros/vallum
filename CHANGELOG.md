@@ -2,6 +2,23 @@
 
 ## 1.15.0 — 2026-12-10 — validated roaming made correct, egress made enforceable, silence made visible
 
+- **The tunnel answers from the address you wrote to.** Both the enrolment
+  responder and the daemon carrier were wildcard-bound sockets replying with
+  plain `send_to`, so the kernel picked reply sources from the route back to
+  the peer — wrong whenever that route is not the interface the traffic
+  arrived on, and silently fatal behind NAT, where the reply tuple no longer
+  matches the mapping the request created (#68, #70). Any nested-tunnel
+  topology hits this: a client that is itself inside a tunnel terminating on
+  the same server could neither enrol nor complete a handshake, and nothing
+  anywhere said why. Both sockets now capture each datagram's destination
+  with `recvmsg` packet info and echo it as the reply source — the
+  Stevens-canonical fix. Enrolment echoes inline; the carrier remembers per
+  peer because the reader thread is not the writer thread, with entries
+  expiring rather than growing on internet noise. Wire-verified live through
+  the production NAT hairpin: cookie, handshake, and data all now carry the
+  source the client wrote to. Systems installing for full tunnels are now
+  told at install time if nftables is missing, rather than meeting an opaque
+  error at first attach.
 - **Egress enforcement is real now.** Policy routing alone could never seal
   a full tunnel: any process binding a socket to the physical interface —
   `curl --interface`, `ping -I`, anything deliberate — fell through the
