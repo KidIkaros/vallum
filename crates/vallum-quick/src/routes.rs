@@ -318,6 +318,14 @@ impl RoutePlan {
     /// failing, because that is a real conflict.
     pub(crate) fn run(&self, dry_run: bool) -> Result<(), Box<dyn std::error::Error>> {
         for command in &self.commands {
+            // `ip rule add` never dedupes: an exact copy re-added lands at a
+            // fresh priority without even an error, so a restore after an
+            // incomplete teardown stacks duplicates silently (issue #66 —
+            // production carried three copies after one flap). Delete every
+            // existing copy first; then the add converges to exactly one.
+            if is_rule_add(command) {
+                del_rule_copies(command, dry_run);
+            }
             match ip(command, dry_run) {
                 Ok(()) => {}
                 Err(error) => {
@@ -343,7 +351,13 @@ impl RoutePlan {
     /// Removing something that is not there is not a failure.
     pub(crate) fn run_lenient(&self, dry_run: bool) {
         for command in &self.commands {
-            let _ = ip(command, dry_run);
+            // A single `rule del` removes one copy; teardown owes the kernel
+            // zero copies, however many a duplication episode stacked.
+            if is_rule_del(command) {
+                del_rule_copies(command, dry_run);
+            } else {
+                let _ = ip(command, dry_run);
+            }
         }
     }
 }
@@ -361,6 +375,39 @@ fn is_plan_verb(command: &[String]) -> bool {
 
 fn is_route_add(command: &[String]) -> bool {
     command.iter().any(|arg| arg == "route") && command.iter().any(|arg| arg == "add")
+}
+
+fn is_rule_add(command: &[String]) -> bool {
+    command.iter().any(|arg| arg == "rule") && command.iter().any(|arg| arg == "add")
+}
+
+fn is_rule_del(command: &[String]) -> bool {
+    command.iter().any(|arg| arg == "rule") && command.iter().any(|arg| arg == "del")
+}
+
+/// Delete every kernel copy of the rule `command` names, whether it is an
+/// `add` or a `del` form.
+///
+/// Convergence, not best-effort: deleting until the kernel says there is
+/// nothing left is the only correct answer when duplicates can exist,
+/// because `ip rule del` removes exactly one copy per call. The bound guards
+/// against a kernel that keeps inventing copies — pathological enough that
+/// giving up silently is fine; the following add or the operator's own eyes
+/// surface the state either way.
+fn del_rule_copies(command: &[String], dry_run: bool) {
+    let mut del: Vec<String> = command.to_vec();
+    if let Some(pos) = del.iter().position(|arg| arg == "add") {
+        del[pos] = "del".to_owned();
+    }
+    for _ in 0..16 {
+        if dry_run {
+            println!("ip {} (until absent)", del.join(" "));
+            break;
+        }
+        if ip(&del, dry_run).is_err() {
+            break;
+        }
+    }
 }
 
 /// Whether a failed `ip route add` is already satisfied by a route to the same
@@ -541,6 +588,14 @@ pub(crate) fn teardown_plan(
 
 /// Undo [`apply_routes`] — what was installed, not what the config now implies.
 pub(crate) fn remove_routes(config: &Config, interface: &str, table: &str, dry_run: bool) {
+    // The egress guard rides with the routes: every path that takes the
+    // routes out — deliberate detach, failure fallback, aborted attach —
+    // means for the host to go back to direct egress, and a surviving guard
+    // would drop exactly that. Folding the removal in here is structural:
+    // no future caller can open the routes and leave the killswitch behind
+    // (the inverse pairing — attach — installs them as separate steps only
+    // because ordering matters there: routes first, then the guard).
+    crate::guard::remove_guard(dry_run);
     if table == "off" {
         return;
     }

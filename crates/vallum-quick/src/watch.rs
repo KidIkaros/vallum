@@ -448,6 +448,11 @@ pub(crate) fn watch(
                             Ok(()) => {
                                 restore_failures = 0;
                                 last_leak_check = None;
+                                // The guard drifts for the same reasons the
+                                // routes do, and `nft` replace is atomic — a
+                                // re-apply over a present guard costs one
+                                // transaction and no window.
+                                let _ = crate::guard::apply_guard(&config, &interface, dry_run);
                                 // One line covers both causes and the operator
                                 // loses nothing: a returning session and
                                 // kernel drift are both "the routes were
@@ -475,6 +480,26 @@ pub(crate) fn watch(
             if attached && !dry_run {
                 if let Some(interval) = leak_interval {
                     if last_leak_check.is_none_or(|t| t.elapsed() >= interval) {
+                        // The guard drifts for the same reasons the routes do
+                        // — a foreign `nft flush ruleset`, an over-eager
+                        // firewall tool — and the probes below mean nothing if
+                        // the thing they verify is gone. Routes-intact means
+                        // the restore path never fires, so the leak-check
+                        // cadence is the only other place this can be seen.
+                        if crate::guard::guard_script(&config, &interface).is_some()
+                            && !crate::guard::guard_present()
+                        {
+                            match crate::guard::apply_guard(&config, &interface, dry_run) {
+                                Ok(()) => eprintln!(
+                                    "vallum-quick: {interface}: egress guard was absent while \
+                                     attached — re-applied"
+                                ),
+                                Err(error) => eprintln!(
+                                    "vallum-quick: {interface}: egress guard absent and re-apply \
+                                     failed: {error}"
+                                ),
+                            }
+                        }
                         let verdict = leak_check::run_active_leak_check(&config, &interface);
                         leak_check::write_state(&interface, &verdict);
                         if let LeakVerdict::Leaking { leaks } = verdict {

@@ -173,6 +173,39 @@ persistent_keepalive = 25
 
 `vallum-quick` adds one route per prefix on `up`, and removes them on `down`.
 
+### The egress guard
+
+Routing alone cannot keep a full tunnel sealed. Any process that binds a
+socket to the physical interface — `curl --interface`, `ping -I`, anything
+deliberate — falls through the policy rules and leaves in the clear, and no
+routing table can stop it, because the bypass is a routing decision made
+upstream of them. A full-tunnel attach therefore also installs a small
+nftables table (`inet vallum-quick-guard`, one output chain) that drops what
+routing cannot:
+
+- traffic egressing `lo` or the tunnel interface is accepted, as is any
+  packet carrying a nonzero fwmark. The mark is the system's exemption
+  mechanism — the daemon marks its own encrypted egress, other overlays mark
+  theirs, and forging one takes `CAP_NET_ADMIN`, a privilege that could
+  delete the table anyway;
+- traffic to destinations that cannot transit the public internet — RFC1918,
+  link-local, multicast, broadcast, CGNAT — is accepted, so LANs, DHCP and
+  local services keep working;
+- everything else, in the address families the tunnel actually claims, is
+  dropped.
+
+Families the tunnel does not claim are untouched: a v4-only tunnel does not
+drop IPv6, because v6 was never inside the posture to begin with (that
+coverage question is its own decision). `table = "off"` opts out of the
+guard along with the managed routes, on the same reasoning: an operator who
+takes routing into their own hands owns the enforcement too.
+
+The guard rides the routes' lifecycle — attach installs it, every teardown
+and fallback withdraw removes it, and the watchdog re-applies it if it ever
+drifts while the session is live. The active leak probe in the watchdog is
+what verifies it keeps working: a probe that escapes means the guard has
+failed open, and the verdict says so.
+
 ## DNS
 
 ```toml

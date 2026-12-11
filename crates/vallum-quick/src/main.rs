@@ -28,6 +28,7 @@ use clap::{Parser, Subcommand};
 use vallum_config::{Config, ConfigError};
 
 mod dns;
+mod guard;
 mod hooks;
 mod leak_check;
 mod member;
@@ -559,6 +560,15 @@ fn attach_host_side(
     }
 
     apply_routes(config, interface, table, dry_run)?;
+
+    // The egress guard goes in behind the routes, and a failure takes the
+    // routes back out with it: a tunnel that cannot enforce its egress is
+    // not attached, because "protected" and "leaking silently" must never be
+    // the same state.
+    if let Err(error) = guard::apply_guard(config, interface, dry_run) {
+        undo(config, interface, table, dry_run);
+        return Err(error);
+    }
 
     let effective_dns = config.quick.effective_dns_servers();
     if !effective_dns.is_empty() {

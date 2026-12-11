@@ -16,8 +16,13 @@ ExecStart=/usr/bin/vallum-quick watch /etc/vallum/%i.toml
 Restart=on-failure
 RestartSec=5s
 
-AmbientCapabilities=CAP_NET_ADMIN
-CapabilityBoundingSet=CAP_NET_ADMIN
+# CAP_NET_RAW is not a nicety: the active leak probe (Mullvad §9.8) verifies
+# the egress guard by sending TTL=1 probes out the physical interfaces, and
+# ping cannot create its socket without it. A watchdog sandboxed below its own
+# probe reports "skipped" forever — detection designed, deployed, and dead,
+# with nothing in the journal to say so (issue #64).
+AmbientCapabilities=CAP_NET_ADMIN CAP_NET_RAW
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW
 NoNewPrivileges=true
 PrivateTmp=true
 
