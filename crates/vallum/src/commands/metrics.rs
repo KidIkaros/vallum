@@ -314,6 +314,11 @@ fn render(response: &Response, prefix: &str, now: u64) -> String {
             "Migration probes withheld at the anti-amplification byte ceiling.",
         ),
         (
+            uapi::field::VALLUM_MIGRATION_BUDGET_EXHAUSTED,
+            "migration_budget_exhausted_total",
+            "Migration triggers refused at a spent session validation budget — attack-shape or pathology, never routine roaming.",
+        ),
+        (
             uapi::field::VALLUM_DROPPED_MALFORMED,
             "loop_dropped_malformed_total",
             "Datagrams dropped because they did not parse as a transport message.",

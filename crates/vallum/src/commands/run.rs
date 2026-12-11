@@ -270,13 +270,14 @@ pub fn run(args: &RunArgs, allow_insecure_key: bool) -> Result<(), Error> {
                 leaked,
                 crate::reach::state::path_for_config(&args.config),
                 hint,
+                bound,
             );
             // Peers configured at startup with an endpoint can be tracked
             // immediately — the echo path then exists before anything roams.
             for (_, peer_config) in device.peers() {
                 if let Some(endpoint) = peer_config.endpoint() {
                     let line = peer_config.identity().to_public_line(device.suite_id());
-                    composition.track(&line, endpoint);
+                    composition.track(&line, endpoint, 0);
                 }
             }
             Some(composition)

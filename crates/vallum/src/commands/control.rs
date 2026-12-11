@@ -800,8 +800,20 @@ fn expect_ok(path: &Path, reply: &str) -> Result<(), Error> {
         .find_map(|line| line.strip_prefix("errno="))
         .and_then(|value| value.parse::<i32>().ok());
     let what = match errno {
-        Some(errno::EPERM) => "the daemon could not rebind the socket: it needs \
-                               CAP_NET_ADMIN, and permission for the port"
+        // EPERM is overloaded across two very different causes, and the
+        // previous text named only the rare one — every unprivileged `stop`
+        // or `peer add` misdiagnosed itself as a rebind-capability problem
+        // (issue #62). The common case by far is client privilege: the
+        // control socket admits mutations only from root or the daemon's own
+        // user. The rare case is a genuine capability failure inside the
+        // daemon's rebind path — which only a privileged listen-port/fwmark
+        // change can even reach, and which the daemon now names precisely in
+        // its own journal.
+        Some(errno::EPERM) => "permission denied: the control socket admits changes only \
+                               from root or the daemon's own user — retry with sudo. \
+                               (If this was a listen-port or fwmark change made as root, \
+                               the daemon itself lacks a capability — its journal names \
+                               which one.)"
             .to_owned(),
         Some(errno::EADDRINUSE) => "the requested listen port is already in use".to_owned(),
         Some(errno::EADDRNOTAVAIL) => {

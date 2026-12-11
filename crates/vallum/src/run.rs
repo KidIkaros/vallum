@@ -176,6 +176,7 @@ pub struct SharedStats {
     migrations_validated: AtomicU64,
     migrations_failed: AtomicU64,
     migration_probes_suppressed: AtomicU64,
+    migration_budget_exhausted: AtomicU64,
 }
 
 impl SharedStats {
@@ -208,6 +209,8 @@ impl SharedStats {
             .store(stats.migrations_failed, Ordering::Relaxed);
         self.migration_probes_suppressed
             .store(stats.migration_probes_suppressed, Ordering::Relaxed);
+        self.migration_budget_exhausted
+            .store(stats.migration_budget_exhausted, Ordering::Relaxed);
     }
 
     /// Read every counter as one [`LoopStats`].
@@ -229,6 +232,7 @@ impl SharedStats {
             migrations_validated: self.migrations_validated.load(Ordering::Relaxed),
             migrations_failed: self.migrations_failed.load(Ordering::Relaxed),
             migration_probes_suppressed: self.migration_probes_suppressed.load(Ordering::Relaxed),
+            migration_budget_exhausted: self.migration_budget_exhausted.load(Ordering::Relaxed),
         }
     }
 }
@@ -276,6 +280,12 @@ pub struct LoopStats {
     /// Migration probes withheld because the anti-amplification byte budget
     /// for the tuple was exhausted — the composed response to a flood.
     pub migration_probes_suppressed: u64,
+    /// Migration triggers the validator refused because the session's
+    /// validation budget was already spent. After per-epoch re-anchoring this
+    /// means eight validations inside one tunnel session — attack-shape or
+    /// pathology, never routine — which is exactly why it is counted rather
+    /// than silent.
+    pub migration_budget_exhausted: u64,
 }
 
 /// Whether the control socket is there, gone, or cannot be inspected.
@@ -390,9 +400,23 @@ pub(crate) enum Input {
     },
 }
 
+/// A validated migration waiting to commit, tagged with the tunnel epoch
+/// its validation belonged to. The tag is the staleness test: a rekey is
+/// newer endpoint evidence than any validation it interrupts, because the
+/// handshake itself commits the tuple it arrives on. Committing a validation
+/// from before that rekey would flip the endpoint backwards — the regression
+/// race of issue #58 — so a commit whose epoch has moved on is dropped at
+/// consumption time, not in the middle of the iteration that produced it.
+struct PendingValidatedCommit {
+    peer: vallum_protocol::tunnel::PeerId,
+    local: std::net::SocketAddr,
+    source: std::net::SocketAddr,
+    epoch: u64,
+}
+
 /// One migration-composition step applied to the world: probes go straight
 /// onto the socket (they are rare control traffic and never fragment), and
-/// validated migrations become queued [`Event::EndpointValidated`] injections
+/// validated migrations become queued [`PendingValidatedCommit`] injections
 /// for the next loop iteration. A success is operator-visible — it is the one
 /// line that distinguishes "the peer roamed and we followed" from silence.
 fn apply_migration_output(
@@ -400,7 +424,7 @@ fn apply_migration_output(
     device: &Device,
     log: Logger,
     out: crate::reach::migration::CompositionOutput,
-    injected: &mut VecDeque<Event>,
+    injected: &mut VecDeque<PendingValidatedCommit>,
     stats: &mut LoopStats,
 ) {
     stats.migrations_validated = stats
@@ -437,6 +461,20 @@ fn apply_migration_output(
              to earn a response"
         );
     }
+    for line in &out.budget_exhausted {
+        stats.migration_budget_exhausted = stats.migration_budget_exhausted.saturating_add(1);
+        let name = device
+            .peers()
+            .find(|(_, config)| config.identity().to_public_line(device.suite_id()) == *line)
+            .map_or_else(|| line.clone(), |(_, config)| config.name().to_owned());
+        log_warn!(
+            log,
+            "peer `{name}`: migration validation budget exhausted for this session — \
+             a roam trigger was refused without a validation. Eight validations inside \
+             one tunnel session is attack-shape or pathology, not routine roaming; the \
+             budget resets at the next rekey"
+        );
+    }
     if out.validated.is_empty() {
         return;
     }
@@ -453,10 +491,11 @@ fn apply_migration_output(
                     config.name(),
                     migration.remote
                 );
-                injected.push_back(Event::EndpointValidated {
+                injected.push_back(PendingValidatedCommit {
                     peer: id,
                     local: migration.local,
                     source: migration.remote,
+                    epoch: migration.epoch,
                 });
             }
             None => {
@@ -892,7 +931,7 @@ pub fn run(
     // produced mid-iteration (probe input, trigger observation, retransmission
     // poll) but the device is only ever touched in one place per iteration, so
     // they queue here and become the next iteration's event.
-    let mut injected_events: VecDeque<Event> = VecDeque::new();
+    let mut injected_events: VecDeque<PendingValidatedCommit> = VecDeque::new();
 
     // Seed peer endpoints for the UDP reader before entering the loop so the
     // first RespHello back from a dialed peer is exempted from stranger buckets.
@@ -1023,8 +1062,28 @@ pub fn run(
         } else {
             Duration::ZERO
         };
-        let event = if let Some(injected) = injected_events.pop_front() {
-            Some(injected)
+        let event = if let Some(pending) = injected_events.pop_front() {
+            // The staleness test: if the peer rekeyed since this validation
+            // completed, the rekey already committed newer endpoint evidence
+            // and this commit would regress it. Dropping is safe in both
+            // outcomes — either the rekey committed the same tuple the
+            // validation proved (nothing lost), or it committed a different
+            // one and any traffic still arriving on the validation's tuple
+            // simply triggers a fresh validation within seconds.
+            if device.epoch(pending.peer) == Some(pending.epoch) {
+                Some(Event::EndpointValidated {
+                    peer: pending.peer,
+                    local: pending.local,
+                    source: pending.source,
+                })
+            } else {
+                log_info!(
+                    log,
+                    "discarding a stale validated migration to {} — the peer rekeyed                      since it completed, and the rekey is newer evidence",
+                    pending.source
+                );
+                None
+            }
         } else {
             match rx.recv_timeout(wait) {
                 Ok(Input::Control {
@@ -1042,9 +1101,14 @@ pub fn run(
                     stats.dropped_unknown_index = device.dropped_unknown_index();
                     shared_stats.publish(&stats);
                     let body = match control.as_mut() {
-                        Some(server) => {
-                            control::handle(&mut device, &mut server.context, request, privileged)
-                        }
+                        Some(server) => control::handle(
+                            &mut device,
+                            &mut server.context,
+                            request,
+                            privileged,
+                            migration.as_mut(),
+                            log,
+                        ),
                         None => crate::uapi::render_errno(crate::uapi::errno::ENOSYS),
                     };
                     let _ = reply.send(body);
@@ -1250,7 +1314,7 @@ pub fn run(
                             (device.peer(peer), device.endpoint(peer))
                         {
                             let line = config.identity().to_public_line(suite_id);
-                            composition.track(&line, endpoint);
+                            composition.track(&line, endpoint, epoch);
                         }
                     }
                 }
@@ -1275,6 +1339,7 @@ pub fn run(
                         if let Some(out) = composition.observe(
                             line,
                             committed_remote,
+                            device.epoch(peer).unwrap_or(0),
                             source,
                             bytes_received,
                             rng,

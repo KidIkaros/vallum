@@ -185,6 +185,18 @@ pub mod field {
     pub const VALLUM_MIGRATIONS_FAILED: &str = "vallum_migrations_failed";
     /// Migration probes withheld at the anti-amplification byte ceiling.
     pub const VALLUM_MIGRATION_PROBES_SUPPRESSED: &str = "vallum_migration_probes_suppressed";
+    /// Migration triggers refused because the session's validation budget was
+    /// spent — after per-epoch re-anchoring, eight validations inside one
+    /// tunnel session, which is attack-shape or pathology rather than roaming.
+    pub const VALLUM_MIGRATION_BUDGET_EXHAUSTED: &str = "vallum_migration_budget_exhausted";
+    /// Per-peer: whether a migration validation transaction is outstanding.
+    /// Emitted only for peers with a live validation driver — absence of the
+    /// whole group means the peer carries no reach pairing state.
+    pub const VALLUM_MIGRATION_VALIDATING: &str = "vallum_migration_validating";
+    /// Per-peer: validation transactions started in the current session.
+    pub const VALLUM_MIGRATION_VALIDATION_ATTEMPTS: &str = "vallum_migration_validation_attempts";
+    /// Per-peer: the session's validation budget.
+    pub const VALLUM_MIGRATION_MAX_VALIDATIONS: &str = "vallum_migration_max_validations";
     /// Initiations the responder dropped, by reason. Silent on the wire by
     /// design — an unauthenticated datagram gets no oracle — so these counters
     /// are the only account of a refusal. A server that receives an initiation
@@ -579,6 +591,25 @@ pub struct PeerState {
     pub rotating: bool,
     /// The current epoch.
     pub epoch: u64,
+    /// Migration-validation state, when a validation driver exists for this
+    /// peer. `None` renders as the absence of the whole field group: no
+    /// reach pairing, no roaming machinery — which is itself the answer to
+    /// "why didn't this peer follow a roam".
+    pub migration: Option<PeerMigrationState>,
+}
+
+/// Migration-validation state for one peer, as the daemon's composition
+/// reports it. The session the budget counts against is the tunnel epoch:
+/// it resets at every rekey, so exhaustion inside one session is a signal,
+/// not a routine state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PeerMigrationState {
+    /// A validation transaction is outstanding right now.
+    pub validating: bool,
+    /// Validation transactions started in the current session.
+    pub validation_attempts: u8,
+    /// The session's validation budget.
+    pub max_validations: u8,
 }
 
 /// Render a `get` response. `redact` elides key material: a `vallum`-group
@@ -700,6 +731,10 @@ pub fn render_get(state: &DeviceState, redact: bool) -> String {
         (
             field::VALLUM_MIGRATION_PROBES_SUPPRESSED,
             stats.migration_probes_suppressed,
+        ),
+        (
+            field::VALLUM_MIGRATION_BUDGET_EXHAUSTED,
+            stats.migration_budget_exhausted,
         ),
         (
             field::VALLUM_HANDSHAKE_DROPPED_NO_MAC,
@@ -838,6 +873,26 @@ pub fn render_get(state: &DeviceState, redact: bool) -> String {
             field::VALLUM_ROTATING,
             u8::from(peer.rotating)
         ));
+        // The migration group is all-or-nothing: a peer with no validation
+        // driver shows nothing, which is itself the legible answer — roaming
+        // for that peer is fail-closed because it was never reach-paired.
+        if let Some(migration) = peer.migration {
+            out.push_str(&format!(
+                "{}={}\n",
+                field::VALLUM_MIGRATION_VALIDATING,
+                u8::from(migration.validating)
+            ));
+            out.push_str(&format!(
+                "{}={}\n",
+                field::VALLUM_MIGRATION_VALIDATION_ATTEMPTS,
+                migration.validation_attempts
+            ));
+            out.push_str(&format!(
+                "{}={}\n",
+                field::VALLUM_MIGRATION_MAX_VALIDATIONS,
+                migration.max_validations
+            ));
+        }
     }
     out.push_str(&format!("{}=0\n", field::ERRNO));
     out
@@ -1282,6 +1337,7 @@ mod tests {
                     rotating: identity.is_some_and(|(_, rotating)| rotating),
                     previous_public_key: Vec::new(),
                     epoch,
+                    migration: None,
                 },
             )
     }
@@ -1558,6 +1614,7 @@ mod tests {
                 rotating: true,
                 epoch: 2,
                 previous_public_key: vec![3u8; 32],
+                migration: None,
             }],
         };
         let text = render_get(&state, false);
@@ -1632,6 +1689,7 @@ mod tests {
                 rotating: false,
                 epoch: 0,
                 previous_public_key: Vec::new(),
+                migration: None,
             }],
         };
         let response = parse_response(&render_get(&state, false));

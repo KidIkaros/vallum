@@ -539,12 +539,31 @@ pub fn handle(
     context: &mut ControlContext,
     request: Request,
     privileged: bool,
+    mut migration: Option<&mut crate::reach::migration::MigrationComposition>,
+    log: crate::logging::Logger,
 ) -> String {
     match request {
-        Request::Get => uapi::render_get(&snapshot(device, context), !privileged),
+        Request::Get => uapi::render_get(
+            &snapshot(device, context, migration.as_deref()),
+            !privileged,
+        ),
         Request::Set(_) if !privileged => uapi::render_errno(EPERM),
-        Request::Set(set) => match apply(device, context, set) {
-            Ok(()) => uapi::render_ok(),
+        Request::Set(set) => match apply(device, context, set, migration.as_deref_mut(), log) {
+            Ok(()) => {
+                // Drivers are reconciled, not tracked: whichever mutation just
+                // ran — removal, replace, rollback — any driver whose peer is
+                // no longer configured is pairing residue that must not
+                // outlive the configuration it belongs to (issue #60).
+                if let Some(composition) = migration.as_mut() {
+                    let suite_id = device.suite_id();
+                    let configured: std::collections::HashSet<String> = device
+                        .peers()
+                        .map(|(_, config)| config.identity().to_public_line(suite_id))
+                        .collect();
+                    composition.retain(&configured);
+                }
+                uapi::render_ok()
+            }
             Err(errno) => uapi::render_errno(errno),
         },
         // Never reached: the control thread answers `stop=1` itself, because the
@@ -563,7 +582,11 @@ fn settled_window_counts(current: (u64, u64), last: (u64, u64)) -> (u64, u64) {
     }
 }
 
-fn snapshot(device: &Device, context: &ControlContext) -> uapi::DeviceState {
+fn snapshot(
+    device: &Device,
+    context: &ControlContext,
+    migration: Option<&crate::reach::migration::MigrationComposition>,
+) -> uapi::DeviceState {
     let mut peers = Vec::new();
     // Read once so every peer in one answer is aged against the same instant.
     let now_ms = context.clock.monotonic_ms();
@@ -583,10 +606,20 @@ fn snapshot(device: &Device, context: &ControlContext) -> uapi::DeviceState {
                 (stats.window_last_sent, stats.window_last_received),
             )
         });
+        let public_line = crate::keys::encode_public(device.suite_id(), config.identity());
+        let migration = migration.and_then(|composition| {
+            composition
+                .inspect(&public_line, now_ms)
+                .map(|state| uapi::PeerMigrationState {
+                    validating: state.validating,
+                    validation_attempts: state.validation_attempts,
+                    max_validations: state.max_validations,
+                })
+        });
         peers.push(uapi::PeerState {
             name: config.name().to_owned(),
             public_key: config.identity().kem().as_bytes().to_vec(),
-            public_line: crate::keys::encode_public(device.suite_id(), config.identity()),
+            public_line,
             fingerprint: device.fingerprint(id).unwrap_or([0u8; 8]),
             preshared_key: config.preshared_key().map(|psk| *psk.as_bytes()),
             previous_public_key: config
@@ -626,6 +659,7 @@ fn snapshot(device: &Device, context: &ControlContext) -> uapi::DeviceState {
             valid_until: config.validity().map(|window| window.not_after),
             rotating: !config.previous_identities().is_empty(),
             epoch: device.epoch(id).unwrap_or(0),
+            migration,
         });
     }
     let handshake_drops = device.handshake_drops();
@@ -665,7 +699,13 @@ fn snapshot(device: &Device, context: &ControlContext) -> uapi::DeviceState {
     }
 }
 
-fn apply(device: &mut Device, context: &mut ControlContext, set: Set) -> Result<(), i32> {
+fn apply(
+    device: &mut Device,
+    context: &mut ControlContext,
+    set: Set,
+    mut migration: Option<&mut crate::reach::migration::MigrationComposition>,
+    log: crate::logging::Logger,
+) -> Result<(), i32> {
     if let Some(seed) = set.private_key {
         let identity = if device.has_signing() {
             StaticIdentity::generate_with_signing(&*context.suite, &seed)
@@ -708,8 +748,28 @@ fn apply(device: &mut Device, context: &mut ControlContext, set: Set) -> Result<
                 context.socket.replace(socket);
                 context.listen = bound;
                 context.fwmark = desired_mark;
+                // The composition's exact-local hint is the socket's bound
+                // tuple with substitution — a rebind that does not refresh it
+                // leaves every validator anchored on the dead port, silently
+                // breaking exact-path matching for the whole session.
+                if let Some(composition) = migration.as_mut() {
+                    composition.set_wire_local(bound);
+                    match crate::reach::migration::exact_local_hint(bound) {
+                        Some(hint) => composition.set_local_hint(hint),
+                        None => crate::log_warn!(
+                            log,
+                            "no exact local address for migration validation after the                              rebind — roaming stays anchored on the previous hint"
+                        ),
+                    }
+                }
             }
-            Err(error) => return Err(errno_for(&error)),
+            Err(error) => {
+                crate::log_warn!(
+                    log,
+                    "control-plane rebind to {address} (fwmark {desired_mark:#x}) failed:                      {error} — the running socket is untouched"
+                );
+                return Err(errno_for(&error));
+            }
         }
     }
     let expected_key_len = context.suite.sizes().kem_pk;
@@ -874,6 +934,10 @@ mod tests {
         }
     }
 
+    fn test_log() -> crate::logging::Logger {
+        crate::logging::Logger::new(crate::logging::Level::Error)
+    }
+
     fn context(suite: Arc<dyn CryptoSuite>) -> ControlContext {
         let socket = Arc::new(
             crate::net::UdpTransport::bind("127.0.0.1:0".parse().expect("addr")).expect("bind"),
@@ -922,9 +986,18 @@ mod tests {
             crate::keys::hex_encode(peer.public().as_bytes())
         );
         let request = uapi::parse(&body).expect("a legal set");
-        assert!(handle(&mut device, &mut context, request, true).contains("errno=0"));
+        assert!(
+            handle(&mut device, &mut context, request, true, None, test_log()).contains("errno=0")
+        );
 
-        let reply = handle(&mut device, &mut context, Request::Get, true);
+        let reply = handle(
+            &mut device,
+            &mut context,
+            Request::Get,
+            true,
+            None,
+            test_log(),
+        );
         assert!(reply.contains("allowed_ip=10.7.0.2/32"));
         assert!(reply.contains("vallum_epoch=0"));
     }
@@ -948,7 +1021,9 @@ mod tests {
             crate::keys::hex_encode(peer.public().as_bytes())
         );
         let request = uapi::parse(&body).expect("a legal set");
-        assert!(handle(&mut device, &mut context, request, true).contains("errno=0"));
+        assert!(
+            handle(&mut device, &mut context, request, true, None, test_log()).contains("errno=0")
+        );
 
         // Now replace the set with one peer whose key is the wrong length.
         // It parses - the length is the device's business - and the device
@@ -956,14 +1031,21 @@ mod tests {
         let body =
             "set=1\nreplace_peers=true\npublic_key=00112233445566778899\nallowed_ip=10.7.0.3/32\n";
         let request = uapi::parse(body).expect("the request parses");
-        let reply = handle(&mut device, &mut context, request, true);
+        let reply = handle(&mut device, &mut context, request, true, None, test_log());
         assert!(
             !reply.contains("errno=0"),
             "the bad peer must be refused: {reply}"
         );
 
         // The peer that was there is still there.
-        let reply = handle(&mut device, &mut context, Request::Get, true);
+        let reply = handle(
+            &mut device,
+            &mut context,
+            Request::Get,
+            true,
+            None,
+            test_log(),
+        );
         assert!(
             reply.contains("allowed_ip=10.7.0.2/32"),
             "a refused peer must not take the others with it: {reply}"
@@ -989,10 +1071,19 @@ mod tests {
             "ab".repeat(32)
         );
         let request = uapi::parse(&body).expect("a legal set");
-        assert!(handle(&mut device, &mut context, request, true).contains("errno=0"));
+        assert!(
+            handle(&mut device, &mut context, request, true, None, test_log()).contains("errno=0")
+        );
 
         // Unprivileged get: the snapshot answers, the secrets do not.
-        let reply = handle(&mut device, &mut context, Request::Get, false);
+        let reply = handle(
+            &mut device,
+            &mut context,
+            Request::Get,
+            false,
+            None,
+            test_log(),
+        );
         assert!(reply.contains("private_key=(redacted)"), "{reply}");
         assert!(reply.contains("preshared_key=(redacted)"), "{reply}");
         assert!(
@@ -1007,7 +1098,7 @@ mod tests {
         // Mutations are refused at the handler too — the accept loop is not
         // the only place that must say no.
         let request = uapi::parse(&body).expect("a legal set");
-        let reply = handle(&mut device, &mut context, request, false);
+        let reply = handle(&mut device, &mut context, request, false, None, test_log());
         assert!(
             reply.contains("errno=1"),
             "unprivileged set must be EPERM: {reply}"
@@ -1038,9 +1129,18 @@ mod tests {
             crate::keys::hex_encode(&[0x07; 32])
         );
         let request = uapi::parse(&body).expect("a legal set");
-        assert!(handle(&mut device, &mut context, request, true).contains("errno=0"));
+        assert!(
+            handle(&mut device, &mut context, request, true, None, test_log()).contains("errno=0")
+        );
 
-        let reply = handle(&mut device, &mut context, Request::Get, true);
+        let reply = handle(
+            &mut device,
+            &mut context,
+            Request::Get,
+            true,
+            None,
+            test_log(),
+        );
         assert!(
             reply.contains(&crate::keys::hex_encode(&[0x07; 32])),
             "the reported key must be the key in use: {reply}"
@@ -1066,11 +1166,20 @@ mod tests {
             "set=1\npublic_key={key}\nallowed_ip=10.7.0.2/32\n"
         ))
         .expect("a legal set");
-        assert!(handle(&mut device, &mut context, add, true).contains("errno=0"));
+        assert!(handle(&mut device, &mut context, add, true, None, test_log()).contains("errno=0"));
         let remove =
             uapi::parse(&format!("set=1\npublic_key={key}\nremove=true\n")).expect("a legal set");
-        assert!(handle(&mut device, &mut context, remove, true).contains("errno=0"));
-        let reply = handle(&mut device, &mut context, Request::Get, true);
+        assert!(
+            handle(&mut device, &mut context, remove, true, None, test_log()).contains("errno=0")
+        );
+        let reply = handle(
+            &mut device,
+            &mut context,
+            Request::Get,
+            true,
+            None,
+            test_log(),
+        );
         assert!(!reply.contains(&format!("public_key={key}")));
     }
 
@@ -1085,7 +1194,9 @@ mod tests {
         let before = context.socket.generation();
 
         let request = uapi::parse("set=1\nlisten_port=0\n").expect("a legal set");
-        assert!(handle(&mut device, &mut context, request, true).contains("errno=0"));
+        assert!(
+            handle(&mut device, &mut context, request, true, None, test_log()).contains("errno=0")
+        );
         assert!(context.socket.generation() > before);
         assert_ne!(context.listen.port(), 0);
     }
@@ -1104,7 +1215,9 @@ mod tests {
             crate::keys::hex_encode(peer.public().as_bytes())
         );
         let request = uapi::parse(&body).expect("a legal set");
-        assert!(handle(&mut device, &mut context, request, true).contains("errno=2"));
+        assert!(
+            handle(&mut device, &mut context, request, true, None, test_log()).contains("errno=2")
+        );
     }
 
     /// A rotation update names both keys and lives on the row it names.
@@ -1129,16 +1242,25 @@ mod tests {
             "set=1\npublic_key={old_key}\nvallum_name=laptop\nallowed_ip=10.7.0.2/32\n"
         ))
         .expect("a legal set");
-        assert!(handle(&mut device, &mut context, add, true).contains("errno=0"));
+        assert!(handle(&mut device, &mut context, add, true, None, test_log()).contains("errno=0"));
 
         let rotate = uapi::parse(&format!(
             "set=1\npublic_key={new_key}\nvallum_previous_public_key={old_key}\
              \nvallum_name=laptop\nupdate_only=true\n"
         ))
         .expect("a legal rotation");
-        assert!(handle(&mut device, &mut context, rotate, true).contains("errno=0"));
+        assert!(
+            handle(&mut device, &mut context, rotate, true, None, test_log()).contains("errno=0")
+        );
 
-        let reply = handle(&mut device, &mut context, Request::Get, true);
+        let reply = handle(
+            &mut device,
+            &mut context,
+            Request::Get,
+            true,
+            None,
+            test_log(),
+        );
         // The row is keyed by the new key now, and the window reports the old.
         assert!(reply.contains(&format!("public_key={new_key}")), "{reply}");
         assert!(
@@ -1178,17 +1300,41 @@ mod tests {
             "set=1\npublic_key={old_key}\nvallum_name=laptop\n"
         ))
         .expect("a legal set");
-        assert!(handle(&mut device, &mut context, add, true).contains("errno=0"));
+        assert!(handle(&mut device, &mut context, add, true, None, test_log()).contains("errno=0"));
         let rotate = uapi::parse(&format!(
             "set=1\npublic_key={new_key}\nvallum_previous_public_key={old_key}\
              \nvallum_name=laptop\nupdate_only=true\n"
         ))
         .expect("a legal rotation");
-        assert!(handle(&mut device, &mut context, rotate.clone(), true).contains("errno=0"));
-        let before = uapi::parse_response(&handle(&mut device, &mut context, Request::Get, true));
+        assert!(handle(
+            &mut device,
+            &mut context,
+            rotate.clone(),
+            true,
+            None,
+            test_log()
+        )
+        .contains("errno=0"));
+        let before = uapi::parse_response(&handle(
+            &mut device,
+            &mut context,
+            Request::Get,
+            true,
+            None,
+            test_log(),
+        ));
 
-        assert!(handle(&mut device, &mut context, rotate, true).contains("errno=0"));
-        let after = uapi::parse_response(&handle(&mut device, &mut context, Request::Get, true));
+        assert!(
+            handle(&mut device, &mut context, rotate, true, None, test_log()).contains("errno=0")
+        );
+        let after = uapi::parse_response(&handle(
+            &mut device,
+            &mut context,
+            Request::Get,
+            true,
+            None,
+            test_log(),
+        ));
         assert_eq!(
             before, after,
             "a replayed rotation changed the running state"
@@ -1218,23 +1364,34 @@ mod tests {
             "set=1\npublic_key={old_key}\nvallum_name=laptop\n"
         ))
         .expect("a legal set");
-        assert!(handle(&mut device, &mut context, add, true).contains("errno=0"));
+        assert!(handle(&mut device, &mut context, add, true, None, test_log()).contains("errno=0"));
         let rotate = uapi::parse(&format!(
             "set=1\npublic_key={new_key}\nvallum_previous_public_key={old_key}\
              \nvallum_name=laptop\nupdate_only=true\n"
         ))
         .expect("a legal rotation");
-        assert!(handle(&mut device, &mut context, rotate, true).contains("errno=0"));
+        assert!(
+            handle(&mut device, &mut context, rotate, true, None, test_log()).contains("errno=0")
+        );
 
         let finalize = uapi::parse(&format!(
             "set=1\npublic_key={new_key}\nvallum_previous_public_key=(none)\
              \nupdate_only=true\n"
         ))
         .expect("a legal finalize");
-        assert!(handle(&mut device, &mut context, finalize, true).contains("errno=0"));
+        assert!(
+            handle(&mut device, &mut context, finalize, true, None, test_log()).contains("errno=0")
+        );
 
         assert!(!device.peer_by_kem(old.public().as_bytes()).is_some());
-        let reply = uapi::parse_response(&handle(&mut device, &mut context, Request::Get, true));
+        let reply = uapi::parse_response(&handle(
+            &mut device,
+            &mut context,
+            Request::Get,
+            true,
+            None,
+            test_log(),
+        ));
         assert_eq!(
             reply.peer_field(0, uapi::field::VALLUM_PREVIOUS_PUBLIC_KEY),
             Some("(none)")
@@ -1262,11 +1419,20 @@ mod tests {
              \nvallum_name=laptop\n"
         ))
         .expect("a legal rotation on an empty daemon");
-        assert!(handle(&mut device, &mut context, rotate, true).contains("errno=0"));
+        assert!(
+            handle(&mut device, &mut context, rotate, true, None, test_log()).contains("errno=0")
+        );
 
         assert!(device.peer_by_kem(new.public().as_bytes()).is_some());
         assert!(device.peer_by_kem(old.public().as_bytes()).is_some());
-        let reply = handle(&mut device, &mut context, Request::Get, true);
+        let reply = handle(
+            &mut device,
+            &mut context,
+            Request::Get,
+            true,
+            None,
+            test_log(),
+        );
         assert!(reply.contains(&format!("public_key={new_key}")), "{reply}");
         assert!(
             reply.contains(&format!(

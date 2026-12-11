@@ -1203,7 +1203,7 @@ fn composition(
     // One bounded leak per test daemon, exactly as the real daemon leaks one
     // per process: the drivers borrow their suite for lifetime reasons.
     let leaked: &'static dyn CryptoSuite = Box::leak(Box::new(suite()));
-    vallum::reach::migration::MigrationComposition::new(leaked, state_path, hint)
+    vallum::reach::migration::MigrationComposition::new(leaked, state_path, hint, hint)
 }
 
 #[test]
