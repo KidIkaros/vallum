@@ -116,6 +116,28 @@ healthy peer on the server:
 - `VallumClientReconnectLoop` (handshake rate > 0.1/s for 10 min) — recovery
   is looping rather than converging; steady state rekey is ~0.008/s per peer.
 
+The `vallum` group also carries the migration-validation trio, which reads in
+the opposite direction from everything else in the file: their *silence* is
+the evidence. Endpoint migration is the protocol's roaming answer — validation
+should complete in about a second, the per-session budget should outlast any
+real roaming pattern, and a stale validation should never reach the table. The
+counters exist so those claims are checkable rather than asserted:
+
+- `VallumMigrationBudgetExhausted` (any increase, no grace) — a peer burned
+  its per-session validation budget. Routine roaming never comes close; this
+  is attack-shaped traffic or a flapping path, and roaming converges at rekey
+  pace until the next rekey re-anchors the budget.
+- `VallumMigrationValidationStuck` (`peer_migration_validating` for 15 min) —
+  echoes never come back: the echo path is broken mid-path or the peer is
+  wedged. The attempts/max pair
+  (`vallum_peer_migration_validation_attempts` /
+  `vallum_peer_migration_max_validations`) is exported per peer so the burn
+  rate is visible before the budget dies — attempts re-anchors to zero at
+  every rekey, which is why it is a gauge rather than a counter.
+- `VallumMigrationStaleDropsFrequent` (several stale drops in an hour) — the
+  protection firing is correct by design; firing often means rekeys and
+  validations are racing constantly on an unstable path.
+
 Load it via `rule_files` and tune `for:` before paging. DNS failing is not a
 separate alert on purpose: the policy drops `:53` egress outside the tunnel and
 the resolver install is fail-closed, so "DNS broke" manifests as one of the

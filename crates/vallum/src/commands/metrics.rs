@@ -319,6 +319,11 @@ fn render(response: &Response, prefix: &str, now: u64) -> String {
             "Migration triggers refused at a spent session validation budget — attack-shape or pathology, never routine roaming.",
         ),
         (
+            uapi::field::VALLUM_MIGRATION_STALE_DROPPED,
+            "migration_stale_dropped_total",
+            "Validated migrations discarded because the peer rekeyed before they committed — the staleness protection firing, proof the regression race stays lost.",
+        ),
+        (
             uapi::field::VALLUM_DROPPED_MALFORMED,
             "loop_dropped_malformed_total",
             "Datagrams dropped because they did not parse as a transport message.",
@@ -533,6 +538,55 @@ fn render(response: &Response, prefix: &str, now: u64) -> String {
             out.push_str(&format!("{prefix}_{}{{{labels}}} {value}\n", metric.0));
         }
     }
+    // Migration validation state — the evidence surface for the validation
+    // claims: budgets re-anchor per session, validation is fast when healthy,
+    // and a spent budget is attack-shaped rather than routine. Conditional per
+    // peer, matching the UAPI group: a peer with no driver emits no series —
+    // absent means "never reach-paired, roaming fail-closed", never a false
+    // zero. Attempts is a gauge because the budget re-anchors at every rekey:
+    // the value legitimately returns to zero, which a counter cannot say.
+    for (suffix, help, field) in [
+        (
+            "peer_migration_validating",
+            "1 while an endpoint-migration validation is in flight for the peer.",
+            uapi::field::VALLUM_MIGRATION_VALIDATING,
+        ),
+        (
+            "peer_migration_validation_attempts",
+            "Validations started in the peer's current tunnel session; re-anchors \
+             to zero at every rekey. Sustained growth within one session is \
+             attack-shaped or pathological — routine roaming never approaches \
+             the maximum.",
+            uapi::field::VALLUM_MIGRATION_VALIDATION_ATTEMPTS,
+        ),
+        (
+            "peer_migration_max_validations",
+            "The peer's per-session validation budget, exported so the attempts \
+             series is interpretable without knowing the build.",
+            uapi::field::VALLUM_MIGRATION_MAX_VALIDATIONS,
+        ),
+    ] {
+        let mut wrote_header = false;
+        for index in 0..peers {
+            let Some(raw) = response.peer_field(index, field) else {
+                continue;
+            };
+            if !wrote_header {
+                out.push_str(&format!(
+                    "# HELP {prefix}_{suffix} {help}\n# TYPE {prefix}_{suffix} gauge\n"
+                ));
+                wrote_header = true;
+            }
+            let peer = peer_label(response, index);
+            out.push_str(&format!(
+                "{prefix}_{suffix}{{interface=\"{}\",peer=\"{}\"}} {}\n",
+                escape(interface),
+                escape(&peer),
+                raw
+            ));
+        }
+    }
+
     // The fingerprint is metadata, not identity: it changes on every rotation
     // while the counter series above must not. It travels as an info metric
     // joined by `peer` — a scraper that joins on fingerprint loses every peer
@@ -833,6 +887,77 @@ errno=0\n";
         let text = render(&without, "vallum", 0);
         assert!(!text.contains("vallum_loop_datagrams_sent_total"));
         assert!(text.contains("vallum_up 1"));
+    }
+
+    #[test]
+    fn migration_series_appear_only_for_reach_paired_peers() {
+        let response = uapi::parse_response(
+            "vallum_interface=vallum0\n\
+             errno=0\n\
+             \n\
+             public_key=aaa\n\
+             vallum_name=laptop\n\
+             vallum_migration_validating=1\n\
+             vallum_migration_validation_attempts=3\n\
+             vallum_migration_max_validations=8\n\
+             errno=0\n\
+             \n\
+             public_key=bbb\n\
+             vallum_name=phone\n\
+             errno=0\n",
+        );
+        let text = render(&response, "vallum", 0);
+        // The reach-paired peer exposes its full validation state.
+        assert!(text.contains("# TYPE vallum_peer_migration_validating gauge"));
+        assert!(text
+            .contains("vallum_peer_migration_validating{interface=\"vallum0\",peer=\"laptop\"} 1"));
+        assert!(text.contains(
+            "vallum_peer_migration_validation_attempts{interface=\"vallum0\",peer=\"laptop\"} 3"
+        ));
+        assert!(text.contains(
+            "vallum_peer_migration_max_validations{interface=\"vallum0\",peer=\"laptop\"} 8"
+        ));
+        // The never-paired peer emits no migration series at all — absent is
+        // the honest answer, never a false zero.
+        assert!(!text.contains("peer_migration_validating{interface=\"vallum0\",peer=\"phone\"}"));
+        assert!(!text
+            .contains("peer_migration_validation_attempts{interface=\"vallum0\",peer=\"phone\"}"));
+    }
+
+    #[test]
+    fn a_daemon_without_migration_fields_exposes_no_series() {
+        // Older daemons predate the validation surface entirely: the whole
+        // family is absent, headers included.
+        let response = uapi::parse_response(
+            "vallum_interface=vallum0\n\
+             errno=0\n\
+             \n\
+             public_key=aaa\n\
+             vallum_name=laptop\n\
+             errno=0\n",
+        );
+        let text = render(&response, "vallum", 0);
+        assert!(!text.contains("peer_migration_validating"));
+        assert!(!text.contains("peer_migration_validation_attempts"));
+        assert!(!text.contains("# HELP vallum_peer_migration"));
+    }
+
+    #[test]
+    fn the_migration_counters_scrape_as_evidence() {
+        let response = uapi::parse_response(
+            "vallum_interface=vallum0\n\
+             vallum_migrations_validated=12\n\
+             vallum_migrations_failed=1\n\
+             vallum_migration_probes_suppressed=0\n\
+             vallum_migration_budget_exhausted=2\n\
+             vallum_migration_stale_dropped=1\n\
+             errno=0\n",
+        );
+        let text = render(&response, "vallum", 0);
+        assert!(text.contains("# TYPE vallum_migration_budget_exhausted_total counter"));
+        assert!(text.contains("vallum_migration_budget_exhausted_total{interface=\"vallum0\"} 2"));
+        assert!(text.contains("# TYPE vallum_migration_stale_dropped_total counter"));
+        assert!(text.contains("vallum_migration_stale_dropped_total{interface=\"vallum0\"} 1"));
     }
 
     #[test]

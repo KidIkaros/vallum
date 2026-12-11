@@ -138,6 +138,58 @@ groups:
   # fail-closed), so "DNS broke" manifests as one of the four states below —
   # degraded, stale, blocked, or leaking. Paging on the verdict family pages on
   # the same signal the browsing suite asserts, not a parallel approximation.
+      # ── migration validation (the evidence inverse) ─────────────────
+      # These three never fire in routine operation. Their silence is the
+      # proof: migrations validate fast, budgets outlast roaming, and stale
+      # commits do not land. Their firing is the first place to look.
+
+      - alert: VallumMigrationBudgetExhausted
+        expr: increase(vallum_migration_budget_exhausted_total[1h]) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "Validation budget spent on {{ $labels.interface }}"
+          description: >-
+            A peer burned its per-session validation budget — eight validations
+            inside one tunnel session. Routine roaming never comes close: this
+            is attack-shaped traffic or a pathological flapping path. The
+            migration machinery has gone quiet by design until the next rekey
+            re-anchors the budget, so endpoint roaming converges at rekey pace
+            (~minutes) instead of validation pace (~seconds). Check the peer's
+            validation attempts series and whether its path is flapping.
+
+      - alert: VallumMigrationValidationStuck
+        expr: vallum_peer_migration_validating == 1
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Migration validation never completes on {{ $labels.interface }} peer {{ $labels.peer }}"
+          description: >-
+            A validation has been continuously in flight for fifteen minutes.
+            A healthy validation completes in about a second and even a
+            failing one times out in tens of seconds, so a permanently
+            outstanding validation means echoes never come back — the echo
+            path is broken, the peer's daemon is wedged, or probes are being
+            filtered mid-path. Roaming is fail-closed for this peer meanwhile:
+            it converges only at rekey pace.
+
+      - alert: VallumMigrationStaleDropsFrequent
+        expr: increase(vallum_migration_stale_dropped_total[1h]) > 3
+        for: 30m
+        labels:
+          severity: info
+        annotations:
+          summary: "Frequent stale validation drops on {{ $labels.interface }}"
+          description: >-
+            Validated migrations keep being discarded because the peer rekeyed
+            before they committed. An occasional drop is the regression race
+            being correctly lost; several in an hour means rekeys and
+            validations are racing constantly — the peer's path is unstable
+            enough that sessions churn inside the validation window. The drop
+            itself is the protection working, so this pages about the churn,
+            not the mechanism.
+
   - name: vallum-client
     rules:
       # The guard is down and nothing is blocking: traffic — DNS included — is

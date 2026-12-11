@@ -177,6 +177,7 @@ pub struct SharedStats {
     migrations_failed: AtomicU64,
     migration_probes_suppressed: AtomicU64,
     migration_budget_exhausted: AtomicU64,
+    migration_stale_dropped: AtomicU64,
 }
 
 impl SharedStats {
@@ -211,6 +212,8 @@ impl SharedStats {
             .store(stats.migration_probes_suppressed, Ordering::Relaxed);
         self.migration_budget_exhausted
             .store(stats.migration_budget_exhausted, Ordering::Relaxed);
+        self.migration_stale_dropped
+            .store(stats.migration_stale_dropped, Ordering::Relaxed);
     }
 
     /// Read every counter as one [`LoopStats`].
@@ -233,6 +236,7 @@ impl SharedStats {
             migrations_failed: self.migrations_failed.load(Ordering::Relaxed),
             migration_probes_suppressed: self.migration_probes_suppressed.load(Ordering::Relaxed),
             migration_budget_exhausted: self.migration_budget_exhausted.load(Ordering::Relaxed),
+            migration_stale_dropped: self.migration_stale_dropped.load(Ordering::Relaxed),
         }
     }
 }
@@ -286,6 +290,12 @@ pub struct LoopStats {
     /// pathology, never routine — which is exactly why it is counted rather
     /// than silent.
     pub migration_budget_exhausted: u64,
+    /// Validated migrations discarded at commit time because the peer rekeyed
+    /// while validation was in flight — the rekey is newer evidence, so the
+    /// validated endpoint is stale. An occasional drop is the race being
+    /// correctly lost; sustained growth means the path churns inside the
+    /// validation window.
+    pub migration_stale_dropped: u64,
 }
 
 /// Whether the control socket is there, gone, or cannot be inspected.
@@ -1077,9 +1087,11 @@ pub fn run(
                     source: pending.source,
                 })
             } else {
+                stats.migration_stale_dropped = stats.migration_stale_dropped.saturating_add(1);
                 log_info!(
                     log,
-                    "discarding a stale validated migration to {} — the peer rekeyed                      since it completed, and the rekey is newer evidence",
+                    "discarding a stale validated migration to {} — the peer rekeyed \
+                     since it completed, and the rekey is newer evidence",
                     pending.source
                 );
                 None

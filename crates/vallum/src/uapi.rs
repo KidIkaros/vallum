@@ -189,6 +189,7 @@ pub mod field {
     /// spent — after per-epoch re-anchoring, eight validations inside one
     /// tunnel session, which is attack-shape or pathology rather than roaming.
     pub const VALLUM_MIGRATION_BUDGET_EXHAUSTED: &str = "vallum_migration_budget_exhausted";
+    pub const VALLUM_MIGRATION_STALE_DROPPED: &str = "vallum_migration_stale_dropped";
     /// Per-peer: whether a migration validation transaction is outstanding.
     /// Emitted only for peers with a live validation driver — absence of the
     /// whole group means the peer carries no reach pairing state.
@@ -735,6 +736,10 @@ pub fn render_get(state: &DeviceState, redact: bool) -> String {
         (
             field::VALLUM_MIGRATION_BUDGET_EXHAUSTED,
             stats.migration_budget_exhausted,
+        ),
+        (
+            field::VALLUM_MIGRATION_STALE_DROPPED,
+            stats.migration_stale_dropped,
         ),
         (
             field::VALLUM_HANDSHAKE_DROPPED_NO_MAC,
