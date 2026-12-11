@@ -669,8 +669,11 @@ install_docs() {
     # that prints a sudo error (see the premortem, 2026-11-11).
     # vallum-quick shells out to `ip` for its interface gate; a machine
     # without iproute2 would fail attach with a message blaming the interface.
+    # And the full-tunnel egress guard is nftables: a machine without `nft`
+    # fails every full-tunnel attach, by design — better said here than there.
     if [ -z "$ROOT" ]; then
         run sh -c 'command -v ip >/dev/null || { echo "iproute2 is required (command ip not found)" >&2; exit 1; }'
+        run sh -c 'command -v nft >/dev/null || { echo "nftables is required for the full-tunnel egress guard (command nft not found)" >&2; exit 1; }'
     fi
     run install -d -m 0755 "$(dest /usr/local/lib/vallum)"
     for lib in trial.sh go-full-tunnel.sh; do

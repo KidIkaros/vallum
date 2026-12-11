@@ -100,7 +100,7 @@ for name in $(names); do
         # `ping: not found` reads exactly like a dead tunnel; the image ships no
         # iputils. Install the probe before trusting its verdict.
         docker exec "vm-$name" bash -c \
-            'command -v ping >/dev/null || (apt-get update -qq && apt-get install -y -qq iputils-ping) >/dev/null 2>&1' || true
+            '(command -v ping >/dev/null && command -v nft >/dev/null) || (apt-get update -qq && apt-get install -y -qq iputils-ping nftables) >/dev/null 2>&1' || true
     ) &
 done
 wait

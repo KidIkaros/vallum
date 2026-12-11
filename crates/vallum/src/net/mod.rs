@@ -226,6 +226,25 @@ pub(crate) fn bind_udp_socket(address: SocketAddr, fwmark: u32) -> io::Result<Ud
         nix::sys::socket::setsockopt(&socket, nix::sys::socket::sockopt::Ipv6DontFrag, &true)
             .map_err(|e| io::Error::other(format!("IPV6_DONTFRAG: {e}")))?;
     }
+    // Reply-source echo (#70): every datagram's destination is captured at
+    // receive and echoed back as the reply's source. Same mechanism the
+    // enrolment responder carries for #68 — a v6 wildcard socket hears v4
+    // traffic as v4-mapped and reports v6 pktinfo for it, so the family of
+    // the bind address is the only switch needed.
+    #[cfg(target_os = "linux")]
+    if address.is_ipv6() {
+        nix::sys::socket::setsockopt(
+            &socket,
+            nix::sys::socket::sockopt::Ipv6RecvPacketInfo,
+            &true,
+        )
+        .map_err(|e| io::Error::other(format!("IPV6_RECVPKTINFO: {e}")))?;
+    }
+    #[cfg(target_os = "linux")]
+    if address.is_ipv4() {
+        nix::sys::socket::setsockopt(&socket, nix::sys::socket::sockopt::Ipv4PacketInfo, &true)
+            .map_err(|e| io::Error::other(format!("IP_PKTINFO: {e}")))?;
+    }
     Ok(socket)
 }
 
@@ -239,7 +258,57 @@ pub struct UdpTransport {
     socket: UdpSocket,
     lwo_peers: Mutex<HashSet<SocketAddr>>,
     has_lwo_peers: AtomicBool,
+    #[cfg(target_os = "linux")]
+    echo_peers: Mutex<HashMap<SocketAddr, (PktInfo, Instant)>>,
 }
+
+// ── reply-source echo (issue #70) ───────────────────────────────────
+//
+// A reply must carry the source address the peer wrote to, or a NAT between
+// the two drops it: the reply tuple no longer matches the mapping the request
+// created. A wildcard-bound socket's plain `send_to` lets the kernel pick the
+// source from the route back to the peer — wrong whenever that route is not
+// the interface the peer's traffic arrived on, and a tunnel client makes
+// every server multihomed for this purpose, because the route back to a
+// hairpinned peer IS the tunnel interface. This is the enrolment defect of
+// #68 one layer down, in the carrier hot path, and the fix is the same
+// Stevens-canonical one: capture each datagram's destination with recvmsg,
+// remember it per source, and echo it as the reply's source with a pktinfo
+// control message.
+//
+// Unlike enrolment, the carrier cannot echo inline — the reader thread that
+// sees a datagram is not the writer thread that answers it — so the transport
+// remembers. Entries expire: an active peer refreshes its entry with every
+// datagram it sends, so expiry only ever drops dead state, and a peer whose
+// entry lapses or never lands degrades to the pre-fix kernel-picked source —
+// never worse than the behaviour this replaces.
+
+/// The request's own destination address, byte-exact as the kernel reported
+/// it — the same shape enrolment keeps, so no address-family translation is
+/// ever trusted.
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy, Debug)]
+enum PktInfo {
+    V4(libc::in_pktinfo),
+    V6(libc::in6_pktinfo),
+}
+
+/// How long an echo entry lives without the peer writing again. Active peers
+/// refresh many times a minute; five minutes of silence means dead state.
+#[cfg(target_os = "linux")]
+const ECHO_TTL: Duration = Duration::from_secs(300);
+
+/// The map is swept of expired entries once it grows past this. Internet
+/// noise inserts entries before authentication can refuse them, so the bound
+/// is what stands between that noise and the process's memory.
+#[cfg(target_os = "linux")]
+const ECHO_SWEEP_AT: usize = 1024;
+
+/// Past this, new sources are simply not recorded — they degrade to the
+/// pre-fix behaviour until the sweep makes room. Existing entries are always
+/// refreshed, so no live peer is ever evicted by noise.
+#[cfg(target_os = "linux")]
+const ECHO_CAP: usize = 2048;
 
 impl UdpTransport {
     /// Bind a UDP socket.
@@ -263,7 +332,147 @@ impl UdpTransport {
             socket,
             lwo_peers: Mutex::new(HashSet::new()),
             has_lwo_peers: AtomicBool::new(false),
+            #[cfg(target_os = "linux")]
+            echo_peers: Mutex::new(HashMap::new()),
         })
+    }
+
+    /// Remember the destination `source` wrote to, so a reply can claim it.
+    ///
+    /// Insertion happens before authentication — the transport cannot know
+    /// which datagrams the state machine will accept — so the cap is what
+    /// internet noise is bounded by. A live peer is always refreshed; only
+    /// *new* sources are refused when the swept map is still full.
+    #[cfg(target_os = "linux")]
+    fn record_echo(&self, source: SocketAddr, info: PktInfo) {
+        let Ok(mut peers) = self.echo_peers.lock() else {
+            return;
+        };
+        if peers.len() >= ECHO_SWEEP_AT && !peers.contains_key(&source) {
+            peers.retain(|_, (_, at)| at.elapsed() < ECHO_TTL);
+            if peers.len() >= ECHO_CAP {
+                return;
+            }
+        }
+        peers.insert(source, (info, Instant::now()));
+    }
+
+    /// The destination `source` last wrote to, if the entry is still live.
+    #[cfg(target_os = "linux")]
+    fn echo_for(&self, destination: SocketAddr) -> Option<PktInfo> {
+        let mut peers = self.echo_peers.lock().ok()?;
+        let (info, at) = peers.get(&destination).copied()?;
+        if at.elapsed() >= ECHO_TTL {
+            peers.remove(&destination);
+            return None;
+        }
+        Some(info)
+    }
+
+    /// Whether any destination in the batch has a live echo entry — one lock
+    /// for the whole batch, so the fast path stays one decision rather than
+    /// one lock per datagram.
+    #[cfg(target_os = "linux")]
+    fn batch_has_echo(&self, batch: &[(SocketAddr, Vec<u8>)]) -> bool {
+        let Ok(peers) = self.echo_peers.lock() else {
+            return false;
+        };
+        batch.iter().any(|(destination, _)| {
+            peers
+                .get(destination)
+                .is_some_and(|(_, at)| at.elapsed() < ECHO_TTL)
+        })
+    }
+
+    /// `recv_from` that records the datagram's destination for the echo.
+    ///
+    /// The read itself is recvmsg because only the control message carries
+    /// the destination on a wildcard socket; everything downstream — the
+    /// timeout the reader loop idles on, the source address shape — is
+    /// exactly what a plain `recv_from` reported.
+    fn recv_recording(&self, buf: &mut [u8]) -> io::Result<(usize, SocketAddr)> {
+        #[cfg(target_os = "linux")]
+        {
+            use nix::sys::socket::{recvmsg, ControlMessageOwned, MsgFlags, SockaddrStorage};
+            use std::io::IoSliceMut;
+            use std::os::unix::io::AsRawFd;
+
+            let mut cmsg_buf = [0u8; 128];
+            let mut iov = [IoSliceMut::new(buf)];
+            let msg = recvmsg::<SockaddrStorage>(
+                self.socket.as_raw_fd(),
+                &mut iov,
+                Some(&mut cmsg_buf),
+                MsgFlags::empty(),
+            )
+            .map_err(|error| io::Error::from_raw_os_error(error as i32))?;
+            let storage = msg.address.ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "recvmsg carried no peer address",
+                )
+            })?;
+            let source: SocketAddr = if let Some(v4) = storage.as_sockaddr_in() {
+                (*v4).into()
+            } else {
+                let v6: std::net::SocketAddrV6 = (*storage.as_sockaddr_in6().ok_or_else(|| {
+                    io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "recvmsg carried no inet address",
+                    )
+                })?)
+                .into();
+                v6.into()
+            };
+            if let Ok(cmsgs) = msg.cmsgs() {
+                for cmsg in cmsgs {
+                    match cmsg {
+                        ControlMessageOwned::Ipv4PacketInfo(info) => {
+                            self.record_echo(source, PktInfo::V4(info));
+                        }
+                        ControlMessageOwned::Ipv6PacketInfo(info) => {
+                            self.record_echo(source, PktInfo::V6(info));
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            Ok((msg.bytes, source))
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            self.socket.recv_from(buf)
+        }
+    }
+
+    /// Send with the echo source if the kernel honours it — but never let a
+    /// refused source silence the datagram: the paths where pktinfo fails are
+    /// the paths where the route-picked source was already correct, which is
+    /// the same fallback enrolment keeps.
+    #[cfg(target_os = "linux")]
+    fn send_echo(&self, bytes: &[u8], destination: SocketAddr, info: &PktInfo) -> io::Result<()> {
+        use nix::sys::socket::{sendmsg, ControlMessage, MsgFlags, SockaddrStorage};
+        use std::io::IoSlice;
+        use std::os::unix::io::AsRawFd;
+
+        let iov = [IoSlice::new(bytes)];
+        let cmsg = match info {
+            PktInfo::V4(v4) => ControlMessage::Ipv4PacketInfo(v4),
+            PktInfo::V6(v6) => ControlMessage::Ipv6PacketInfo(v6),
+        };
+        let storage = SockaddrStorage::from(destination);
+        if sendmsg(
+            self.socket.as_raw_fd(),
+            &iov,
+            &[cmsg],
+            MsgFlags::empty(),
+            Some(&storage),
+        )
+        .is_ok()
+        {
+            return Ok(());
+        }
+        self.socket.send_to(bytes, destination).map(|_| ())
     }
 
     fn is_lwo_peer(&self, destination: SocketAddr) -> bool {
@@ -299,6 +508,10 @@ impl UdpTransport {
     fn send_raw(&self, bytes: &[u8], destination: SocketAddr) -> io::Result<()> {
         // The count is deliberately dropped: a datagram either goes or it does
         // not, and a short write to a connectionless socket is not a thing.
+        #[cfg(target_os = "linux")]
+        if let Some(info) = self.echo_for(destination) {
+            return self.send_echo(bytes, destination, &info);
+        }
         self.socket.send_to(bytes, destination).map(|_| ())
     }
 
@@ -311,6 +524,19 @@ impl UdpTransport {
 
         if batch.is_empty() {
             return Ok(0);
+        }
+        // sendmmsg applies one control-message set to every datagram in the
+        // batch, so per-destination echo sources cannot ride the fast path.
+        // When any destination has one, the batch goes out one sendmsg at a
+        // time instead, in order — the syscall amortisation is lost for that
+        // batch, but the ordering the tunnel expects is kept.
+        if self.batch_has_echo(batch) {
+            let mut sent = 0;
+            for (destination, bytes) in batch {
+                self.send_raw(bytes, *destination)?;
+                sent += 1;
+            }
+            return Ok(sent);
         }
         let mut headers = MultiHeaders::preallocate(batch.len(), None);
         let slices: Vec<[IoSlice<'_>; 1]> = batch
@@ -378,7 +604,7 @@ impl DatagramSocket for UdpTransport {
     }
 
     fn recv_from(&self, buf: &mut [u8]) -> io::Result<(usize, SocketAddr)> {
-        let (n, source) = self.socket.recv_from(buf)?;
+        let (n, source) = self.recv_recording(buf)?;
         let (logical_len, encoding) = lwo::classify_and_unpad(&mut buf[..n]);
         self.record_peer_encoding(source, encoding);
         Ok((logical_len, source))
@@ -447,7 +673,7 @@ impl DatagramSocket for LwoTransport {
     }
 
     fn recv_from(&self, buf: &mut [u8]) -> io::Result<(usize, SocketAddr)> {
-        let (n, source) = self.udp.socket.recv_from(buf)?;
+        let (n, source) = self.udp.recv_recording(buf)?;
         let (logical_len, _) = lwo::classify_and_unpad(&mut buf[..n]);
         Ok((logical_len, source))
     }
@@ -512,7 +738,7 @@ impl DatagramSocket for SsTransport {
 
     fn recv_from(&self, buf: &mut [u8]) -> io::Result<(usize, SocketAddr)> {
         let mut scratch = vec![0u8; buf.len().saturating_add(ss::SS_OVERHEAD)];
-        let (n, source) = self.udp.socket.recv_from(&mut scratch)?;
+        let (n, source) = self.udp.recv_recording(&mut scratch)?;
         let Some(plaintext) = ss::open_ss_packet(&self.suite, &self.key, &scratch[..n]) else {
             return Err(io::Error::from(io::ErrorKind::WouldBlock));
         };
@@ -1682,6 +1908,56 @@ pub use mtu::*;
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+
+    /// Issue #70: a reply must carry the source the peer wrote to. The
+    /// transport records the arrival destination at receive time and echoes
+    /// it on the next send — the discrimination being that a bare `send_to`
+    /// on this path yields 127.0.0.1 (the route pick), never 127.0.0.2.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn replies_claim_the_request_destination_as_source() {
+        let transport =
+            UdpTransport::bind("0.0.0.0:0".parse().expect("wildcard")).expect("bind transport");
+        let port = transport.local_addr().expect("local addr").port();
+
+        let client = UdpSocket::bind(("0.0.0.0", 0)).expect("bind client");
+        client
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .expect("client timeout");
+        let probe = [0xABu8; 32];
+        client
+            .send_to(&probe, ("127.0.0.2", port))
+            .expect("send probe");
+
+        // The transport's own read timeout is 250ms — retry past the idle
+        // expiries the way the reader loop does.
+        let mut buf = [0u8; 512];
+        let source = {
+            let mut attempts = 0;
+            loop {
+                match transport.recv_from(&mut buf) {
+                    Ok((_, source)) => break source,
+                    Err(error)
+                        if error.kind() == io::ErrorKind::WouldBlock
+                            || error.kind() == io::ErrorKind::TimedOut =>
+                    {
+                        attempts += 1;
+                        assert!(attempts < 20, "the probe never arrives: {error}");
+                    }
+                    Err(error) => panic!("receive failed: {error}"),
+                }
+            }
+        };
+
+        transport.send_to(&probe, source).expect("send reply");
+        let mut rbuf = [0u8; 512];
+        let (_, peer) = client.recv_from(&mut rbuf).expect("the reply arrives");
+        assert_eq!(
+            peer.ip(),
+            IpAddr::V4(Ipv4Addr::new(127, 0, 0, 2)),
+            "the reply source is the request destination, not the route pick"
+        );
+    }
 
     #[test]
     fn send_many_delivers_every_datagram() {

@@ -114,7 +114,17 @@ pub(crate) fn apply_guard(
         .args(["-f", "-"])
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::null())
-        .spawn()?;
+        .spawn()
+        .map_err(|error| {
+            if error.kind() == std::io::ErrorKind::NotFound {
+                "the egress guard needs nftables, and `nft` is not installed. \
+                 Install nftables, or the full tunnel refuses to attach rather \
+                 than attach unprotected."
+                    .to_owned()
+            } else {
+                format!("spawning nft for the egress guard: {error}")
+            }
+        })?;
     {
         use std::io::Write;
         let Some(mut stdin) = child.stdin.take() else {
