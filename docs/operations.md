@@ -86,6 +86,49 @@ vallum status --config /etc/vallum/vallum0.toml
 Every config write leaves a `.bak` beside the file. `peer add`, `setconf` and
 the TUI all write one, so the previous state is always recoverable by hand.
 
+### The vallum-protocol v0.5 migration (FN-DSA) — who must re-pin
+
+v1.16.0 moves the tunnel protocol to vallum-protocol v0.5.1, whose hybrid
+signatures use the FN-DSA fixed-size format instead of round-3 Falcon
+(upstream ADR-0071). **Most deployments have nothing to do**: the entire KEM
+wire surface is byte-identical across the migration, so kem-only (unsigned)
+peers interoperate across v0.4/v0.5 in any mixture, in either upgrade order.
+Reach enrolment mints kem-only identities — if every tunnel you run was
+enrolled through `vallum reach` (the default), stop reading here.
+
+You are affected only if a tunnel uses **signing** identities. Check each
+machine:
+
+```sh
+sudo grep -l 'signing = true' /etc/vallum/*.key 2>/dev/null
+sudo grep -l '^identity' /etc/vallum/*.toml 2>/dev/null   # document-enrolled peers
+```
+
+If both come back empty everywhere, the migration does not touch you. If a
+signing key or an identity document is in play:
+
+1. **Upgrade the whole mesh in one window.** FN-DSA neither produces nor
+   accepts the round-3 format, so a mixed pair of *signing* peers fails the
+   handshake at identity verification. The failure is silent by design — the
+   tunnel just stops establishing, and `vallum status` drifts to `stale`. If
+   tunnels die in the upgrade window and signing identities are involved,
+   this is why.
+2. **Re-distribute public lines.** The same seed now derives a mathematically
+   different Falcon public key, so every signing peer's `vallum1:` line
+   changes at upgrade (KEM and Ed25519/Ed448 legs are unchanged). Collect the
+   new line on each machine with `sudo vallum keys pubkey --private-key
+   /etc/vallum/<name>.key` and update the pinning peer configs — over a
+   verified out-of-band channel, exactly as at initial enrolment. Tooling
+   that auto-accepts new lines would defeat the point of pinning; this is a
+   forced re-pinning event, treat it as one.
+3. **Re-issue identity documents.** Documents signed under the old format do
+   not verify. Re-issue with `vallum identity issue` (or `self-sign`) after
+   the CA itself is upgraded, and update `identity` / `identity_file` peer
+   entries.
+
+Unsigned peers in the same mesh carry on working through the whole window —
+only the signing pairs partition.
+
 ## Roll back
 
 ```sh
