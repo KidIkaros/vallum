@@ -200,9 +200,18 @@ that affirmative answer. Non-interactive phrase pairing refuses by design;
 Reach is direct-only. The rendezvous service is a blind mailbox plus STUN
 mapping server, not a data relay; the mailbox client uses the matching TCP
 port and STUN uses UDP. If no candidate pair validates, pairing fails
-honestly. The v0.4.0 wire format is `VRC3` and does not interoperate
+honestly. The Reach wire format is `VRC3` and does not interoperate
 with `VRC2`: upgrade the rendezvous/server side first, keep a rollback build,
 and treat client rollout as lockstep.
+
+On an internet-facing server, consider `--strict-egress` on the pairing
+command: it drops non-global scopes (RFC1918, CGNAT, link-local, ULA) from
+the *peer's* advertised candidates before any probe destination is derived,
+so an authenticated peer cannot steer even bounded, consent-checked probes
+at your internal address space (protocol ADR-0070). A peer advertising only
+private candidates then pairs into an honest no-direct-path failure instead
+of probing your LAN. Leave the flag off for LAN/mesh pairing — probing
+RFC1918 candidates is exactly what a mesh needs.
 
 ## 5. Manage peers
 

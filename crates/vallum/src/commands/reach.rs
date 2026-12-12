@@ -14,9 +14,9 @@ use clap::{Args, Subcommand, ValueEnum};
 use ipnet::IpNet;
 use vallum_protocol::reach::{
     compile_allowed_ips, derive_auto_slot, derive_phrase_slot, epoch_window, format_dns_txt,
-    generate_phrase, parse_phrase, public_line_fingerprint, verify_public_line, JoinerPayload,
-    OffererPayload, ReachCapability, ReachJoiner, ReachOfferer, ReachOutcome, ReachRole,
-    UnconfirmedReachOutcome,
+    generate_phrase, parse_phrase, public_line_fingerprint, verify_public_line,
+    CandidateEgressPolicy, JoinerPayload, OffererPayload, ReachCapability, ReachJoiner,
+    ReachOfferer, ReachOutcome, ReachRole, UnconfirmedReachOutcome,
 };
 use vallum_protocol::sans_io::crypto::CryptoSuite;
 use vallum_protocol::Suite;
@@ -128,6 +128,12 @@ pub struct ReachArgs {
     /// Disable Tier 1 LAN multicast beacons.
     #[arg(long)]
     pub no_lan: bool,
+
+    /// Probe only plausibly global peer candidates, dropping private/CGNAT/
+    /// link-local/ULA scopes from the peer's advertised set (ADR-0070). The
+    /// internet-facing posture; LAN/mesh pairing should leave this off.
+    #[arg(long)]
+    pub strict_egress: bool,
 
     /// Accept the confirmation spark without prompting. This is an explicit
     /// automation escape hatch; human-driven phrase pairing should compare it.
@@ -417,11 +423,10 @@ fn run_offerer(args: &ReachArgs, allow_insecure_key: bool) -> Result<(), Error> 
     mailbox_put(rv_addr, &slot.slot_id, 3, m3)?;
     let outcome = confirm_reach_outcome(unconfirmed, args.auto, args.yes, args.confirm_stdin)?;
 
+    let egress_filtered = filter_peer_egress(args.strict_egress, &outcome.peer_candidates);
     let peer_punch_candidates = match server_config_opt.as_ref() {
-        Some((_, overlay_networks)) => {
-            filter_overlay_candidates(outcome.peer_candidates.clone(), overlay_networks)
-        }
-        None => outcome.peer_candidates.clone(),
+        Some((_, overlay_networks)) => filter_overlay_candidates(egress_filtered, overlay_networks),
+        None => egress_filtered,
     };
     let direct_timeout = DIRECT_PATH_TIMEOUT.min(timeout);
     say!(
@@ -593,6 +598,7 @@ fn run_joiner(
         "Validating the direct path (up to {}s)...",
         direct_timeout.as_secs()
     );
+    let peer_punch_candidates = filter_peer_egress(args.strict_egress, &outcome.peer_candidates);
     let path = establish_path(
         &sock,
         &suite,
@@ -601,7 +607,7 @@ fn run_joiner(
             path_key: &outcome.path_key,
             role: ReachRole::Joiner,
             local_candidates: &my_candidates,
-            peer_candidates: &outcome.peer_candidates,
+            peer_candidates: &peer_punch_candidates,
             direct_timeout,
         },
     )?;
@@ -894,6 +900,35 @@ fn filter_overlay_candidates(
         .collect()
 }
 
+/// Apply the ADR-0070 egress scope policy to the peer's advertised set.
+///
+/// The policy governs which peer candidates this host is willing to probe;
+/// our own candidates are self-configured and never filtered, exactly as in
+/// the upstream reference host. Default is `Allow` — Vallum is a LAN/mesh
+/// tunnel first — and `--strict-egress` is the internet-facing posture.
+/// Filtering to empty is honest: the checklist then finds no compatible pair
+/// and the pairing fails explicitly rather than probing internal space.
+fn filter_peer_egress(
+    strict: bool,
+    candidates: &[vallum_protocol::reach::ReachCandidate],
+) -> Vec<vallum_protocol::reach::ReachCandidate> {
+    if !strict {
+        return candidates.to_vec();
+    }
+    let filtered = CandidateEgressPolicy::GlobalOnly.filter(candidates);
+    let dropped = candidates.len() - filtered.len();
+    if dropped > 0 {
+        say!(
+            "strict egress: dropped {dropped} non-global peer candidate(s); {} probeable",
+            filtered.len()
+        );
+    }
+    if filtered.is_empty() && !candidates.is_empty() {
+        say!("strict egress dropped every peer candidate; no direct path is possible");
+    }
+    filtered
+}
+
 fn ensure_parent_dir(path: &Path, action: &'static str) -> Result<(), Error> {
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
@@ -1178,6 +1213,29 @@ mod tests {
             std::slice::from_ref(&overlay),
         );
         assert_eq!(filtered, vec![public, lan]);
+    }
+
+    #[test]
+    fn strict_egress_drops_non_global_peer_candidates_and_allow_keeps_them() {
+        use vallum_protocol::reach::ReachCandidate;
+        let public = ReachCandidate::host("107.175.238.82:51820".parse().unwrap());
+        let lan = ReachCandidate::host("192.168.1.10:51820".parse().unwrap());
+        let cgnat = ReachCandidate::host("100.64.0.1:51820".parse().unwrap());
+        let ula = ReachCandidate::host("[fd00::1]:51820".parse().unwrap());
+        let advertised = vec![public, lan, cgnat, ula];
+
+        // Default posture: the LAN/mesh case probes everything shape-valid.
+        assert_eq!(filter_peer_egress(false, &advertised), advertised);
+
+        // Internet-facing posture: only the plausibly global candidate stays
+        // probeable — the peer keeps the rest of its advertisement, we simply
+        // never steer probes at it.
+        assert_eq!(filter_peer_egress(true, &advertised), vec![public]);
+
+        // A purely private advertisement filters honestly to empty; the
+        // checklist then reports no direct path instead of probing internal
+        // address space.
+        assert!(filter_peer_egress(true, &[lan, cgnat, ula]).is_empty());
     }
 
     #[test]
