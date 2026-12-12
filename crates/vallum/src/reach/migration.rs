@@ -696,12 +696,16 @@ mod tests {
 
     #[test]
     fn the_validation_budget_reanchors_at_each_tunnel_epoch() {
-        // Issue #57: the validator scopes its budget to one selected-path
-        // session, and the composition's sessions are tunnel epochs — before
-        // the rebuild-at-epoch rule, eight lifetime validations exhausted
-        // roaming for the whole daemon run, silently. Here eight validations
-        // burn the budget inside one epoch, the ninth is refused with an
-        // operator-visible signal, and the next epoch must restore roaming.
+        // Issue #57, restated for the vallum-protocol v0.5 burst semantics:
+        // `validation_attempts` is now scoped to the burst since the last
+        // successful commit, so successful roams reset it and can never
+        // exhaust the budget — the only remaining exhaustion shape is
+        // consecutive *unanswered* validations. What the composition must
+        // still guarantee: exhaustion is operator-visible (the
+        // budget_exhausted signal, once per session) and the rebuild at the
+        // next tunnel epoch restores roaming. Here eight unanswered
+        // validations burn the burst inside one epoch, the ninth trigger is
+        // refused with the signal, and epoch 1 must validate again.
         let key = [42u8; 32];
         let dir = tempdir("reanchor");
         let server_state = dir.join("server.reach-state");
@@ -717,21 +721,29 @@ mod tests {
         server.track(LINE, laptop_old, 0);
 
         let now = 1_000u64;
-        let mut committed = laptop_old;
-        // Eight validations inside epoch 0, each roaming to a fresh tuple.
+        let committed = laptop_old;
+        // Eight validations inside epoch 0, each toward a fresh tuple, none
+        // answered: the trigger fires, the challenge goes out, and the poll
+        // five seconds later expires it (the timeout is four). Successful
+        // migrations would reset the burst — these never commit, so the
+        // count climbs.
         for round in 0..8u16 {
             let candidate: SocketAddr = format!("203.0.113.9:{}", 51000 + round).parse().unwrap();
-            let done = validate_once(
-                &mut server,
-                &mut laptop,
-                server_addr,
-                committed,
-                candidate,
-                0,
-                now + u64::from(round) * 10_000,
+            let t = now + u64::from(round) * 10_000;
+            let mut rng = OsRng;
+            let output = server
+                .observe(LINE, committed, 0, candidate, 200, &mut rng, t)
+                .expect("state exists");
+            assert_eq!(
+                output.probes.len(),
+                1,
+                "validation {round} must start — the burst is not yet spent"
             );
-            assert_eq!(done.validated.len(), 1, "validation {round} must succeed");
-            committed = candidate;
+            let expired = server.poll(t + 5_000);
+            assert!(
+                expired.validated.is_empty(),
+                "an unanswered validation must not commit"
+            );
         }
         let inspection = server.inspect(LINE, now).expect("a driver exists");
         assert_eq!(inspection.validation_attempts, 8);

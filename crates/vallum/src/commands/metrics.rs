@@ -553,10 +553,11 @@ fn render(response: &Response, prefix: &str, now: u64) -> String {
         ),
         (
             "peer_migration_validation_attempts",
-            "Validations started in the peer's current tunnel session; re-anchors \
-             to zero at every rekey. Sustained growth within one session is \
-             attack-shaped or pathological — routine roaming never approaches \
-             the maximum.",
+            "Validation transactions started since the peer's last successful \
+             migration commit (a success resets the count; it also re-anchors \
+             at every rekey). Routine roaming never grows this series — every \
+             successful roam zeroes it — so sustained growth means validations \
+             are failing: attack-shaped or pathological.",
             uapi::field::VALLUM_MIGRATION_VALIDATION_ATTEMPTS,
         ),
         (
