@@ -10,13 +10,14 @@
 # one dependency where a duplicate would be genuinely dangerous - the SDK
 # itself - unenforced, and unenforced is where the one-way door sits:
 #
-#   * The registry carries only 0.7.2; 0.7.3 and 0.7.4 exist only as git
-#     tags. Moving a tree between them is a SOURCE swap, not a version bump.
-#   * Vallum cannot move backwards at all: the adapter calls
-#     `MlKem768Kem::encapsulate_deterministic`, which does not exist in
-#     v0.7.2, so the adapter would not compile.
-#   * So a second, registry copy of the SDK is the only way two versions could
-#     ever coexist - and it would compile, and cargo-deny would only warn.
+#   * The SDK is pinned to an exact git tag, never a registry version. Moving
+#     a tree between pins is a SOURCE swap, not a version bump. (Written when
+#     the registry carried only 0.7.2; the pin has since moved through many
+#     tags - v0.19.0 at the v1.16 protocol bump - and the argument has only
+#     gotten stronger.)
+#   * Vallum cannot move backwards at all: the adapter uses APIs the older
+#     copies lack, so a silent downgrade would not compile - but a second,
+#     NEWER copy coexistence compiles fine, and cargo-deny would only warn.
 #
 # One entry means one SDK in the binary. It is three lines of arithmetic over
 # the lockfile, and it is the difference between "the pinning policy" and the
@@ -45,7 +46,7 @@ case "$source_line" in
     *)
         echo "origin-crypto-sdk does not come from the pinned git source:" >&2
         echo "  ${source_line:-<no source line>}" >&2
-        echo "A registry copy is 0.7.2, which the adapter cannot compile against." >&2
+        echo "The pin exists so the binary's only crypto comes from one reviewed source." >&2
         exit 1
         ;;
 esac
