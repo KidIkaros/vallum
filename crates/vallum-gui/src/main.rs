@@ -593,9 +593,17 @@ mod transport_parity_tests {
     /// `generate_handler!` list above, kept identical by review.
     /// A console pointed at a (fake) socket: past the socket gate, so each
     /// arm fails on its arguments instead — which still proves the arm ran.
+    /// The path is unique per test process on purpose: nothing ever listens
+    /// here, but a hardcoded path shared across test binaries means a stray
+    /// process binding it — an orphaned listener from a killed run is the
+    /// realistic case — turns an instant connect-refused into a hang for
+    /// every concurrent suite. Uniqueness removes the interference class.
     fn console_with_socket() -> Arc<Console> {
         let console = Arc::new(Console::new());
-        select_path(&console, "/tmp/vallum-parity-test.sock".to_owned());
+        select_path(
+            &console,
+            format!("/tmp/vallum-parity-test-{}.sock", std::process::id()),
+        );
         console
     }
 

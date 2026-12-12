@@ -1692,7 +1692,7 @@ fn sync_stale_cached() -> Option<bool> {
                 return Some(stale);
             }
         }
-        let result = crate::run_ops_with_stdin(&["sync", "--check"], None)
+        let result = crate::run_ops_read(&["sync", "--check"])
             .ok()
             .map(|text| text.contains("stale files found"));
         if let Some(stale) = result {
@@ -1700,7 +1700,7 @@ fn sync_stale_cached() -> Option<bool> {
         }
         result
     } else {
-        crate::run_ops_with_stdin(&["sync", "--check"], None)
+        crate::run_ops_read(&["sync", "--check"])
             .ok()
             .map(|text| text.contains("stale files found"))
     }
@@ -1723,7 +1723,7 @@ pub fn sync_host() -> Result<Done, String> {
 /// `vallum-ops sync --check` on demand — the "check for updates" button, not
 /// the cached value the suggestion strip uses.
 pub fn sync_check() -> Result<Done, String> {
-    let text = crate::run_ops_with_stdin(&["sync", "--check"], None)?;
+    let text = crate::run_ops_read(&["sync", "--check"])?;
     Ok(Done::message(vallum::host::probes::sync_verdict(&text)))
 }
 

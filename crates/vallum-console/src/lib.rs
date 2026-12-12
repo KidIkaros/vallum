@@ -279,18 +279,18 @@ pub fn service_targets() -> Vec<ServiceTarget> {
     // list-units omits stopped, disabled instances after a reboot. Ask the
     // narrow installer helper for *names only*; older installs fall back to
     // systemd discovery until the helper is updated.
-    let installed_configs: Option<Vec<String>> = std::process::Command::new("sudo")
-        .args(["-n", "/usr/local/sbin/vallum-ops", "list"])
-        .output()
-        .ok()
-        .filter(|output| output.status.success())
-        .map(|output| {
-            String::from_utf8_lossy(&output.stdout)
-                .lines()
-                .map(|line| line.trim().to_owned())
-                .filter(|line| !line.is_empty())
-                .collect()
-        });
+    let installed_configs: Option<Vec<String>> = vallum::host::probes::bounded_output(
+        std::process::Command::new("sudo").args(["-n", "/usr/local/sbin/vallum-ops", "list"]),
+        std::time::Duration::from_secs(10),
+    )
+    .filter(|output| output.status.success())
+    .map(|output| {
+        String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .map(|line| line.trim().to_owned())
+            .filter(|line| !line.is_empty())
+            .collect()
+    });
     if let Some(configs) = &installed_configs {
         for name in configs {
             if valid_target_name(name) && !systemd_units.iter().any(|(unit, _)| unit == name) {
@@ -1241,6 +1241,24 @@ fn sudo_may_succeed_via_pkexec(output: &str) -> bool {
 /// Run a privileged `vallum-ops` subcommand (with optional stdin payload),
 /// trying direct execution when root, `sudo -n`, and `pkexec`.
 pub fn run_ops_with_stdin(ops_args: &[&str], stdin_data: Option<&str>) -> Result<String, String> {
+    run_ops_inner(ops_args, stdin_data, None)
+}
+
+/// A read-only ops query with a hard deadline. Mutations wait as long as the
+/// privilege helper waits — a false timeout on a write that completes behind
+/// the operator's back is worse than the wait — but a *query* that cannot
+/// answer is a wedge, not a result: the console above it degrades to "cannot
+/// say", which is the honest answer on a sick host.
+pub(crate) fn run_ops_read(ops_args: &[&str]) -> Result<String, String> {
+    const OPS_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+    run_ops_inner(ops_args, None, Some(OPS_READ_TIMEOUT))
+}
+
+fn run_ops_inner(
+    ops_args: &[&str],
+    stdin_data: Option<&str>,
+    timeout: Option<std::time::Duration>,
+) -> Result<String, String> {
     use std::io::Write;
     use std::process::{Command, Stdio};
 
@@ -1264,18 +1282,29 @@ pub fn run_ops_with_stdin(ops_args: &[&str], stdin_data: Option<&str>) -> Result
         cmd.args(&args)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        if stdin_data.is_some() {
-            cmd.stdin(Stdio::piped());
-        }
-        let Ok(mut child) = cmd.spawn() else {
-            continue;
-        };
-        if let Some(input) = stdin_data {
-            if let Some(mut child_stdin) = child.stdin.take() {
-                let _ = writeln!(child_stdin, "{input}");
+        let output = if let (Some(deadline), None) = (timeout, stdin_data) {
+            // Bounded read-only path. stdin is null inside the helper: a
+            // privilege helper must never inherit the console's input stream,
+            // where it can block on a pipe that never closes.
+            vallum::host::probes::bounded_output(&mut cmd, deadline)
+        } else {
+            if stdin_data.is_some() {
+                cmd.stdin(Stdio::piped());
+            } else {
+                // No payload still means null stdin, never inheritance.
+                cmd.stdin(Stdio::null());
             }
-        }
-        if let Ok(output) = child.wait_with_output() {
+            let Ok(mut child) = cmd.spawn() else {
+                continue;
+            };
+            if let Some(input) = stdin_data {
+                if let Some(mut child_stdin) = child.stdin.take() {
+                    let _ = writeln!(child_stdin, "{input}");
+                }
+            }
+            child.wait_with_output().ok()
+        };
+        if let Some(output) = output {
             let combined = format!(
                 "{}\n{}",
                 String::from_utf8_lossy(&output.stdout),
