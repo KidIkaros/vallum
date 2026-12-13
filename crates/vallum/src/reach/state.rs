@@ -14,6 +14,7 @@
 //! peer table already knows; the human fingerprint is deliberately not the
 //! key, because six bytes are a comparison surface, not an index.
 
+use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
@@ -28,7 +29,7 @@ use crate::Error;
 pub const STATE_SCHEMA: u32 = 1;
 
 /// One pairing's worth of migration state.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct ReachPeerState {
     /// The peer's exact public line (`vallum1:…`) — the lookup key.
     pub line: String,
@@ -36,6 +37,16 @@ pub struct ReachPeerState {
     pub role: String,
     /// The shared path key as 64 lower-case hex characters.
     pub path_key: String,
+}
+
+impl std::fmt::Debug for ReachPeerState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ReachPeerState")
+            .field("line", &self.line)
+            .field("role", &self.role)
+            .field("path_key", &"[REDACTED]")
+            .finish()
+    }
 }
 
 /// The whole state file.
@@ -104,12 +115,24 @@ fn hex_decode(text: &str) -> Result<[u8; 32], Error> {
     Ok(out)
 }
 
-fn load_file(path: &Path) -> Result<ReachStateFile, Error> {
-    let text = std::fs::read_to_string(path).map_err(|source| Error::IoPath {
-        action: "read",
-        path: path.to_path_buf(),
-        source,
-    })?;
+fn load_file_optional(path: &Path) -> Result<Option<ReachStateFile>, Error> {
+    // Check existence with `statx` before calling `openat`: `openat` is
+    // forbidden by the daemon's seccomp profile, so an absent companion file
+    // must not issue an `openat` after startup.
+    if !path.exists() {
+        return Ok(None);
+    }
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(source) if source.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(source) => {
+            return Err(Error::IoPath {
+                action: "read",
+                path: path.to_path_buf(),
+                source,
+            });
+        }
+    };
     let file: ReachStateFile = toml::from_str(&text)
         .map_err(|e| Error::Usage(format!("reach state {} is malformed: {e}", path.display())))?;
     if file.schema > STATE_SCHEMA {
@@ -119,17 +142,25 @@ fn load_file(path: &Path) -> Result<ReachStateFile, Error> {
             file.schema
         )));
     }
-    Ok(file)
+    Ok(Some(file))
+}
+
+fn load_file(path: &Path) -> Result<ReachStateFile, Error> {
+    load_file_optional(path)?.ok_or_else(|| Error::IoPath {
+        action: "read",
+        path: path.to_path_buf(),
+        source: std::io::Error::new(std::io::ErrorKind::NotFound, "reach state file not found"),
+    })
 }
 
 /// Load the state entry for one peer, or `None` when the file or the entry
-/// does not exist. A malformed file is an error, not an absence: silently
-/// treating corruption as "no roaming for you" would hide a real fault.
+/// does not exist. A malformed or unreadable file is an error, not an absence:
+/// silently treating corruption or `EPERM` as "no roaming for you" would hide
+/// a real fault.
 pub fn lookup(path: &Path, peer_line: &str) -> Result<Option<(ReachRole, [u8; 32])>, Error> {
-    if !path.exists() {
+    let Some(file) = load_file_optional(path)? else {
         return Ok(None);
-    }
-    let file = load_file(path)?;
+    };
     for entry in &file.peers {
         if entry.line.trim() == peer_line.trim() {
             let role = parse_role(&entry.role)?;
@@ -138,6 +169,23 @@ pub fn lookup(path: &Path, peer_line: &str) -> Result<Option<(ReachRole, [u8; 32
         }
     }
     Ok(None)
+}
+
+/// Load every peer's migration state up front, or an empty map when the file
+/// does not exist. The daemon calls this before dropping privileges and
+/// installing the seccomp filter (which forbids `openat`), so reach-paired
+/// roaming stays available once the sandbox closes the filesystem.
+pub fn load_all(path: &Path) -> Result<HashMap<String, (ReachRole, [u8; 32])>, Error> {
+    let Some(file) = load_file_optional(path)? else {
+        return Ok(HashMap::new());
+    };
+    let mut out = HashMap::with_capacity(file.peers.len());
+    for entry in &file.peers {
+        let role = parse_role(&entry.role)?;
+        let key = hex_decode(&entry.path_key)?;
+        out.insert(entry.line.trim().to_owned(), (role, key));
+    }
+    Ok(out)
 }
 
 /// Insert or replace the entry for `peer_line`, preserving every other peer.
@@ -324,5 +372,26 @@ mod tests {
         assert!(!path.exists(), "the empty shell is removed");
         remove(&path, LINE_A).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn debug_formatting_redacts_the_path_key() {
+        let secret = "deadbeef".repeat(8);
+        let entry = ReachPeerState {
+            line: LINE_A.to_owned(),
+            role: "offerer".to_owned(),
+            path_key: secret.clone(),
+        };
+        let entry_dbg = format!("{entry:?}");
+        assert!(entry_dbg.contains("[REDACTED]"), "{entry_dbg}");
+        assert!(!entry_dbg.contains("deadbeef"), "{entry_dbg}");
+
+        let file = ReachStateFile {
+            schema: STATE_SCHEMA,
+            peers: vec![entry],
+        };
+        let file_dbg = format!("{file:?}");
+        assert!(file_dbg.contains("[REDACTED]"), "{file_dbg}");
+        assert!(!file_dbg.contains(&secret), "{file_dbg}");
     }
 }

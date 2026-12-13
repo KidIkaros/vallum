@@ -33,6 +33,10 @@ use crate::reach::state;
 /// One tracked peer's driver and the bookkeeping that decides when the
 /// validator inside it must be rebuilt.
 struct DriverEntry {
+    /// This host's pairing role (`Offerer` / `Joiner`) — kept beside the key
+    /// so an epoch-boundary rebuild can re-anchor in memory even when the
+    /// state file is no longer readable (for example, under `seccomp`).
+    role: ReachRole,
     /// The pairing path key the driver was built on — re-pairing replaces it,
     /// and a driver answering with the old key proves nothing to the new peer.
     path_key: [u8; 32],
@@ -148,6 +152,13 @@ pub struct MigrationComposition {
     /// reader will report exact destinations and this translation must be
     /// revisited with it.
     wire_local: SocketAddr,
+    /// Peer state preloaded before privilege drop / seccomp install. Used when
+    /// `disk_lookup` is disabled (sandboxed daemon, where `openat` is
+    /// forbidden) or as a fallback whenever `state_path` cannot be opened.
+    preloaded: HashMap<String, (ReachRole, [u8; 32])>,
+    /// Whether runtime lookups may touch `state_path` on disk. Disabled once
+    /// the daemon installs seccomp so no post-sandbox `openat` is ever issued.
+    disk_lookup: bool,
     drivers: HashMap<String, DriverEntry>,
 }
 
@@ -156,6 +167,7 @@ impl std::fmt::Debug for MigrationComposition {
         f.debug_struct("MigrationComposition")
             .field("state_path", &self.state_path)
             .field("local_hint", &self.local_hint)
+            .field("preloaded", &self.preloaded.len())
             .field("drivers", &self.drivers.len())
             .finish()
     }
@@ -176,8 +188,25 @@ impl MigrationComposition {
             state_path,
             local_hint,
             wire_local,
+            preloaded: HashMap::new(),
+            disk_lookup: true,
             drivers: HashMap::new(),
         }
+    }
+
+    /// Seed the composition with reach state loaded before the sandbox closed
+    /// `openat`. When `disk_lookup` is `false` (a sandboxed daemon), lookups
+    /// stay strictly in memory and never issue `openat`; when `true`, live disk
+    /// lookups still win so re-pairing takes effect without restart.
+    #[must_use]
+    pub fn with_preloaded(
+        mut self,
+        preloaded: HashMap<String, (ReachRole, [u8; 32])>,
+        disk_lookup: bool,
+    ) -> Self {
+        self.preloaded = preloaded;
+        self.disk_lookup = disk_lookup;
+        self
     }
 
     /// Cheap wire-format gate: is this datagram a `VRP2` probe at all?
@@ -205,6 +234,7 @@ impl MigrationComposition {
     /// Drop a peer's driver — enrolment removal's counterpart in the run loop.
     pub fn forget(&mut self, peer_line: &str) {
         self.drivers.remove(peer_line);
+        self.preloaded.remove(peer_line.trim());
     }
 
     /// Drop every driver whose peer line is not in `configured`.
@@ -218,6 +248,64 @@ impl MigrationComposition {
     pub fn retain(&mut self, configured: &std::collections::HashSet<String>) {
         self.drivers
             .retain(|line, _| configured.contains(line.as_str()));
+        self.preloaded
+            .retain(|line, _| configured.contains(line.as_str()));
+    }
+
+    fn lookup_state(&self, peer_line: &str) -> Option<(ReachRole, [u8; 32])> {
+        if !self.disk_lookup {
+            return self.preloaded.get(peer_line.trim()).copied();
+        }
+        match state::lookup(&self.state_path, peer_line) {
+            Ok(Some(found)) => Some(found),
+            Ok(None) => None,
+            Err(_) => self.preloaded.get(peer_line.trim()).copied(),
+        }
+    }
+
+    fn insert_driver(
+        &mut self,
+        peer_line: &str,
+        role: ReachRole,
+        path_key: [u8; 32],
+        committed_remote: SocketAddr,
+        epoch: u64,
+    ) -> Option<&mut MigrationProbeDriver<'static>> {
+        let (offerer, joiner) = match role {
+            ReachRole::Offerer => (self.local_hint, committed_remote),
+            ReachRole::Joiner => (committed_remote, self.local_hint),
+        };
+        // The validator's path epoch is seeded with the tunnel session
+        // epoch rather than zero. This is not a strict uniqueness
+        // guarantee — a validator's internal epoch can advance past the
+        // next tunnel epoch within one session — but exact-path confusion
+        // across sessions additionally requires a transaction collision,
+        // challenges are opaque to the echoer, and the worst outcome is
+        // validating a tuple the peer demonstrably emits from. Seeding
+        // makes the common case distinct for free.
+        let validator = MigrationValidator::with_config(
+            self.suite,
+            role,
+            offerer,
+            joiner,
+            epoch,
+            MigrationConfig::default(),
+        )
+        .ok()?;
+        let driver = MigrationProbeDriver::new(self.suite, SharedSecret::new(path_key), validator);
+        self.drivers.insert(
+            peer_line.to_owned(),
+            DriverEntry {
+                role,
+                path_key,
+                epoch,
+                driver,
+                exhaustion_signalled: false,
+            },
+        );
+        self.drivers
+            .get_mut(peer_line)
+            .map(|entry| &mut entry.driver)
     }
 
     /// Instantiate a peer's driver before it is needed, if state exists.
@@ -242,35 +330,35 @@ impl MigrationComposition {
     /// or the next trigger restarts validation within seconds.
     pub fn track(&mut self, peer_line: &str, committed_remote: SocketAddr, epoch: u64) {
         if let Some(entry) = self.drivers.get(peer_line) {
-            let refreshed = state::lookup(&self.state_path, peer_line)
-                .ok()
-                .flatten()
-                .map(|(_, key)| key);
-            let key_changed = matches!(refreshed, Some(key) if key != entry.path_key);
+            let cached_role = entry.role;
+            let cached_key = entry.path_key;
+            let cached_epoch = entry.epoch;
+            let (next_role, next_key) = self
+                .lookup_state(peer_line)
+                .unwrap_or((cached_role, cached_key));
+            let material_changed = next_role != cached_role || next_key != cached_key;
             // Re-pairing rebuilds mid-session — the old driver answers with a
             // key the re-paired peer cannot prove. A new tunnel epoch rebuilds
-            // with the same key — the session the budget belonged to is over.
-            if !key_changed && epoch == entry.epoch {
-                return;
-            }
-            if refreshed.is_none() && !key_changed {
+            // even when the state file is unreachable (seccomp or deletion) —
+            // returning early here would keep the previous session's exhausted
+            // validator alive and silently revive issue #57.
+            if !material_changed && epoch == cached_epoch {
                 return;
             }
             self.drivers.remove(peer_line);
+            let _ = self.insert_driver(peer_line, next_role, next_key, committed_remote, epoch);
+            return;
         }
         let _ = self.driver_for(peer_line, committed_remote, epoch);
     }
 
     /// Whether roaming machinery exists for this peer: a live driver, or state
-    /// on disk a driver can be built from.
+    /// on disk (or preloaded) a driver can be built from.
     pub fn support(&mut self, peer_line: &str) -> PeerMigrationSupport {
-        if self.drivers.contains_key(peer_line) {
+        if self.drivers.contains_key(peer_line) || self.lookup_state(peer_line).is_some() {
             return PeerMigrationSupport::Supported;
         }
-        match state::lookup(&self.state_path, peer_line) {
-            Ok(Some(_)) => PeerMigrationSupport::Supported,
-            _ => PeerMigrationSupport::NoState,
-        }
+        PeerMigrationSupport::NoState
     }
 
     fn driver_for(
@@ -280,39 +368,8 @@ impl MigrationComposition {
         epoch: u64,
     ) -> Option<&mut MigrationProbeDriver<'static>> {
         if !self.drivers.contains_key(peer_line) {
-            let (role, path_key) = state::lookup(&self.state_path, peer_line).ok()??;
-            let (offerer, joiner) = match role {
-                ReachRole::Offerer => (self.local_hint, committed_remote),
-                ReachRole::Joiner => (committed_remote, self.local_hint),
-            };
-            // The validator's path epoch is seeded with the tunnel session
-            // epoch rather than zero. This is not a strict uniqueness
-            // guarantee — a validator's internal epoch can advance past the
-            // next tunnel epoch within one session — but exact-path confusion
-            // across sessions additionally requires a transaction collision,
-            // challenges are opaque to the echoer, and the worst outcome is
-            // validating a tuple the peer demonstrably emits from. Seeding
-            // makes the common case distinct for free.
-            let validator = MigrationValidator::with_config(
-                self.suite,
-                role,
-                offerer,
-                joiner,
-                epoch,
-                MigrationConfig::default(),
-            )
-            .ok()?;
-            let driver =
-                MigrationProbeDriver::new(self.suite, SharedSecret::new(path_key), validator);
-            self.drivers.insert(
-                peer_line.to_owned(),
-                DriverEntry {
-                    path_key,
-                    epoch,
-                    driver,
-                    exhaustion_signalled: false,
-                },
-            );
+            let (role, path_key) = self.lookup_state(peer_line)?;
+            return self.insert_driver(peer_line, role, path_key, committed_remote, epoch);
         }
         self.drivers
             .get_mut(peer_line)
@@ -902,6 +959,112 @@ mod tests {
             1,
             "same-epoch track must not abandon the outstanding validation"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn epoch_rebuild_succeeds_even_when_state_file_is_unreachable() {
+        // Under seccomp (`openat` -> EPERM) or after state-file deletion, an
+        // epoch boundary must still rebuild the validator from its in-memory
+        // `(role, path_key)` so the per-session budget resets (#57).
+        let key = [42u8; 32];
+        let dir = tempdir("unreachable-rebuild");
+        let server_state = dir.join("server.reach-state");
+        state::upsert(&server_state, LINE, ReachRole::Offerer, &key).unwrap();
+        let laptop_state = dir.join("laptop.reach-state");
+        state::upsert(&laptop_state, LINE, ReachRole::Joiner, &key).unwrap();
+        let (server_addr, laptop_old, laptop_new) = addresses();
+
+        let mut server =
+            MigrationComposition::new(suite(), server_state.clone(), server_addr, server_addr);
+        let mut laptop = MigrationComposition::new(suite(), laptop_state, server_addr, laptop_old);
+        laptop.set_local_hint(laptop_old);
+        laptop.track(LINE, server_addr, 0);
+        server.track(LINE, laptop_old, 0);
+
+        let now = 1_000u64;
+        let mut rng = OsRng;
+        // Start one unanswered validation so the session budget is non-zero
+        // (under v0.5 burst semantics, only unanswered attempts accumulate).
+        let out = server
+            .observe(LINE, laptop_old, 0, laptop_new, 200, &mut rng, now)
+            .unwrap();
+        assert_eq!(out.probes.len(), 1);
+        let _ = server.poll(now + 10_000);
+        assert_eq!(
+            server
+                .inspect(LINE, now + 10_000)
+                .unwrap()
+                .validation_attempts,
+            1
+        );
+
+        // Remove the state file before the rekey — disk lookup can no longer
+        // succeed, yet epoch 1 must still rebuild from in-memory `(role, key)`,
+        // reset the budget, and validate a new roam end-to-end.
+        std::fs::remove_file(&server_state).unwrap();
+        server.track(LINE, laptop_old, 1);
+        assert_eq!(
+            server
+                .inspect(LINE, now + 10_000)
+                .unwrap()
+                .validation_attempts,
+            0,
+            "epoch boundary must reset the validator even when the state file is gone"
+        );
+        laptop.track(LINE, server_addr, 1);
+        let done = validate_once(
+            &mut server,
+            &mut laptop,
+            server_addr,
+            laptop_old,
+            laptop_new,
+            1,
+            now + 20_000,
+        );
+        assert_eq!(
+            done.validated.len(),
+            1,
+            "the in-memory rebuilt driver must still validate with its preserved key"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn preloaded_state_serves_sandboxed_daemons_when_disk_lookup_errors() {
+        let key = [7u8; 32];
+        let dir = tempdir("preloaded");
+        let (server_addr, laptop_old, _) = addresses();
+        let mut preloaded = HashMap::new();
+        preloaded.insert(LINE.to_owned(), (ReachRole::Offerer, key));
+
+        // With `disk_lookup = false` (the sandboxed daemon mode), lookups stay
+        // purely in memory without touching the filesystem at all.
+        let mut sandboxed = MigrationComposition::new(
+            suite(),
+            dir.join("never-opened.reach-state"),
+            server_addr,
+            server_addr,
+        )
+        .with_preloaded(preloaded.clone(), false);
+        assert_eq!(sandboxed.support(LINE), PeerMigrationSupport::Supported);
+        sandboxed.track(LINE, laptop_old, 0);
+        assert!(sandboxed.inspect(LINE, 1_000).is_some());
+
+        // Passing a directory path with `disk_lookup = true` forces
+        // `read_to_string` to return an I/O error (EISDIR), exercising the
+        // error fallback path too.
+        let mut server = MigrationComposition::new(suite(), dir.clone(), server_addr, server_addr)
+            .with_preloaded(preloaded, true);
+        assert_eq!(server.support(LINE), PeerMigrationSupport::Supported);
+        server.track(LINE, laptop_old, 0);
+        assert!(server.inspect(LINE, 1_000).is_some());
+
+        // Peer removal must drop preloaded material too (#60).
+        server.retain(&std::collections::HashSet::new());
+        assert_eq!(server.support(LINE), PeerMigrationSupport::NoState);
+        sandboxed.retain(&std::collections::HashSet::new());
+        assert_eq!(sandboxed.support(LINE), PeerMigrationSupport::NoState);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

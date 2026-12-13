@@ -197,6 +197,23 @@ pub fn run(args: &RunArgs, allow_insecure_key: bool) -> Result<(), Error> {
             .map(|g| g.gid.as_raw()),
     );
 
+    // Preload reach migration state before binding and before dropping
+    // privileges / installing seccomp (which forbids `openat`). Once the
+    // sandbox closes the filesystem, `MigrationComposition` falls back to this
+    // snapshot whenever disk lookup returns `EPERM`/`EACCES`.
+    let reach_state_path = crate::reach::state::path_for_config(&args.config);
+    let reach_state_preloaded = match crate::reach::state::load_all(&reach_state_path) {
+        Ok(map) => map,
+        Err(error) => {
+            log_warn!(
+                log,
+                "could not preload reach migration state from {}: {error}",
+                reach_state_path.display()
+            );
+            std::collections::HashMap::new()
+        }
+    };
+
     let socket = net::bind_with_transport_options(
         resolved.carrier,
         resolved.listen,
@@ -268,10 +285,11 @@ pub fn run(args: &RunArgs, allow_insecure_key: bool) -> Result<(), Error> {
                 Box::leak(Box::new(concrete_suite));
             let mut composition = crate::reach::migration::MigrationComposition::new(
                 leaked,
-                crate::reach::state::path_for_config(&args.config),
+                reach_state_path,
                 hint,
                 bound,
-            );
+            )
+            .with_preloaded(reach_state_preloaded, resolved.privileges.is_none());
             // Peers configured at startup with an endpoint can be tracked
             // immediately — the echo path then exists before anything roams.
             for (_, peer_config) in device.peers() {
