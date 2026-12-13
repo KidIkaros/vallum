@@ -284,13 +284,113 @@ pub struct UdpTransport {
 // never worse than the behaviour this replaces.
 
 /// The request's own destination address, byte-exact as the kernel reported
-/// it — the same shape enrolment keeps, so no address-family translation is
-/// ever trusted.
+/// it — shared between the UDP carrier (#70) and the enrolment responder (#68)
+/// so no address-family translation is ever trusted.
 #[cfg(target_os = "linux")]
 #[derive(Clone, Copy, Debug)]
-enum PktInfo {
+pub(crate) enum PktInfo {
     V4(libc::in_pktinfo),
     V6(libc::in6_pktinfo),
+}
+
+#[cfg(not(target_os = "linux"))]
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct PktInfo;
+
+/// Receive one UDP datagram and — on Linux — capture the local destination
+/// address the kernel delivered it to via `IP_PKTINFO` / `IPV6_PKTINFO`.
+pub(crate) fn recv_with_pktinfo(
+    socket: &UdpSocket,
+    buf: &mut [u8],
+) -> io::Result<(usize, SocketAddr, Option<PktInfo>)> {
+    #[cfg(target_os = "linux")]
+    {
+        use nix::sys::socket::{recvmsg, ControlMessageOwned, MsgFlags, SockaddrStorage};
+        use std::io::IoSliceMut;
+        use std::os::unix::io::AsRawFd;
+
+        let mut cmsg_buf = [0u8; 128];
+        let mut iov = [IoSliceMut::new(buf)];
+        let msg = recvmsg::<SockaddrStorage>(
+            socket.as_raw_fd(),
+            &mut iov,
+            Some(&mut cmsg_buf),
+            MsgFlags::empty(),
+        )
+        .map_err(|error| io::Error::from_raw_os_error(error as i32))?;
+        let storage = msg.address.ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "recvmsg carried no peer address",
+            )
+        })?;
+        let source: SocketAddr = if let Some(v4) = storage.as_sockaddr_in() {
+            (*v4).into()
+        } else {
+            let v6: std::net::SocketAddrV6 = (*storage.as_sockaddr_in6().ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "recvmsg carried no inet address",
+                )
+            })?)
+            .into();
+            v6.into()
+        };
+        let mut local = None;
+        if let Ok(cmsgs) = msg.cmsgs() {
+            for cmsg in cmsgs {
+                match cmsg {
+                    ControlMessageOwned::Ipv4PacketInfo(info) => local = Some(PktInfo::V4(info)),
+                    ControlMessageOwned::Ipv6PacketInfo(info) => local = Some(PktInfo::V6(info)),
+                    _ => {}
+                }
+            }
+        }
+        Ok((msg.bytes, source, local))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let (size, source) = socket.recv_from(buf)?;
+        Ok((size, source, None))
+    }
+}
+
+/// Send one UDP datagram claiming `info` as its source address on Linux,
+/// falling back to a plain `send_to` when no packet info was captured or the
+/// kernel refuses to claim that source.
+pub(crate) fn send_with_pktinfo(
+    socket: &UdpSocket,
+    bytes: &[u8],
+    destination: SocketAddr,
+    info: Option<&PktInfo>,
+) -> io::Result<()> {
+    #[cfg(target_os = "linux")]
+    if let Some(info) = info {
+        use nix::sys::socket::{sendmsg, ControlMessage, MsgFlags, SockaddrStorage};
+        use std::io::IoSlice;
+        use std::os::unix::io::AsRawFd;
+
+        let iov = [IoSlice::new(bytes)];
+        let cmsg = match info {
+            PktInfo::V4(v4) => ControlMessage::Ipv4PacketInfo(v4),
+            PktInfo::V6(v6) => ControlMessage::Ipv6PacketInfo(v6),
+        };
+        let storage = SockaddrStorage::from(destination);
+        if sendmsg(
+            socket.as_raw_fd(),
+            &iov,
+            &[cmsg],
+            MsgFlags::empty(),
+            Some(&storage),
+        )
+        .is_ok()
+        {
+            return Ok(());
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = info;
+    socket.send_to(bytes, destination).map(|_| ())
 }
 
 /// How long an echo entry lives without the peer writing again. Active peers
@@ -391,58 +491,14 @@ impl UdpTransport {
     /// timeout the reader loop idles on, the source address shape — is
     /// exactly what a plain `recv_from` reported.
     fn recv_recording(&self, buf: &mut [u8]) -> io::Result<(usize, SocketAddr)> {
+        let (size, source, local) = recv_with_pktinfo(&self.socket, buf)?;
         #[cfg(target_os = "linux")]
-        {
-            use nix::sys::socket::{recvmsg, ControlMessageOwned, MsgFlags, SockaddrStorage};
-            use std::io::IoSliceMut;
-            use std::os::unix::io::AsRawFd;
-
-            let mut cmsg_buf = [0u8; 128];
-            let mut iov = [IoSliceMut::new(buf)];
-            let msg = recvmsg::<SockaddrStorage>(
-                self.socket.as_raw_fd(),
-                &mut iov,
-                Some(&mut cmsg_buf),
-                MsgFlags::empty(),
-            )
-            .map_err(|error| io::Error::from_raw_os_error(error as i32))?;
-            let storage = msg.address.ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "recvmsg carried no peer address",
-                )
-            })?;
-            let source: SocketAddr = if let Some(v4) = storage.as_sockaddr_in() {
-                (*v4).into()
-            } else {
-                let v6: std::net::SocketAddrV6 = (*storage.as_sockaddr_in6().ok_or_else(|| {
-                    io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        "recvmsg carried no inet address",
-                    )
-                })?)
-                .into();
-                v6.into()
-            };
-            if let Ok(cmsgs) = msg.cmsgs() {
-                for cmsg in cmsgs {
-                    match cmsg {
-                        ControlMessageOwned::Ipv4PacketInfo(info) => {
-                            self.record_echo(source, PktInfo::V4(info));
-                        }
-                        ControlMessageOwned::Ipv6PacketInfo(info) => {
-                            self.record_echo(source, PktInfo::V6(info));
-                        }
-                        _ => {}
-                    }
-                }
-            }
-            Ok((msg.bytes, source))
+        if let Some(info) = local {
+            self.record_echo(source, info);
         }
         #[cfg(not(target_os = "linux"))]
-        {
-            self.socket.recv_from(buf)
-        }
+        let _ = local;
+        Ok((size, source))
     }
 
     /// Send with the echo source if the kernel honours it — but never let a
@@ -451,28 +507,7 @@ impl UdpTransport {
     /// the same fallback enrolment keeps.
     #[cfg(target_os = "linux")]
     fn send_echo(&self, bytes: &[u8], destination: SocketAddr, info: &PktInfo) -> io::Result<()> {
-        use nix::sys::socket::{sendmsg, ControlMessage, MsgFlags, SockaddrStorage};
-        use std::io::IoSlice;
-        use std::os::unix::io::AsRawFd;
-
-        let iov = [IoSlice::new(bytes)];
-        let cmsg = match info {
-            PktInfo::V4(v4) => ControlMessage::Ipv4PacketInfo(v4),
-            PktInfo::V6(v6) => ControlMessage::Ipv6PacketInfo(v6),
-        };
-        let storage = SockaddrStorage::from(destination);
-        if sendmsg(
-            self.socket.as_raw_fd(),
-            &iov,
-            &[cmsg],
-            MsgFlags::empty(),
-            Some(&storage),
-        )
-        .is_ok()
-        {
-            return Ok(());
-        }
-        self.socket.send_to(bytes, destination).map(|_| ())
+        send_with_pktinfo(&self.socket, bytes, destination, Some(info))
     }
 
     fn is_lwo_peer(&self, destination: SocketAddr) -> bool {

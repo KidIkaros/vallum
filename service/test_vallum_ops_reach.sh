@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: Apache-2.0
 # Pin the vallum-ops reach stdin contract: the dispatcher reads exactly four
 # payload lines (target, role, name, rendezvous) and then execs `vallum reach`
 # with stdin INHERITED — the rest of the pipe (the human's yes/no ceremony

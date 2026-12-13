@@ -1221,9 +1221,8 @@ pub fn serve(config_path: &Path) -> Result<(), Error> {
     }
 
     let mut buf = vec![0u8; MAX_DATAGRAM];
-    let mut cmsg_buf = [0u8; 128];
     loop {
-        let Some((size, source, local_dest)) = recv_with_dest(&socket, &mut buf, &mut cmsg_buf)
+        let Ok((size, source, local_dest)) = crate::net::recv_with_pktinfo(&socket, &mut buf)
         else {
             if let Ok(mut guard) = state.lock() {
                 guard.maybe_rotate();
@@ -1235,102 +1234,8 @@ pub fn serve(config_path: &Path) -> Result<(), Error> {
             .ok()
             .and_then(|mut guard| guard.handle_datagram(source.ip(), &buf[..size]));
         if let Some(datagram) = reply {
-            send_with_source(&socket, &datagram, &source, local_dest.as_ref());
+            let _ = crate::net::send_with_pktinfo(&socket, &datagram, source, local_dest.as_ref());
         }
-    }
-}
-
-/// The request's own destination address, captured with the datagram — the
-/// address the reply must claim as its source, byte-exact as the kernel
-/// reported it so no address-family translation ever has to be trusted.
-#[cfg(target_os = "linux")]
-enum PktInfo {
-    V4(libc::in_pktinfo),
-    V6(libc::in6_pktinfo),
-}
-
-/// `recv_from` plus the packet-info control message. `None` covers both real
-/// errors and the read timeout the loop uses to rotate cookie secrets; the
-/// caller cannot cheaply distinguish and need not.
-#[cfg(target_os = "linux")]
-fn recv_with_dest(
-    socket: &UdpSocket,
-    buf: &mut [u8],
-    cmsg_buf: &mut [u8],
-) -> Option<(usize, std::net::SocketAddr, Option<PktInfo>)> {
-    use nix::sys::socket::{recvmsg, ControlMessageOwned, MsgFlags, SockaddrStorage};
-    use std::io::IoSliceMut;
-    use std::os::unix::io::AsRawFd;
-
-    let mut iov = [IoSliceMut::new(buf)];
-    let msg = recvmsg::<SockaddrStorage>(
-        socket.as_raw_fd(),
-        &mut iov,
-        Some(cmsg_buf),
-        MsgFlags::empty(),
-    )
-    .ok()?;
-    let storage = msg.address?;
-    let source: std::net::SocketAddr = if let Some(v4) = storage.as_sockaddr_in() {
-        (*v4).into()
-    } else {
-        let std_v6: std::net::SocketAddrV6 = (*storage.as_sockaddr_in6()?).into();
-        std_v6.into()
-    };
-    let mut local = None;
-    if let Ok(cmsgs) = msg.cmsgs() {
-        for cmsg in cmsgs {
-            match cmsg {
-                ControlMessageOwned::Ipv4PacketInfo(info) => local = Some(PktInfo::V4(info)),
-                ControlMessageOwned::Ipv6PacketInfo(info) => local = Some(PktInfo::V6(info)),
-                _ => {}
-            }
-        }
-    }
-    Some((msg.bytes, source, local))
-}
-
-/// Send a reply claiming the request's destination as its source. The
-/// pktinfo control message is the whole point — it is what makes the reply
-/// tuple match the NAT mapping the request created. A missing capture (an
-/// elderly kernel, an exotic path) falls back to the historical bare
-/// `send_to` rather than dropping the reply: wrong-source is the defect this
-/// exists to fix, but silence is worse where the old behaviour happened to
-/// work.
-#[cfg(target_os = "linux")]
-fn send_with_source(
-    socket: &UdpSocket,
-    datagram: &[u8],
-    dest: &std::net::SocketAddr,
-    local: Option<&PktInfo>,
-) {
-    use nix::sys::socket::{sendmsg, ControlMessage, MsgFlags, SockaddrStorage};
-    use std::io::IoSlice;
-    use std::os::unix::io::AsRawFd;
-
-    let Some(info) = local else {
-        let _ = socket.send_to(datagram, dest);
-        return;
-    };
-    let iov = [IoSlice::new(datagram)];
-    let cmsg = match info {
-        PktInfo::V4(v4) => ControlMessage::Ipv4PacketInfo(v4),
-        PktInfo::V6(v6) => ControlMessage::Ipv6PacketInfo(v6),
-    };
-    let storage = SockaddrStorage::from(*dest);
-    let sent = sendmsg(
-        socket.as_raw_fd(),
-        &iov,
-        &[cmsg],
-        MsgFlags::empty(),
-        Some(&storage),
-    );
-    if sent.is_err() {
-        // A source the kernel refuses to claim must not silence the answer —
-        // the historical behaviour is the correct fallback, because the paths
-        // where pktinfo fails are the paths where route-picked sources were
-        // already correct.
-        let _ = socket.send_to(datagram, dest);
     }
 }
 
@@ -2862,11 +2767,10 @@ mod tests {
         client.send_to(b"probe", ("127.0.0.2", port)).unwrap();
 
         let mut buf = [0u8; 512];
-        let mut cmsg = [0u8; 128];
         let (size, source, local) =
-            recv_with_dest(&responder, &mut buf, &mut cmsg).expect("the probe arrives");
+            crate::net::recv_with_pktinfo(&responder, &mut buf).expect("the probe arrives");
         assert_eq!(&buf[..size], b"probe");
-        let Some(PktInfo::V4(info)) = local else {
+        let Some(crate::net::PktInfo::V4(info)) = local else {
             panic!("the capture carries the request destination");
         };
         assert_eq!(
@@ -2875,7 +2779,13 @@ mod tests {
             "the capture is byte-exact the address the client wrote to"
         );
 
-        send_with_source(&responder, b"reply", &source, Some(&PktInfo::V4(info)));
+        crate::net::send_with_pktinfo(
+            &responder,
+            b"reply",
+            source,
+            Some(&crate::net::PktInfo::V4(info)),
+        )
+        .expect("the reply sends");
         let mut rbuf = [0u8; 512];
         let (n, peer) = client.recv_from(&mut rbuf).expect("the reply arrives");
         assert_eq!(&rbuf[..n], b"reply");
