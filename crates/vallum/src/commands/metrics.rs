@@ -15,8 +15,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use clap::Args;
 
+use crate::commands::control::control_path;
 use crate::commands::status::verdict as status_verdict;
-use crate::config::{self, Config};
+use crate::config::Config;
 use crate::policy;
 use crate::uapi::{self, Response};
 use crate::{control, say, Error};
@@ -58,7 +59,7 @@ pub fn metrics(args: &MetricsArgs) -> Result<(), Error> {
             args.prefix
         )));
     }
-    let socket = socket_path(args.config.as_deref(), args.control.as_deref())?;
+    let socket = control_path(args.config.as_deref(), args.control.as_deref())?;
     let reply = control::request(&socket, "get=1\n").and_then(|reply| {
         if reply.lines().any(|line| line == "errno=0") {
             Ok(reply)
@@ -223,27 +224,6 @@ fn coverage_family(prefix: &str, interface: &str, word: &str) -> String {
         escape(interface),
         escape(word)
     )
-}
-
-fn socket_path(config: Option<&Path>, control: Option<&Path>) -> Result<PathBuf, Error> {
-    if let Some(control) = control {
-        return Ok(control.to_path_buf());
-    }
-    let Some(config) = config else {
-        return Err(Error::Precondition(
-            "give --control <socket>, or --config <file> with a `control` field".to_owned(),
-        ));
-    };
-    let loaded = Config::load(config)?;
-    loaded
-        .interface
-        .control
-        .as_ref()
-        .map(|declared| config::resolve_key_path(config, declared))
-        .ok_or_else(|| Error::Invalid {
-            path: config.to_path_buf(),
-            what: "interface.control is not set, so there is no socket to scrape".to_owned(),
-        })
 }
 
 fn valid_prefix(prefix: &str) -> bool {

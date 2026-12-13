@@ -89,7 +89,7 @@ pub struct SetconfArgs {
 }
 
 /// The control socket: the explicit path, or the config's `control` field.
-fn control_path(config: Option<&Path>, explicit: Option<&Path>) -> Result<PathBuf, Error> {
+pub(crate) fn control_path(config: Option<&Path>, explicit: Option<&Path>) -> Result<PathBuf, Error> {
     if let Some(path) = explicit {
         return Ok(path.to_path_buf());
     }
