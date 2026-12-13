@@ -2060,6 +2060,24 @@ fn confirm(question: &str, default: bool) -> Result<bool, Error> {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
+
+    /// Process-global environment variables make every test in this module
+    /// that enrols or joins — directly or through `place_config_in` — one
+    /// shared critical section: a writer test that sets `VALLUM_ACCOUNT` /
+    /// `VALLUM_DESK_ENDPOINT` races any concurrent reader, and the failure
+    /// lands on the *victim* test, which never touched the environment
+    /// itself. Rust runs tests in the binary in parallel threads, so the
+    /// only correct boundary is module-wide serialization of everything
+    /// env-sensitive — which here is effectively the whole module. The tests
+    /// are milliseconds each; the serialization is cheap, and it cannot be
+    /// rejoined by accident the way a per-test whitelist can.
+    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn env_lock() -> std::sync::MutexGuard<'static, ()> {
+        ENV_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
     fn honest_answer() -> String {
         crate::commands::peer::client_config(
             "laptop",
@@ -2089,6 +2107,7 @@ mod tests {
 
     #[test]
     fn two_full_tunnels_on_one_machine_are_refused_at_enrolment() {
+        let _env = env_lock();
         // Issue #61: the production cascade — a second full tunnel sharing
         // fwmark and policy table, whose teardown then stripped the first's.
         let dir = std::env::temp_dir().join(format!("vallum-collide-{}", std::process::id()));
@@ -2110,6 +2129,7 @@ mod tests {
 
     #[test]
     fn overlapping_prefixes_are_refused_at_enrolment() {
+        let _env = env_lock();
         // The other half of the dogfooding cascade: 10.7.0.3/20 enrolment
         // into a machine already claiming 10.7.0.2/20 — the kernel routes
         // one way and the server's anti-spoofing drops the other.
@@ -2132,6 +2152,7 @@ mod tests {
 
     #[test]
     fn a_split_tunnel_on_a_distinct_subnet_enrols_clean() {
+        let _env = env_lock();
         // The supported multi-tunnel shape: split tunnels, distinct subnets —
         // no policy table in play, nothing shared. The detector must not
         // false-positive on the one shape that is safe.
@@ -2153,6 +2174,7 @@ mod tests {
 
     #[test]
     fn honest_answer_extracts_and_round_trips() {
+        let _env = env_lock();
         let answer = honest_answer();
         let facts = extract_enrolment_facts(&answer).expect("honest answer must extract");
         assert_eq!(facts.addresses, ["10.7.0.5/20", "fd00:7::5/64"]);
@@ -2171,6 +2193,7 @@ mod tests {
 
     #[test]
     fn v4_only_answer_stays_v4_only() {
+        let _env = env_lock();
         let answer = crate::commands::peer::client_config(
             "laptop",
             &["10.7.0.5/20".to_owned()],
@@ -2189,6 +2212,7 @@ mod tests {
 
     #[test]
     fn hooked_answer_is_refused() {
+        let _env = env_lock();
         for hook in ["pre_up", "post_up", "pre_down", "post_down"] {
             let hooked = honest_answer().replace(
                 "table = \"auto\"\n",
@@ -2204,6 +2228,7 @@ mod tests {
 
     #[test]
     fn privilege_posture_is_refused() {
+        let _env = env_lock();
         for key in [
             "seccomp = \"strict\"",
             "user = \"vallum\"",
@@ -2220,6 +2245,7 @@ mod tests {
 
     #[test]
     fn carrier_is_refused() {
+        let _env = env_lock();
         let smuggled =
             honest_answer().replace("fwmark = 51820\n", "fwmark = 51820\ncarrier = \"tcp\"\n");
         assert!(extract_enrolment_facts(&smuggled).is_err());
@@ -2227,12 +2253,14 @@ mod tests {
 
     #[test]
     fn enroll_section_is_refused() {
+        let _env = env_lock();
         let smuggled = format!("{}\n[enroll]\nenabled = true\n", honest_answer());
         assert!(extract_enrolment_facts(&smuggled).is_err());
     }
 
     #[test]
     fn a_second_peer_is_refused() {
+        let _env = env_lock();
         let smuggled = format!(
             "{}\n[[peer]]\nname = \"other\"\npublic_key = \"vallum1:0006:x:y\"\n",
             honest_answer()
@@ -2242,6 +2270,7 @@ mod tests {
 
     #[test]
     fn file_read_primitives_are_refused() {
+        let _env = env_lock();
         for key in [
             "preshared_key_file",
             "identity_file",
@@ -2260,6 +2289,7 @@ mod tests {
 
     #[test]
     fn toml_breakout_and_off_template_keys_are_refused() {
+        let _env = env_lock();
         let dns_inject = honest_answer().replace(
             "\"10.7.0.1\"",
             "\"1.1.1.1\\\"]\\npost_up = [\\\"id\\\"]\\n#\"",
@@ -2316,6 +2346,7 @@ mod tests {
 
     #[test]
     fn shaping_round_trips() {
+        let _env = env_lock();
         let mut answer = honest_answer();
         answer.push_str("\n[[peer.shaping]]\nkind = \"pad_to_size\"\nsize = 1280\n");
         let facts = extract_enrolment_facts(&answer).expect("shaping must extract");
@@ -2334,6 +2365,7 @@ mod tests {
 
     #[test]
     fn a_malformed_address_is_refused() {
+        let _env = env_lock();
         let answer = honest_answer().replace("10.7.0.5/20", "10.7.0.5/not-a-number");
         assert!(extract_enrolment_facts(&answer).is_err());
         let answer = honest_answer().replace("10.7.0.5/20", "10.7.0.5/99");
@@ -2342,6 +2374,7 @@ mod tests {
 
     #[test]
     fn empty_addresses_are_refused() {
+        let _env = env_lock();
         let answer = honest_answer().replace(
             "addresses = [\"10.7.0.5/20\", \"fd00:7::5/64\"]",
             "addresses = []",
@@ -2357,6 +2390,7 @@ mod tests {
     /// file-not-found — found by signing up for a tunnel through the desk.
     #[test]
     fn a_named_join_points_the_config_at_the_key_beside_it() {
+        let _env = env_lock();
         let dir = std::env::temp_dir().join(format!("vallum-join-name-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -2406,6 +2440,7 @@ mod tests {
     /// records no endpoint, and the config still parses.
     #[test]
     fn join_records_the_desk_endpoint_beside_the_token() {
+        let _env = env_lock();
         let dir = std::env::temp_dir().join(format!("vallum-join-desk-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -2490,6 +2525,7 @@ mod tests {
     /// say nothing about that.
     #[test]
     fn the_bare_join_path_says_it_is_not_checking_the_server() {
+        let _env = env_lock();
         assert!(
             warns_about_identity(None, ""),
             "the bare path must warn: nothing checks the server"
@@ -2504,6 +2540,7 @@ mod tests {
     /// on stdin instead of on the command line.
     #[test]
     fn a_ticket_can_come_from_stdin() {
+        let _env = env_lock();
         let ticket = "vallum1-join:192.168.1.1:51821/laptop/abc123/fingerprint";
         let mut cursor = std::io::Cursor::new(format!("{ticket}\n"));
         assert_eq!(
@@ -2515,6 +2552,7 @@ mod tests {
 
     #[test]
     fn an_empty_stdin_is_a_clear_error() {
+        let _env = env_lock();
         let mut cursor = std::io::Cursor::new("\n");
         let error = read_ticket_arg("-", &mut cursor, "vallum join -")
             .expect_err("an empty stdin is an error");
@@ -2525,6 +2563,7 @@ mod tests {
     /// it must not be warned about.
     #[test]
     fn a_bare_host_is_not_warned_about_as_a_ticket() {
+        let _env = env_lock();
         let mut cursor = std::io::Cursor::new("");
         assert_eq!(
             read_ticket_arg("192.168.1.1:51821", &mut cursor, "vallum join -").unwrap(),
@@ -2536,6 +2575,7 @@ mod tests {
     /// systems - but the operator is told what it costs.
     #[test]
     fn a_ticket_in_argv_is_accepted_with_a_warning() {
+        let _env = env_lock();
         let ticket = "vallum1-join:192.168.1.1:51821/laptop/abc123/fingerprint";
         let mut cursor = std::io::Cursor::new("");
         assert_eq!(
@@ -2549,6 +2589,7 @@ mod tests {
     /// `vallum setup`.
     #[test]
     fn the_stdin_advice_matches_the_command_shape() {
+        let _env = env_lock();
         assert_eq!(stdin_advice(true), "vallum join -");
         assert_eq!(stdin_advice(false), "vallum setup --join -");
     }
@@ -2557,6 +2598,7 @@ mod tests {
     /// ticket. Pasted to `join -`, the envelope opens to the same ticket.
     #[test]
     fn a_join_uri_unwraps_to_its_ticket() {
+        let _env = env_lock();
         let ticket = "vallum1-join:192.168.1.1:51821/laptop/abc123/fingerprint";
         let uri = "vallum://join?ticket=vallum1-join%3A192.168.1.1%3A51821%2Flaptop%2Fabc123%2Ffingerprint";
         assert_eq!(unwrap_join_uri(uri).unwrap(), ticket);
@@ -2566,6 +2608,7 @@ mod tests {
     /// pasted to `join -` records the same account the .desktop path does.
     #[test]
     fn a_join_uri_carries_the_account_and_desk_into_the_env() {
+        let _env = env_lock();
         let uri = "vallum://join?ticket=vallum1-join%3Ah%3A1%2Fn%2Fi%2Ff\
                    &account=0123456789abcdef0123456789abcdef\
                    &desk=https%3A%2F%2Fdesk.example.com";
@@ -2586,6 +2629,7 @@ mod tests {
     /// the envelope honoured — the same strictness vallum-uri applies.
     #[test]
     fn a_join_uri_refuses_a_bad_account_or_desk() {
+        let _env = env_lock();
         let base = "vallum://join?ticket=vallum1-join%3Ah%3A1%2Fn%2Fi%2Ff";
         assert!(unwrap_join_uri(&format!("{base}&account=tooshort")).is_err());
         assert!(unwrap_join_uri(&format!("{base}&desk=notaurl")).is_err());
@@ -2596,6 +2640,7 @@ mod tests {
     /// than falling through to the bare-server `--invite-id` path.
     #[test]
     fn a_non_join_vallum_uri_is_named_not_confused() {
+        let _env = env_lock();
         let error = unwrap_join_uri("vallum://account?token=0123456789abcdef0123456789abcdef")
             .unwrap_err()
             .to_string();
@@ -2606,6 +2651,7 @@ mod tests {
     /// trust anchor the operator can check against the server itself.
     #[test]
     fn the_client_config_carries_the_servers_public_line() {
+        let _env = env_lock();
         let dir = std::env::temp_dir().join(format!("vallum-line-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -2638,6 +2684,7 @@ mod tests {
     /// thing that can be compared with the server itself.
     #[test]
     fn a_config_naming_the_wrong_server_is_refused() {
+        let _env = env_lock();
         let dir = std::env::temp_dir().join(format!("vallum-expect-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -2669,6 +2716,7 @@ mod tests {
     /// The guidance is one text, and it leads with the file path while naming no `--remote`.
     #[test]
     fn the_guidance_leads_with_the_file_path() {
+        let _env = env_lock();
         let text = guidance_text();
         let file = text
             .find("--client-config")
@@ -2683,6 +2731,7 @@ mod tests {
 
     #[test]
     fn setup_remote_returns_signpost_error() {
+        let _env = env_lock();
         let argv = |extra: &[&str]| -> Vec<String> {
             let mut out = vec!["vallum".to_owned(), "setup".to_owned()];
             out.extend(extra.iter().map(|s| (*s).to_owned()));
@@ -2713,6 +2762,7 @@ mod tests {
 
     #[test]
     fn the_port_comes_from_the_listen_address() {
+        let _env = env_lock();
         assert_eq!(listen_port("0.0.0.0:51820").unwrap(), 51820);
         assert_eq!(listen_port("[::]:51820").unwrap(), 51820);
         assert!(listen_port("0.0.0.0").is_err());
@@ -2720,6 +2770,7 @@ mod tests {
 
     #[test]
     fn dash_token_reads_from_stdin_and_trims() {
+        let _env = env_lock();
         let cursor = std::io::Cursor::new(b"a1b2-c3d4-e5f6-0011-2233-4455-6677-8899\n");
         let raw = read_token_arg(Some("-"), cursor).unwrap();
         let parsed = crate::enroll::Token::parse(&raw).unwrap();
@@ -2728,6 +2779,7 @@ mod tests {
 
     #[test]
     fn a_stray_number_is_not_a_host() {
+        let _env = env_lock();
         assert!(plausible_endpoint("vpn.example.com"));
         assert!(plausible_endpoint("203.0.113.5"));
         assert!(plausible_endpoint("203.0.113.5:51820"));
@@ -2741,6 +2793,7 @@ mod tests {
 
     #[test]
     fn guidance_names_both_roles_without_running_anything() {
+        let _env = env_lock();
         // The non-interactive path must not prompt or mutate; it only explains.
         guidance().unwrap();
     }
@@ -2751,6 +2804,7 @@ mod tests {
     /// refuse the pin.
     #[test]
     fn join_identity_presents_the_named_key_not_a_fresh_one() {
+        let _env = env_lock();
         let dir = std::env::temp_dir().join(format!("vallum-join-id-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -2776,6 +2830,7 @@ mod tests {
 
     #[test]
     fn join_identity_without_a_key_generates_a_usable_one() {
+        let _env = env_lock();
         let (secret, line) = join_identity(None, false, "tri-hybrid").unwrap();
         assert_eq!(secret.suite, 3);
         crate::keys::decode_public(&line).unwrap();
@@ -2783,6 +2838,7 @@ mod tests {
 
     #[test]
     fn join_identity_refuses_a_world_readable_key_unless_allowed() {
+        let _env = env_lock();
         use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!("vallum-join-perm-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -2798,6 +2854,7 @@ mod tests {
 
     #[test]
     fn join_identity_names_a_missing_key_file() {
+        let _env = env_lock();
         let missing = std::env::temp_dir().join("vallum-join-absent-xyz.key");
         let _ = std::fs::remove_file(&missing);
         assert!(join_identity(Some(&missing), false, "tri-hybrid").is_err());
@@ -2808,6 +2865,7 @@ mod tests {
     /// The rationale lives at `place_config_in`'s key-placement comment.
     #[test]
     fn placing_a_key_already_at_its_destination_is_a_no_op() {
+        let _env = env_lock();
         let dir = std::env::temp_dir().join(format!("vallum-place-idem-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();

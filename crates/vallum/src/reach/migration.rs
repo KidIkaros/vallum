@@ -1004,7 +1004,8 @@ mod tests {
         state::upsert(&laptop_state, LINE, ReachRole::Joiner, &key).unwrap();
         let (server_addr, laptop_old, laptop_new) = addresses();
 
-        let mut server = MigrationComposition::new(suite(), server_state.clone(), server_addr, server_addr);
+        let mut server =
+            MigrationComposition::new(suite(), server_state.clone(), server_addr, server_addr);
         let mut laptop = MigrationComposition::new(suite(), laptop_state, server_addr, laptop_old);
         laptop.set_local_hint(laptop_old);
         laptop.track(LINE, server_addr, 0);
