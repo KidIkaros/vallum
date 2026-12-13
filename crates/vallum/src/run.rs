@@ -953,6 +953,10 @@ pub fn run(
         }
     }
 
+    // The generation the loop believes the socket to be. Seeded before the
+    // first iteration so only a mid-session swap reads as a rebind.
+    let mut socket_generation_seen = socket.generation();
+
     // Wake every peer with a configured endpoint and persistent keepalive right
     // away instead of waiting a full 25 s interval before dialing `InitHello`.
     let mut startup_keepalive_kick = collect_startup_keepalive_kicks(&mut device);
@@ -1072,7 +1076,25 @@ pub fn run(
         } else {
             Duration::ZERO
         };
-        let event = if let Some(pending) = injected_events.pop_front() {
+        // A socket swap means a control-plane rebind just landed: every
+        // datagram now leaves from a new local tuple, and the endpoint evidence
+        // each live session was established under is stale on the peer's side.
+        // Passive migration cannot repair it — the peer's data plane is
+        // fail-closed against unvalidated tuples by design — so the device
+        // re-establishes: fresh handshakes leave through the new socket and the
+        // evidence chain re-commits both ends (product ADR-0003's premise,
+        // restored by protocol ADR-0073). A failed rebind never swaps, so it
+        // never reaches here. Detecting the generation rather than the control
+        // request keeps the observer honest: the swap and its generation are
+        // one value in one lock, so the loop can never see one without the
+        // other, and the initiations dispatch through the ordinary path on the
+        // socket that is already new.
+        let generation = socket.generation();
+        let rebound = generation != socket_generation_seen;
+        socket_generation_seen = generation;
+        let event = if rebound {
+            Some(Event::LocalTransportRebound)
+        } else if let Some(pending) = injected_events.pop_front() {
             // The staleness test: if the peer rekeyed since this validation
             // completed, the rekey already committed newer endpoint evidence
             // and this commit would regress it. Dropping is safe in both

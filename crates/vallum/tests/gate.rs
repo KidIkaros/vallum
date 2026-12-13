@@ -215,6 +215,7 @@ struct Host {
     shutdown: Shutdown,
     join: Option<JoinHandle<Result<LoopStats, Error>>>,
     socket: Arc<vallum::net::SharedSocket>,
+    clock: Arc<MockClock>,
 }
 
 impl Host {
@@ -380,6 +381,7 @@ fn launch_over_migration(
         shutdown,
         join: Some(join),
         socket: host_socket,
+        clock,
     }
 }
 
@@ -1299,6 +1301,97 @@ fn a_roaming_peer_migrates_through_validated_probes_and_traffic_follows() {
     assert!(
         proof,
         "traffic never followed the roamed peer — the migration did not validate"
+    );
+
+    host_a.stop();
+    host_b.stop();
+}
+
+/// The deliberate-rebind contract (product ADR-0003, protocol ADR-0073): an
+/// operator moves the listen port under a live tunnel and the tunnel must
+/// survive. Passive migration cannot repair it — these peers carry no reach
+/// pairing, so validation never validates anything, and the data plane is
+/// fail-closed against unvalidated tuples by design. What saves the tunnel is
+/// the loop noticing the socket generation change and the device
+/// re-establishing: fresh handshakes leave through the new socket, and the
+/// evidence chain re-commits both ends. This is the regression the namespace
+/// end-to-end caught once and the fast gate must never lose again.
+#[test]
+fn a_runtime_rebind_reestablishes_sessions_and_traffic_recovers() {
+    let (dir, net, mut host_a, mut host_b) = two_hosts("rebind");
+    let _ = &dir;
+
+    // Establish the session in the ordinary way first.
+    let request = a_packet(A_IP, B_IP, b"before-rebind");
+    host_a.send(request.clone());
+    let delivered = host_b
+        .receive(PATIENT)
+        .expect("the session never established");
+    assert_eq!(delivered, request);
+
+    // Wall time passes, as it does before any operator rebind: the
+    // re-initiation's timestamp must be strictly newer than the original
+    // handshake's, or the responder's replay guard correctly refuses it.
+    // `advance` alone would not do — it moves only the monotonic clock, and
+    // the timestamp is wall-clock.
+    host_a.clock.advance_wall(5);
+    host_b.clock.advance_wall(5);
+
+    // The rebind: A's socket is replaced mid-session — exactly what the
+    // control plane's successful swap looks like from everywhere except the
+    // control plane. The old tuple dies with the replaced socket.
+    let rebound = socket_address("203.0.113.9:51999");
+    let new_socket: Arc<dyn DatagramSocket> =
+        Arc::new(net.bind(rebound).expect("bind the rebound tuple"));
+    host_a.socket.replace(new_socket);
+    // The reader race must be drained before any measurement: a datagram that
+    // lands in the old mailbox while the reader is still parked inside its
+    // last `recv_from` on the dying socket wakes it and gets delivered once —
+    // a leak that looks exactly like recovery and is neither migration nor
+    // re-establishment. The memory socket times out at 50 ms like a real one;
+    // past 250 ms the reader provably reads only the new socket, so every
+    // success below is the recovered path or nothing. Same settling the
+    // roaming tests use.
+    thread::sleep(Duration::from_millis(250));
+
+    // Recovery: the loop notices the generation change within a tick, the
+    // device re-initiates through the new socket, and the handshake evidence
+    // chain re-commits both ends. The proof traffic only flows once every
+    // piece of that has happened.
+    let mut proof = false;
+    let deadline = Instant::now() + PATIENT;
+    while Instant::now() < deadline && !proof {
+        let outbound = a_packet(A_IP, B_IP, b"after-rebind");
+        host_a.send(outbound.clone());
+        if let Some(delivered) = host_b.receive(Duration::from_millis(700)) {
+            assert_eq!(delivered, outbound);
+            proof = true;
+        }
+    }
+    assert!(
+        proof,
+        "A -> B never recovered after the rebind — the tunnel did not survive it"
+    );
+
+    // And back the other way, twice with distinct payloads: B's committed
+    // endpoint for A must have moved to the rebound tuple, or its replies
+    // still die at the old one. The first success alone would prove it after
+    // the drain; the second removes any doubt about residual stragglers.
+    let mut successes = 0;
+    let deadline = Instant::now() + PATIENT;
+    while Instant::now() < deadline && successes < 2 {
+        for payload in [b"rebound-reply-one".as_slice(), b"rebound-reply-two"] {
+            let inbound = a_packet(B_IP, A_IP, payload);
+            host_b.send(inbound.clone());
+            if let Some(delivered) = host_a.receive(Duration::from_millis(700)) {
+                assert_eq!(delivered, inbound);
+                successes += 1;
+            }
+        }
+    }
+    assert!(
+        successes >= 2,
+        "B -> A never recovered after the rebind — the responder's endpoint never moved"
     );
 
     host_a.stop();

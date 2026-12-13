@@ -47,6 +47,16 @@ running socket untouched. `vallum_can_set_listen_port` and
 - **Why not**: the generation check is deterministic and keeps error handling
   ordinary.
 
+> **Update (2026-12-13, protocol ADR-0073):** the positive consequence below
+> read "the tunnel survives (peers roam to the new source)" — a premise the
+> protocol's migration-security tranche (v0.4.0, protocol ADR-0064) deliberately
+> withdrew: authenticated traffic on an unvalidated tuple is no longer
+> migration evidence, so passive roaming cannot repair a deliberate rebind.
+> Survival is now driven actively: a successful swap bumps the generation, the
+> run loop reports `Event::LocalTransportRebound` to the device, and the device
+> re-establishes every dialable session through the new socket — the handshake
+> evidence chain (protocol ADR-0069) re-commits both ends in one round trip.
+
 ## Consequences
 
 ### Positive
