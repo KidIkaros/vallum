@@ -35,3 +35,6 @@ __pycache__/
 
 # gate verdicts are local evidence, regenerated per run
 .vallum-verdicts/
+
+# Metrics audit artifacts (scripts/metrics.sh) — regenerated per run, reviewed deliberately
+**/.metrics/

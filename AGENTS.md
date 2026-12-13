@@ -29,3 +29,11 @@ integrity bug, not a style choice (see the ADR-0039 correction).
 ## Lockfiles
 
 Never regenerate `Cargo.lock` from scratch — a from-scratch resolution lets every semver-compatible transitive dependency float forward, and the workspace's `-D warnings` clippy gate means unrelated drift (a deprecation surfacing in a newer rustls, say) breaks the build for reasons unrelated to the change at hand. For a dependency pin bump, edit the manifest and let cargo update the lock minimally; reach for `cargo update -p <crate>` when resolution needs a nudge. The same rule covers `fuzz/Cargo.lock`, which is a separate workspace with its own lock. After any post-gate mutation of the lock or the manifest, re-run at least the clippy leg before pushing — the gate's PASS describes the tree it ran against, not the tree you mutated it into.
+
+## Metrics audit
+
+`scripts/metrics.sh` runs the periodic quality audit — duplication (unclebob/dryer) and complexity×coverage CRAP scores (unclebob/crapper) — writing artifacts to `crates/vallum/.metrics/` (gitignored, regenerated per run). This is a deliberate-review instrument, **not a CI gate**: gating a legacy-shape codebase on these numbers trains red-blindness. `--quick` reuses existing coverage for a fast re-read; the full run re-instruments the suite under cargo-llvm-cov (10–20 min).
+
+Reading the CRAP table honestly: llvm-cov sees only what the instrumented `cargo test` suite executes in-process. Coverage that arrives through other harnesses is invisible to it — the fuzz targets exercise `uapi::parse` adversarially, and the namespace e2e exercises the QUIC transport (`tls_quic`) end-to-end; both can read as 0%-covered in the table while being genuinely exercised. Triage the numbers as a starting point, then check what harness actually covers the function before concluding risk.
+
+Mutation testing (unclebob/mutator) is a targeted exercise, not part of the sweep — it costs one `cargo test` per mutation site. Point it at one high-value file when a test-suite-strength question is live: `cd crates/vallum && ~/.cache/vallum-bob-tools/mutator/mutator src/reach/migration.rs`.
