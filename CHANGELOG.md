@@ -2,6 +2,18 @@
 
 ## 1.15.0 — 2026-12-10 — validated roaming made correct, egress made enforceable, silence made visible
 
+- **Runtime rebinds work on privilege-dropped daemons.** A listen-port or
+  fwmark change applied through the control plane ran inside the already
+  dropped daemon, where `SO_MARK` EPERMs — the rebind was broken on every
+  deployed host using an fwmark, and no harness reproduced it because none
+  exercise the dropped posture (#56). The client now activates the
+  replacement sockets itself — it is privileged in fact, whoever completes a
+  `set` — and passes them over the control socket; the daemon validates and
+  adopts them. The wire protocol is unchanged, unprivileged configurations
+  rebind exactly as before, and the daemon's post-drop privilege surface
+  grows by nothing. Runtime rebinds of the *outbound* dials of stream
+  carriers are a separate latent case, tracked as #78.
+
 - **The tunnel answers from the address you wrote to.** Both the enrolment
   responder and the daemon carrier were wildcard-bound sockets replying with
   plain `send_to`, so the kernel picked reply sources from the route back to
