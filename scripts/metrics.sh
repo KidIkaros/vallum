@@ -12,8 +12,13 @@
 #
 # Mutation testing is deliberately not part of this audit: it costs one
 # `cargo test` per mutation site and is a targeted exercise, not a sweep.
-# To run it against one high-value file:
-#   cd crates/vallum && "$BOB_TOOLS_DIR/mutator/mutator" src/reach/migration.rs
+# NOTE: mutator currently cannot overlay a workspace-member crate at all
+# (upstream: https://github.com/unclebob/mutator/issues/58) — the worker
+# copy breaks cargo's workspace discovery and `workspace = true` inheritance.
+# Each worker additionally needs a private full build of the package's test
+# tree (~2–3 GB of disk). Once the upstream design supports workspace roots,
+# the intended shape is:
+#   "$BOB_TOOLS_DIR/mutator/mutator" crates/vallum/src/<file> --root . --max-workers 2
 #
 # Tool provenance: clones of unclebob/{dryer,crapper,mutator}, pinned to the
 # fix-language-pack-pin commits of the KidIkaros forks. Upstream masters are
