@@ -65,9 +65,24 @@ pub(crate) enum ProbeOutcome {
 /// Aggregated active leak-check verdict across all probed interfaces.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum LeakVerdict {
-    Clean { probed: Vec<String> },
-    Leaking { leaks: Vec<String> },
-    Skipped { reason: String },
+    Clean {
+        probed: Vec<String>,
+        /// The family the tunnel does not claim, when exactly one is claimed.
+        ///
+        /// The probe set is keyed off the claimed coverage, so a v4-only full
+        /// tunnel is *by design* never probed for v6 — and a bare "clean" then
+        /// says less than the reader thinks it does. The note travels inside
+        /// the verdict so every surface that relays the detail (the CLI, the
+        /// watchdog state file, `vallum doctor`) inherits it rather than each
+        /// having to rediscover the claims (#67).
+        unprobed_family: Option<&'static str>,
+    },
+    Leaking {
+        leaks: Vec<String>,
+    },
+    Skipped {
+        reason: String,
+    },
 }
 
 impl LeakVerdict {
@@ -81,8 +96,18 @@ impl LeakVerdict {
 
     pub(crate) fn detail(&self) -> String {
         match self {
-            Self::Clean { probed } => {
-                format!("non-tunnel egress blocked on {}", probed.join(", "))
+            Self::Clean {
+                probed,
+                unprobed_family,
+            } => {
+                let base = format!("non-tunnel egress blocked on {}", probed.join(", "));
+                match unprobed_family {
+                    Some(family) => format!(
+                        "{base}; {family} was not probed — the tunnel does not claim it, so \
+                         {family} traffic is outside its coverage rather than verified clean"
+                    ),
+                    None => base,
+                }
             }
             Self::Leaking { leaks } => leaks.join("; "),
             Self::Skipped { reason } => reason.clone(),
@@ -194,7 +219,14 @@ pub(crate) fn classify_ping_output(
 }
 
 /// Aggregate individual interface probe outcomes into a single verdict.
-pub(crate) fn evaluate_probes(outcomes: &[(Family, String, ProbeOutcome)]) -> LeakVerdict {
+///
+/// `claims` is the config's full-tunnel claim as `(v4, v6)` — the probe set
+/// cannot speak for the family that was never in it, so the claim arrives
+/// here rather than being reverse-engineered from absence.
+pub(crate) fn evaluate_probes(
+    outcomes: &[(Family, String, ProbeOutcome)],
+    claims: (bool, bool),
+) -> LeakVerdict {
     if outcomes.is_empty() {
         return LeakVerdict::Skipped {
             reason: "no non-tunnel default-route interfaces to probe".to_owned(),
@@ -218,7 +250,15 @@ pub(crate) fn evaluate_probes(outcomes: &[(Family, String, ProbeOutcome)]) -> Le
         return LeakVerdict::Leaking { leaks };
     }
     if !probed.is_empty() {
-        return LeakVerdict::Clean { probed };
+        let unprobed_family = match claims {
+            (true, false) => Some("IPv6"),
+            (false, true) => Some("IPv4"),
+            _ => None,
+        };
+        return LeakVerdict::Clean {
+            probed,
+            unprobed_family,
+        };
     }
     LeakVerdict::Skipped {
         reason: inconclusive.join("; "),
@@ -283,7 +323,7 @@ pub(crate) fn run_active_leak_check(config: &Config, interface: &str) -> LeakVer
         }
     }
 
-    evaluate_probes(&outcomes)
+    evaluate_probes(&outcomes, (full_v4, full_v6))
 }
 
 pub(crate) fn state_path(interface: &str) -> PathBuf {
@@ -414,18 +454,66 @@ From 192.168.1.1 icmp_seq=1 Time to live exceeded
 
     #[test]
     fn evaluate_probes_flags_any_leak_over_clean_interfaces() {
-        let verdict = evaluate_probes(&[
-            (
+        let verdict = evaluate_probes(
+            &[
+                (
+                    Family::V4,
+                    "eth0".to_owned(),
+                    ProbeOutcome::Blocked("egress blocked by kernel/firewall"),
+                ),
+                (
+                    Family::V6,
+                    "eth0".to_owned(),
+                    ProbeOutcome::Leaked("IPv6 probe via `eth0` escaped host".to_owned()),
+                ),
+            ],
+            (true, true),
+        );
+        assert_eq!(verdict.status_str(), "leaking");
+    }
+
+    #[test]
+    fn a_one_family_clean_verdict_names_the_unprobed_family() {
+        // The false-confidence case: everything probed was blocked, but the
+        // probe set only ever covered the claimed family. The detail must
+        // carry the boundary or "clean" overclaims.
+        let verdict = evaluate_probes(
+            &[(
                 Family::V4,
                 "eth0".to_owned(),
                 ProbeOutcome::Blocked("egress blocked by kernel/firewall"),
-            ),
-            (
-                Family::V6,
-                "eth0".to_owned(),
-                ProbeOutcome::Leaked("IPv6 probe via `eth0` escaped host".to_owned()),
-            ),
-        ]);
-        assert_eq!(verdict.status_str(), "leaking");
+            )],
+            (true, false),
+        );
+        assert_eq!(verdict.status_str(), "clean");
+        let detail = verdict.detail();
+        assert!(
+            detail.contains("non-tunnel egress blocked on eth0(IPv4)"),
+            "{detail}"
+        );
+        assert!(detail.contains("IPv6 was not probed"), "{detail}");
+        assert!(detail.contains("outside its coverage"), "{detail}");
+    }
+
+    #[test]
+    fn a_dual_family_clean_verdict_needs_no_note() {
+        let verdict = evaluate_probes(
+            &[
+                (
+                    Family::V4,
+                    "eth0".to_owned(),
+                    ProbeOutcome::Blocked("egress blocked by kernel/firewall"),
+                ),
+                (
+                    Family::V6,
+                    "eth0".to_owned(),
+                    ProbeOutcome::Blocked("egress blocked by kernel/firewall"),
+                ),
+            ],
+            (true, true),
+        );
+        let detail = verdict.detail();
+        assert_eq!(verdict.status_str(), "clean");
+        assert!(!detail.contains("not probed"), "{detail}");
     }
 }
