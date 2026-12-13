@@ -585,6 +585,33 @@ mod tests {
     }
 
     #[test]
+    fn probe_detection_rejects_partial_matches() {
+        // Mutation testing (unclebob/mutator pilot) survived `&& -> ||` here:
+        // nothing fed the partial-match shapes. A datagram that is VRP2-magic
+        // but the wrong length, or exactly probe-length but not VRP2, is frame
+        // confusion — misrouting evidence, never a probe.
+        let probe_len = PATH_PROBE_LEN;
+
+        let mut magic_wrong_len = b"VRP2".to_vec();
+        magic_wrong_len.resize(probe_len + 1, 0u8);
+        assert!(!MigrationComposition::is_probe(&magic_wrong_len));
+        magic_wrong_len.truncate(probe_len - 1);
+        assert!(!MigrationComposition::is_probe(&magic_wrong_len));
+
+        let right_len_no_magic = vec![0u8; probe_len];
+        assert!(!MigrationComposition::is_probe(&right_len_no_magic));
+
+        let mut right_len_wrong_magic = vec![0u8; probe_len];
+        right_len_wrong_magic[..4].copy_from_slice(b"VRP3");
+        assert!(!MigrationComposition::is_probe(&right_len_wrong_magic));
+
+        // The positive shape still holds: exact length, correct magic.
+        let mut probe = vec![0u8; probe_len];
+        probe[..4].copy_from_slice(b"VRP2");
+        assert!(MigrationComposition::is_probe(&probe));
+    }
+
+    #[test]
     fn wildcard_hints_substitute_and_specific_binds_pass_through() {
         let specific: SocketAddr = "192.0.2.5:51820".parse().unwrap();
         assert_eq!(exact_local_hint(specific), Some(specific));
@@ -958,6 +985,75 @@ mod tests {
             done.validated.len(),
             1,
             "same-epoch track must not abandon the outstanding validation"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Shared harness for the re-pairing matrix: server challenges a migration,
+    /// then the state file is rewritten and `track` repeats at the *same* epoch.
+    /// Returns what the outstanding echo finally does, post-retrack.
+    fn retrack_after_rewrite(
+        dir: &std::path::Path,
+        rewrite_role: ReachRole,
+        rewrite_key: &[u8; 32],
+    ) -> usize {
+        let key = [42u8; 32];
+        let server_state = dir.join("server.reach-state");
+        state::upsert(&server_state, LINE, ReachRole::Offerer, &key).unwrap();
+        let laptop_state = dir.join("laptop.reach-state");
+        state::upsert(&laptop_state, LINE, ReachRole::Joiner, &key).unwrap();
+        let (server_addr, laptop_old, laptop_new) = addresses();
+
+        let mut server = MigrationComposition::new(suite(), server_state.clone(), server_addr, server_addr);
+        let mut laptop = MigrationComposition::new(suite(), laptop_state, server_addr, laptop_old);
+        laptop.set_local_hint(laptop_old);
+        laptop.track(LINE, server_addr, 0);
+        server.track(LINE, laptop_old, 0);
+
+        let mut rng = OsRng;
+        let now = 1_000u64;
+        let output = server
+            .observe(LINE, laptop_old, 0, laptop_new, 200, &mut rng, now)
+            .unwrap();
+        assert_eq!(output.probes.len(), 1);
+
+        // Re-pairing lands mid-validation: the state file changes, then the
+        // control plane re-tracks the peer at the same tunnel epoch.
+        state::upsert(&server_state, LINE, rewrite_role, rewrite_key).unwrap();
+        server.track(LINE, laptop_old, 0);
+
+        let echo = laptop.on_probe(server_addr, &output.probes[0].bytes, now + 30);
+        let done = server.on_probe(laptop_new, &echo.probes[0].bytes, now + 60);
+        done.validated.len()
+    }
+
+    #[test]
+    fn key_only_repairing_rebuilds_the_driver() {
+        // Mutation testing survived `|| -> &&` in `track`'s material_changed:
+        // nothing exercised asymmetric re-pairing. A new path key with the
+        // role unchanged is the natural re-enrolment shape — the driver must
+        // rebuild, forgetting the outstanding validation keyed under the old
+        // material.
+        let dir = tempdir("repair-key-only");
+        let validated = retrack_after_rewrite(&dir, ReachRole::Offerer, &[43u8; 32]);
+        assert_eq!(
+            validated, 0,
+            "a key-only re-pairing must rebuild the driver mid-session"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn role_only_repairing_rebuilds_the_driver() {
+        // The other arm of the same mutation: role flip with the key unchanged
+        // is not a realistic ceremony shape, but `track`'s contract is exact —
+        // any material change rebuilds — and the test pins both arms so the
+        // `&&` mutant has nowhere to hide.
+        let dir = tempdir("repair-role-only");
+        let validated = retrack_after_rewrite(&dir, ReachRole::Joiner, &[42u8; 32]);
+        assert_eq!(
+            validated, 0,
+            "a role-only re-pairing must rebuild the driver mid-session"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
