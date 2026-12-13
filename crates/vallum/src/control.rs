@@ -72,6 +72,56 @@ const _: () = assert!(
 /// daemon still answers and the timeout means what it says.
 const REPLY_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// One control-connection read chunk with any file descriptors the client
+/// attached (ADR-0065). The daemon never binds a rebind socket itself when it
+/// is unprivileged to mark it — the invoker activates the socket and passes
+/// it here, riding the same connection as the apply request.
+#[derive(Default)]
+struct CapturedRead {
+    bytes: usize,
+    fds: Vec<std::os::fd::OwnedFd>,
+}
+
+/// `read` is not enough: file descriptors arrive as ancillary data, which
+/// only `recvmsg` surfaces. The plain byte stream semantics are unchanged —
+/// the client still writes the request and half-closes — but every chunk is
+/// collected with whatever fds rode in on it. In practice the client
+/// attaches everything to its first write; the loop accumulation here is
+/// defensive, not load-bearing.
+#[cfg(target_os = "linux")]
+fn recv_capturing(stream: &UnixStream, buffer: &mut [u8]) -> io::Result<CapturedRead> {
+    use rustix::net::{recvmsg, RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags};
+    use std::io::IoSliceMut;
+    use std::mem::MaybeUninit;
+
+    let mut iov = [IoSliceMut::new(buffer)];
+    // Two sockets are the most a rebind ever passes (the `auto` pair); the
+    // space here holds eight, so truncation is not a live possibility.
+    let mut control_space = [MaybeUninit::uninit(); 256];
+    let mut control = RecvAncillaryBuffer::new(&mut control_space);
+    let message = recvmsg(stream, &mut iov, &mut control, RecvFlags::empty())
+        .map_err(|error| io::Error::from_raw_os_error(error.raw_os_error()))?;
+    let mut capture = CapturedRead {
+        bytes: message.bytes,
+        fds: Vec::new(),
+    };
+    for ancillary in control.drain() {
+        if let RecvAncillaryMessage::ScmRights(fds) = ancillary {
+            capture.fds.extend(fds);
+        }
+    }
+    Ok(capture)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn recv_capturing(stream: &UnixStream, buffer: &mut [u8]) -> io::Result<CapturedRead> {
+    use std::io::Read as _;
+    stream.read(buffer).map(|bytes| CapturedRead {
+        bytes,
+        fds: Vec::new(),
+    })
+}
+
 /// What the control plane needs to describe the device.
 pub struct ControlContext {
     /// The private-key seed, as the daemon holds it.
@@ -412,11 +462,13 @@ pub(crate) fn serve(
                 // is bounded here too.
                 let deadline = Instant::now() + REQUEST_TIMEOUT;
                 let mut buffer = [0u8; 512];
+                let mut passed_fds: Vec<std::os::fd::OwnedFd> = Vec::new();
                 loop {
-                    match stream.read(&mut buffer) {
-                        Ok(0) => break,
-                        Ok(read) => {
-                            text.push_str(&String::from_utf8_lossy(&buffer[..read]));
+                    match recv_capturing(&stream, &mut buffer) {
+                        Ok(capture) if capture.bytes == 0 => break,
+                        Ok(capture) => {
+                            passed_fds.extend(capture.fds);
+                            text.push_str(&String::from_utf8_lossy(&buffer[..capture.bytes]));
                             if Instant::now() >= deadline || text.len() >= MAX_REQUEST {
                                 break;
                             }
@@ -457,6 +509,7 @@ pub(crate) fn serve(
                             .send(Input::Control {
                                 request,
                                 privileged,
+                                socket_fds: std::mem::take(&mut passed_fds),
                                 reply: reply_tx,
                             })
                             .is_err()
@@ -528,6 +581,88 @@ pub fn request(path: &Path, body: &str) -> Result<String, crate::error::Error> {
     Ok(reply)
 }
 
+/// Send one request with activated sockets attached (ADR-0065), and read the
+/// reply.
+///
+/// The fds ride the first byte-chunk of the request as `SCM_RIGHTS` ancillary
+/// data; the byte stream itself is byte-for-byte the plain protocol, so a
+/// daemon that predates activation reads the same request and simply never
+/// sees sockets (its kernel discards ancillary data it does not collect —
+/// the rebind then fails in the pre-existing way, no worse than before).
+///
+/// # Errors
+///
+/// As [`request`].
+#[cfg(target_os = "linux")]
+pub fn request_with_sockets(
+    path: &Path,
+    body: &str,
+    sockets: crate::net::ActivatedSockets,
+) -> Result<String, crate::error::Error> {
+    use rustix::net::{sendmsg, SendAncillaryBuffer, SendAncillaryMessage, SendFlags};
+    use std::io::IoSlice;
+    use std::mem::MaybeUninit;
+    use std::os::fd::AsFd as _;
+
+    let io_path = |source: std::io::Error| crate::error::Error::IoPath {
+        action: "control socket",
+        path: path.to_path_buf(),
+        source,
+    };
+    let stream = UnixStream::connect(path).map_err(io_path)?;
+    stream
+        .set_read_timeout(Some(REPLY_TIMEOUT))
+        .map_err(io_path)?;
+    stream
+        .set_write_timeout(Some(REPLY_TIMEOUT))
+        .map_err(io_path)?;
+
+    // Order on the wire is the adoption order: datagram first, then listener.
+    let mut borrowed: Vec<std::os::fd::BorrowedFd<'_>> = Vec::new();
+    if let Some(fd) = &sockets.datagram {
+        borrowed.push(fd.as_fd());
+    }
+    if let Some(fd) = &sockets.listener {
+        borrowed.push(fd.as_fd());
+    }
+
+    let mut control_space = [MaybeUninit::uninit(); 256];
+    let mut control = SendAncillaryBuffer::new(&mut control_space);
+    if !borrowed.is_empty() {
+        control.push(SendAncillaryMessage::ScmRights(&borrowed));
+    }
+    let iov = [IoSlice::new(body.as_bytes())];
+    let sent = sendmsg(&stream, &iov, &mut control, SendFlags::empty())
+        .map_err(|error| io_path(io::Error::from_raw_os_error(error.raw_os_error())))?;
+    // The ancillary data rides the first bytes regardless; whatever the first
+    // sendmsg did not take — a large peer list outpacing the reader, a signal
+    // — continues as plain byte stream, exactly as the fd-less `request`
+    // writes it.
+    if sent < body.len() {
+        use std::io::Write as _;
+        (&stream)
+            .write_all(&body.as_bytes()[sent..])
+            .map_err(io_path)?;
+    }
+    stream.shutdown(NetShutdown::Write).map_err(io_path)?;
+    let mut reply = String::new();
+    let mut stream = stream;
+    stream.read_to_string(&mut reply).map_err(io_path)?;
+    Ok(reply)
+}
+
+/// The non-Linux invoker never activates: there is no `SO_MARK` to need
+/// privilege for, so the daemon's own bind always suffices and the request
+/// is the plain one.
+#[cfg(not(target_os = "linux"))]
+pub fn request_with_sockets(
+    path: &Path,
+    body: &str,
+    _sockets: crate::net::ActivatedSockets,
+) -> Result<String, crate::error::Error> {
+    request(path, body)
+}
+
 /// Answer one request against the device. `privileged` is the accept loop's
 /// SO_PEERCRED verdict: an unprivileged `get` renders with secrets redacted
 /// (the `vallum`-group console's read role); `set` is refused at the accept
@@ -540,6 +675,7 @@ pub fn handle(
     request: Request,
     privileged: bool,
     mut migration: Option<&mut crate::reach::migration::MigrationComposition>,
+    socket_fds: Vec<std::os::fd::OwnedFd>,
     log: crate::logging::Logger,
 ) -> String {
     match request {
@@ -548,7 +684,14 @@ pub fn handle(
             !privileged,
         ),
         Request::Set(_) if !privileged => uapi::render_errno(EPERM),
-        Request::Set(set) => match apply(device, context, set, migration.as_deref_mut(), log) {
+        Request::Set(set) => match apply(
+            device,
+            context,
+            set,
+            migration.as_deref_mut(),
+            socket_fds,
+            log,
+        ) {
             Ok(()) => {
                 // Drivers are reconciled, not tracked: whichever mutation just
                 // ran — removal, replace, rollback — any driver whose peer is
@@ -704,6 +847,7 @@ fn apply(
     context: &mut ControlContext,
     set: Set,
     mut migration: Option<&mut crate::reach::migration::MigrationComposition>,
+    socket_fds: Vec<std::os::fd::OwnedFd>,
     log: crate::logging::Logger,
 ) -> Result<(), i32> {
     if let Some(seed) = set.private_key {
@@ -733,16 +877,59 @@ fn apply(
     let desired_mark = set.fwmark.unwrap_or(current_mark);
     if desired_port != current_listen.port() || desired_mark != current_mark {
         let address = SocketAddr::new(current_listen.ip(), desired_port);
-        match crate::net::bind_with_transport_options(
-            context.carrier,
-            address,
-            desired_mark,
-            crate::net::TransportOptions {
-                tcp_upgrade: context.tcp_upgrade.as_deref(),
-                ss_psk: context.ss_psk.as_deref(),
-                tls_sni: context.tls_sni.as_deref(),
-            },
-        ) {
+        let options = crate::net::TransportOptions {
+            tcp_upgrade: context.tcp_upgrade.as_deref(),
+            ss_psk: context.ss_psk.as_deref(),
+            tls_sni: context.tls_sni.as_deref(),
+        };
+        // ADR-0065: a privileged invoker activates the replacement socket and
+        // passes it with the request, so the daemon never needs the marking
+        // capability. Order on the wire is datagram-first. When nothing was
+        // passed, fall back to the in-process bind — the correct outcome for
+        // every configuration whose rebind needs no privilege (fwmark 0), and
+        // the pre-existing loud failure otherwise.
+        let attempt = if socket_fds.is_empty() {
+            crate::net::bind_with_transport_options(context.carrier, address, desired_mark, options)
+        } else {
+            let mut sockets = crate::net::ActivatedSockets {
+                datagram: None,
+                listener: None,
+            };
+            let (want_datagram, want_listener) =
+                crate::net::ActivatedSockets::expected_for(context.carrier);
+            let mut incoming = socket_fds.into_iter();
+            if want_datagram {
+                sockets.datagram = incoming.next();
+            }
+            if want_listener {
+                sockets.listener = incoming.next();
+            }
+            // Anything beyond the expectation is dropped here — closed on
+            // the spot, never adopted.
+            drop(incoming);
+            crate::net::adopt_with_transport_options(
+                context.carrier,
+                sockets,
+                desired_mark,
+                options,
+            )
+            .and_then(|socket| {
+                // The adoption is only the rebind the operator asked for
+                // if the activated socket actually sits on the target
+                // tuple. Anything else is a client bug or a race, and it
+                // must fail here rather than swap in the wrong socket.
+                match socket.local_addr() {
+                    // Port 0 is the ephemeral request: any port the activator's
+                    // kernel picked is the right one.
+                    Ok(local) if desired_port == 0 || local.port() == desired_port => Ok(socket),
+                    Ok(local) => Err(io::Error::other(format!(
+                        "the passed socket is bound to {local}, not the rebind target {address}"
+                    ))),
+                    Err(error) => Err(error),
+                }
+            })
+        };
+        match attempt {
             Ok(socket) => {
                 let bound = socket.local_addr().unwrap_or(address);
                 context.socket.replace(socket);
@@ -758,7 +945,7 @@ fn apply(
                         Some(hint) => composition.set_local_hint(hint),
                         None => crate::log_warn!(
                             log,
-                            "no exact local address for migration validation after the                              rebind — roaming stays anchored on the previous hint"
+                            "no exact local address for migration validation after the rebind — roaming stays anchored on the previous hint"
                         ),
                     }
                 }
@@ -766,7 +953,7 @@ fn apply(
             Err(error) => {
                 crate::log_warn!(
                     log,
-                    "control-plane rebind to {address} (fwmark {desired_mark:#x}) failed:                      {error} — the running socket is untouched"
+                    "control-plane rebind to {address} (fwmark {desired_mark:#x}) failed: {error} — the running socket is untouched"
                 );
                 return Err(errno_for(&error));
             }
@@ -986,9 +1173,16 @@ mod tests {
             crate::keys::hex_encode(peer.public().as_bytes())
         );
         let request = uapi::parse(&body).expect("a legal set");
-        assert!(
-            handle(&mut device, &mut context, request, true, None, test_log()).contains("errno=0")
-        );
+        assert!(handle(
+            &mut device,
+            &mut context,
+            request,
+            true,
+            None,
+            vec![],
+            test_log()
+        )
+        .contains("errno=0"));
 
         let reply = handle(
             &mut device,
@@ -996,6 +1190,7 @@ mod tests {
             Request::Get,
             true,
             None,
+            vec![],
             test_log(),
         );
         assert!(reply.contains("allowed_ip=10.7.0.2/32"));
@@ -1021,9 +1216,16 @@ mod tests {
             crate::keys::hex_encode(peer.public().as_bytes())
         );
         let request = uapi::parse(&body).expect("a legal set");
-        assert!(
-            handle(&mut device, &mut context, request, true, None, test_log()).contains("errno=0")
-        );
+        assert!(handle(
+            &mut device,
+            &mut context,
+            request,
+            true,
+            None,
+            vec![],
+            test_log()
+        )
+        .contains("errno=0"));
 
         // Now replace the set with one peer whose key is the wrong length.
         // It parses - the length is the device's business - and the device
@@ -1031,7 +1233,15 @@ mod tests {
         let body =
             "set=1\nreplace_peers=true\npublic_key=00112233445566778899\nallowed_ip=10.7.0.3/32\n";
         let request = uapi::parse(body).expect("the request parses");
-        let reply = handle(&mut device, &mut context, request, true, None, test_log());
+        let reply = handle(
+            &mut device,
+            &mut context,
+            request,
+            true,
+            None,
+            vec![],
+            test_log(),
+        );
         assert!(
             !reply.contains("errno=0"),
             "the bad peer must be refused: {reply}"
@@ -1044,6 +1254,7 @@ mod tests {
             Request::Get,
             true,
             None,
+            vec![],
             test_log(),
         );
         assert!(
@@ -1071,9 +1282,16 @@ mod tests {
             "ab".repeat(32)
         );
         let request = uapi::parse(&body).expect("a legal set");
-        assert!(
-            handle(&mut device, &mut context, request, true, None, test_log()).contains("errno=0")
-        );
+        assert!(handle(
+            &mut device,
+            &mut context,
+            request,
+            true,
+            None,
+            vec![],
+            test_log()
+        )
+        .contains("errno=0"));
 
         // Unprivileged get: the snapshot answers, the secrets do not.
         let reply = handle(
@@ -1082,6 +1300,7 @@ mod tests {
             Request::Get,
             false,
             None,
+            vec![],
             test_log(),
         );
         assert!(reply.contains("private_key=(redacted)"), "{reply}");
@@ -1098,7 +1317,15 @@ mod tests {
         // Mutations are refused at the handler too — the accept loop is not
         // the only place that must say no.
         let request = uapi::parse(&body).expect("a legal set");
-        let reply = handle(&mut device, &mut context, request, false, None, test_log());
+        let reply = handle(
+            &mut device,
+            &mut context,
+            request,
+            false,
+            None,
+            vec![],
+            test_log(),
+        );
         assert!(
             reply.contains("errno=1"),
             "unprivileged set must be EPERM: {reply}"
@@ -1129,9 +1356,16 @@ mod tests {
             crate::keys::hex_encode(&[0x07; 32])
         );
         let request = uapi::parse(&body).expect("a legal set");
-        assert!(
-            handle(&mut device, &mut context, request, true, None, test_log()).contains("errno=0")
-        );
+        assert!(handle(
+            &mut device,
+            &mut context,
+            request,
+            true,
+            None,
+            vec![],
+            test_log()
+        )
+        .contains("errno=0"));
 
         let reply = handle(
             &mut device,
@@ -1139,6 +1373,7 @@ mod tests {
             Request::Get,
             true,
             None,
+            vec![],
             test_log(),
         );
         assert!(
@@ -1166,18 +1401,35 @@ mod tests {
             "set=1\npublic_key={key}\nallowed_ip=10.7.0.2/32\n"
         ))
         .expect("a legal set");
-        assert!(handle(&mut device, &mut context, add, true, None, test_log()).contains("errno=0"));
+        assert!(handle(
+            &mut device,
+            &mut context,
+            add,
+            true,
+            None,
+            vec![],
+            test_log()
+        )
+        .contains("errno=0"));
         let remove =
             uapi::parse(&format!("set=1\npublic_key={key}\nremove=true\n")).expect("a legal set");
-        assert!(
-            handle(&mut device, &mut context, remove, true, None, test_log()).contains("errno=0")
-        );
+        assert!(handle(
+            &mut device,
+            &mut context,
+            remove,
+            true,
+            None,
+            vec![],
+            test_log()
+        )
+        .contains("errno=0"));
         let reply = handle(
             &mut device,
             &mut context,
             Request::Get,
             true,
             None,
+            vec![],
             test_log(),
         );
         assert!(!reply.contains(&format!("public_key={key}")));
@@ -1194,11 +1446,177 @@ mod tests {
         let before = context.socket.generation();
 
         let request = uapi::parse("set=1\nlisten_port=0\n").expect("a legal set");
-        assert!(
-            handle(&mut device, &mut context, request, true, None, test_log()).contains("errno=0")
-        );
+        assert!(handle(
+            &mut device,
+            &mut context,
+            request,
+            true,
+            None,
+            vec![],
+            test_log()
+        )
+        .contains("errno=0"));
         assert!(context.socket.generation() > before);
         assert_ne!(context.listen.port(), 0);
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_passed_socket_is_adopted_for_the_rebind() {
+        use std::os::fd::OwnedFd;
+
+        let suite: Arc<dyn CryptoSuite> = Arc::new(vallum_protocol::Suite::TriHybrid);
+        let me = StaticIdentity::generate(&*suite, &[0x07; 32]).expect("identity");
+        let mut rng = ZeroRng;
+        let mut device =
+            Device::new(Arc::clone(&suite), me, Vec::new(), &mut rng, 0).expect("device");
+        let mut context = context(suite);
+
+        // The invoker's half of ADR-0065: bind the replacement socket here,
+        // exactly as `activate_for_rebind` would, and hand the daemon the fd.
+        let activated = std::net::UdpSocket::bind(("127.0.0.1", 0)).expect("activation bind");
+        let port = activated.local_addr().expect("local addr").port();
+        let fd: OwnedFd = activated.into();
+        let before = context.socket.generation();
+
+        let request = uapi::parse(&format!("set=1\nlisten_port={port}\n")).expect("a legal set");
+        let reply = handle(
+            &mut device,
+            &mut context,
+            request,
+            true,
+            None,
+            vec![fd],
+            test_log(),
+        );
+        assert!(reply.contains("errno=0"), "the adopt reply: {reply}");
+        assert!(context.socket.generation() > before);
+        assert_eq!(context.listen.port(), port);
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_passed_socket_on_the_wrong_port_is_rejected() {
+        use std::os::fd::OwnedFd;
+
+        let suite: Arc<dyn CryptoSuite> = Arc::new(vallum_protocol::Suite::TriHybrid);
+        let me = StaticIdentity::generate(&*suite, &[0x07; 32]).expect("identity");
+        let mut rng = ZeroRng;
+        let mut device =
+            Device::new(Arc::clone(&suite), me, Vec::new(), &mut rng, 0).expect("device");
+        let mut context = context(suite);
+
+        let activated = std::net::UdpSocket::bind(("127.0.0.1", 0)).expect("activation bind");
+        let wrong_port = activated.local_addr().expect("local addr").port();
+        let fd: OwnedFd = activated.into();
+        let before = context.socket.generation();
+        let before_port = context.listen.port();
+
+        // The request targets a port the passed socket is not bound to: a
+        // client bug or a race, and the daemon must refuse rather than swap
+        // in the wrong socket.
+        let target = if wrong_port == 1 { 2 } else { 1 };
+        let request = uapi::parse(&format!("set=1\nlisten_port={target}\n")).expect("a legal set");
+        let reply = handle(
+            &mut device,
+            &mut context,
+            request,
+            true,
+            None,
+            vec![fd],
+            test_log(),
+        );
+        assert!(
+            !reply.contains("errno=0"),
+            "the mismatch must fail: {reply}"
+        );
+        assert_eq!(context.socket.generation(), before);
+        assert_eq!(context.listen.port(), before_port);
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn passed_sockets_cross_the_wire_intact() {
+        // The mechanism itself, end to end on a real unix socketpair: the
+        // client's sendmsg shape on one side, the accept loop's recvmsg
+        // collection on the other. If ancillary data or ordering is wrong
+        // anywhere in either direction, this fails.
+        use std::os::fd::{AsFd, OwnedFd};
+
+        let (left, right) = UnixStream::pair().expect("socketpair");
+        let probe = std::net::UdpSocket::bind(("127.0.0.1", 0)).expect("probe bind");
+        let probe_port = probe.local_addr().expect("local addr").port();
+        let probe_fd: OwnedFd = probe.into();
+
+        let sockets = crate::net::ActivatedSockets {
+            datagram: Some(probe_fd),
+            listener: None,
+        };
+
+        // The client half, but on the pair rather than a path: same sendmsg
+        // construction as `request_with_sockets`.
+        {
+            use rustix::net::{sendmsg, SendAncillaryBuffer, SendAncillaryMessage, SendFlags};
+            use std::io::IoSlice;
+            use std::mem::MaybeUninit;
+
+            let mut borrowed = Vec::new();
+            if let Some(fd) = &sockets.datagram {
+                borrowed.push(fd.as_fd());
+            }
+            let mut space = [MaybeUninit::uninit(); 256];
+            let mut control = SendAncillaryBuffer::new(&mut space);
+            control.push(SendAncillaryMessage::ScmRights(&borrowed));
+            let body = b"set=1\nlisten_port=1\n";
+            let iov = [IoSlice::new(body)];
+            let sent = sendmsg(&left, &iov, &mut control, SendFlags::empty()).expect("sendmsg");
+            assert_eq!(sent, body.len());
+        }
+
+        // The server half: the same recv_capturing the accept loop runs.
+        let mut buffer = [0u8; 512];
+        let capture = recv_capturing(&right, &mut buffer).expect("recv_capturing");
+        assert_eq!(&buffer[..capture.bytes], b"set=1\nlisten_port=1\n");
+        assert_eq!(capture.fds.len(), 1, "exactly one fd must arrive");
+
+        // And the fd that arrived is a live handle on the probe socket: its
+        // port answers what the probe bound.
+        let arrived: std::net::UdpSocket = capture.fds.into_iter().next().expect("the fd").into();
+        assert_eq!(arrived.local_addr().expect("local addr").port(), probe_port);
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn passed_sockets_without_a_rebind_are_dropped_untouched() {
+        use std::os::fd::OwnedFd;
+
+        let suite: Arc<dyn CryptoSuite> = Arc::new(vallum_protocol::Suite::TriHybrid);
+        let me = StaticIdentity::generate(&*suite, &[0x07; 32]).expect("identity");
+        let mut rng = ZeroRng;
+        let mut device =
+            Device::new(Arc::clone(&suite), me, Vec::new(), &mut rng, 0).expect("device");
+        let mut context = context(suite);
+
+        let activated = std::net::UdpSocket::bind(("127.0.0.1", 0)).expect("activation bind");
+        let fd: OwnedFd = activated.into();
+        let before = context.socket.generation();
+        let before_port = context.listen.port();
+
+        // The set carries no device change at all: nothing implies a rebind,
+        // so the passed socket is closed with the request, not adopted.
+        let request = uapi::parse("set=1\n").expect("a legal set");
+        let reply = handle(
+            &mut device,
+            &mut context,
+            request,
+            true,
+            None,
+            vec![fd],
+            test_log(),
+        );
+        assert!(reply.contains("errno=0"), "the no-op reply: {reply}");
+        assert_eq!(context.socket.generation(), before);
+        assert_eq!(context.listen.port(), before_port);
     }
 
     #[test]
@@ -1215,9 +1633,16 @@ mod tests {
             crate::keys::hex_encode(peer.public().as_bytes())
         );
         let request = uapi::parse(&body).expect("a legal set");
-        assert!(
-            handle(&mut device, &mut context, request, true, None, test_log()).contains("errno=2")
-        );
+        assert!(handle(
+            &mut device,
+            &mut context,
+            request,
+            true,
+            None,
+            vec![],
+            test_log()
+        )
+        .contains("errno=2"));
     }
 
     /// A rotation update names both keys and lives on the row it names.
@@ -1242,16 +1667,32 @@ mod tests {
             "set=1\npublic_key={old_key}\nvallum_name=laptop\nallowed_ip=10.7.0.2/32\n"
         ))
         .expect("a legal set");
-        assert!(handle(&mut device, &mut context, add, true, None, test_log()).contains("errno=0"));
+        assert!(handle(
+            &mut device,
+            &mut context,
+            add,
+            true,
+            None,
+            vec![],
+            test_log()
+        )
+        .contains("errno=0"));
 
         let rotate = uapi::parse(&format!(
             "set=1\npublic_key={new_key}\nvallum_previous_public_key={old_key}\
              \nvallum_name=laptop\nupdate_only=true\n"
         ))
         .expect("a legal rotation");
-        assert!(
-            handle(&mut device, &mut context, rotate, true, None, test_log()).contains("errno=0")
-        );
+        assert!(handle(
+            &mut device,
+            &mut context,
+            rotate,
+            true,
+            None,
+            vec![],
+            test_log()
+        )
+        .contains("errno=0"));
 
         let reply = handle(
             &mut device,
@@ -1259,6 +1700,7 @@ mod tests {
             Request::Get,
             true,
             None,
+            vec![],
             test_log(),
         );
         // The row is keyed by the new key now, and the window reports the old.
@@ -1300,7 +1742,16 @@ mod tests {
             "set=1\npublic_key={old_key}\nvallum_name=laptop\n"
         ))
         .expect("a legal set");
-        assert!(handle(&mut device, &mut context, add, true, None, test_log()).contains("errno=0"));
+        assert!(handle(
+            &mut device,
+            &mut context,
+            add,
+            true,
+            None,
+            vec![],
+            test_log()
+        )
+        .contains("errno=0"));
         let rotate = uapi::parse(&format!(
             "set=1\npublic_key={new_key}\nvallum_previous_public_key={old_key}\
              \nvallum_name=laptop\nupdate_only=true\n"
@@ -1312,6 +1763,7 @@ mod tests {
             rotate.clone(),
             true,
             None,
+            vec![],
             test_log()
         )
         .contains("errno=0"));
@@ -1321,18 +1773,27 @@ mod tests {
             Request::Get,
             true,
             None,
+            vec![],
             test_log(),
         ));
 
-        assert!(
-            handle(&mut device, &mut context, rotate, true, None, test_log()).contains("errno=0")
-        );
+        assert!(handle(
+            &mut device,
+            &mut context,
+            rotate,
+            true,
+            None,
+            vec![],
+            test_log()
+        )
+        .contains("errno=0"));
         let after = uapi::parse_response(&handle(
             &mut device,
             &mut context,
             Request::Get,
             true,
             None,
+            vec![],
             test_log(),
         ));
         assert_eq!(
@@ -1364,24 +1825,47 @@ mod tests {
             "set=1\npublic_key={old_key}\nvallum_name=laptop\n"
         ))
         .expect("a legal set");
-        assert!(handle(&mut device, &mut context, add, true, None, test_log()).contains("errno=0"));
+        assert!(handle(
+            &mut device,
+            &mut context,
+            add,
+            true,
+            None,
+            vec![],
+            test_log()
+        )
+        .contains("errno=0"));
         let rotate = uapi::parse(&format!(
             "set=1\npublic_key={new_key}\nvallum_previous_public_key={old_key}\
              \nvallum_name=laptop\nupdate_only=true\n"
         ))
         .expect("a legal rotation");
-        assert!(
-            handle(&mut device, &mut context, rotate, true, None, test_log()).contains("errno=0")
-        );
+        assert!(handle(
+            &mut device,
+            &mut context,
+            rotate,
+            true,
+            None,
+            vec![],
+            test_log()
+        )
+        .contains("errno=0"));
 
         let finalize = uapi::parse(&format!(
             "set=1\npublic_key={new_key}\nvallum_previous_public_key=(none)\
              \nupdate_only=true\n"
         ))
         .expect("a legal finalize");
-        assert!(
-            handle(&mut device, &mut context, finalize, true, None, test_log()).contains("errno=0")
-        );
+        assert!(handle(
+            &mut device,
+            &mut context,
+            finalize,
+            true,
+            None,
+            vec![],
+            test_log()
+        )
+        .contains("errno=0"));
 
         assert!(!device.peer_by_kem(old.public().as_bytes()).is_some());
         let reply = uapi::parse_response(&handle(
@@ -1390,6 +1874,7 @@ mod tests {
             Request::Get,
             true,
             None,
+            vec![],
             test_log(),
         ));
         assert_eq!(
@@ -1419,9 +1904,16 @@ mod tests {
              \nvallum_name=laptop\n"
         ))
         .expect("a legal rotation on an empty daemon");
-        assert!(
-            handle(&mut device, &mut context, rotate, true, None, test_log()).contains("errno=0")
-        );
+        assert!(handle(
+            &mut device,
+            &mut context,
+            rotate,
+            true,
+            None,
+            vec![],
+            test_log()
+        )
+        .contains("errno=0"));
 
         assert!(device.peer_by_kem(new.public().as_bytes()).is_some());
         assert!(device.peer_by_kem(old.public().as_bytes()).is_some());
@@ -1431,6 +1923,7 @@ mod tests {
             Request::Get,
             true,
             None,
+            vec![],
             test_log(),
         );
         assert!(reply.contains(&format!("public_key={new_key}")), "{reply}");

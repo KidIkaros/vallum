@@ -13,7 +13,7 @@ use clap::Args;
 use vallum_protocol::sans_io::crypto::SharedSecret;
 use vallum_protocol::Suite;
 
-use crate::config::{self, Config, ResolveConfig};
+use crate::config::{self, Carrier, Config, ResolveConfig};
 use crate::control;
 use crate::keys;
 use crate::uapi::{errno, field as uapi_field};
@@ -89,7 +89,10 @@ pub struct SetconfArgs {
 }
 
 /// The control socket: the explicit path, or the config's `control` field.
-pub(crate) fn control_path(config: Option<&Path>, explicit: Option<&Path>) -> Result<PathBuf, Error> {
+pub(crate) fn control_path(
+    config: Option<&Path>,
+    explicit: Option<&Path>,
+) -> Result<PathBuf, Error> {
     if let Some(path) = explicit {
         return Ok(path.to_path_buf());
     }
@@ -542,19 +545,94 @@ pub fn panic() -> Result<(), Error> {
     }
 }
 
+/// Send a control-plane apply, activating the rebind socket when the apply
+/// implies one (ADR-0065).
+///
+/// The daemon's rebind needs `SO_MARK`, which the privilege-dropped daemon
+/// cannot set — but the invoker here can, because whoever completes a `set`
+/// against the control socket is privileged in fact. When the desired config
+/// moves the listen port or the fwmark off the daemon's current values, the
+/// replacement sockets are bound and marked *here* and passed with the
+/// request; the daemon adopts them. When nothing implies a rebind — or the
+/// daemon is too old to describe itself — the request is the plain one and
+/// every behavior is exactly as before.
+///
+/// The fwmark-only rebind (same port, new mark) cannot be activated: the
+/// port is still held by the running socket, so the activation bind fails
+/// `EADDRINUSE`. That shape never worked — the in-process path binds the
+/// same way — and the error here at least names why.
+fn apply_request(path: &Path, body: &str, current: &str) -> Result<String, Error> {
+    let response = crate::uapi::parse_response(current);
+    let carrier = response
+        .field(crate::uapi::field::VALLUM_CARRIER)
+        .and_then(|name| match name {
+            "udp" => Some(Carrier::Udp),
+            "lwo" => Some(Carrier::Lwo),
+            "auto" => Some(Carrier::Auto),
+            "tcp" => Some(Carrier::Tcp),
+            "ss" => Some(Carrier::Ss),
+            "tls" => Some(Carrier::Tls),
+            "quic" => Some(Carrier::Quic),
+            _ => None,
+        });
+    let current_listen: Option<std::net::SocketAddr> = response
+        .field(crate::uapi::field::VALLUM_LISTEN)
+        .and_then(|value| value.parse().ok());
+    let current_port = response
+        .field(crate::uapi::field::LISTEN_PORT)
+        .and_then(|value| value.parse::<u16>().ok());
+    let current_mark = response
+        .field(crate::uapi::field::FWMARK)
+        .and_then(|value| value.parse::<u32>().ok());
+
+    // The body is what the daemon will apply: activation is needed exactly
+    // when it carries a listen-port or fwmark change off the daemon's current
+    // values. (Anything the flow chose not to emit — `setconf` without
+    // `replace` never emits device lines — is not a rebind, whatever the
+    // config file says.)
+    let body_field = |name: &str| {
+        body.lines()
+            .find_map(|line| line.strip_prefix(&format!("{name}=")).map(str::to_owned))
+    };
+    let desired_port = body_field("listen_port").and_then(|value| value.parse::<u16>().ok());
+    let desired_mark = body_field("fwmark").and_then(|value| value.parse::<u32>().ok());
+    let port_moves = matches!(desired_port, Some(port) if current_port != Some(port));
+    let mark_moves = matches!(desired_mark, Some(mark) if current_mark != Some(mark));
+
+    let (Some(carrier), Some(listen)) = (carrier, current_listen) else {
+        return control::request(path, body);
+    };
+    if !port_moves && !mark_moves {
+        return control::request(path, body);
+    }
+
+    let target_port = desired_port.unwrap_or_else(|| listen.port());
+    let target = std::net::SocketAddr::new(listen.ip(), target_port);
+    let mark = desired_mark.or(current_mark).unwrap_or(0);
+    let sockets = crate::net::activate_for_rebind(carrier, target, mark).map_err(|error| {
+        Error::Precondition(format!(
+            "rebind to {target} (fwmark {mark:#x}): the replacement socket could not be \
+             activated here ({error}). The daemon runs privilege-dropped and cannot mark \
+             the socket itself — re-run this apply as root (or with CAP_NET_ADMIN) so the \
+             socket can be activated at the invocation site"
+        ))
+    })?;
+    control::request_with_sockets(path, body, sockets)
+}
+
 pub fn setconf(args: &SetconfArgs, replace: bool) -> Result<(), Error> {
     let path = control_path(Some(args.config.as_path()), args.control.as_deref())?;
     let resolved = resolve_config(args.config.as_path())?;
+    let current = control::request(&path, "get=1\n")?;
     let mut body = String::from("set=1\n");
     if replace {
-        let current = control::request(&path, "get=1\n")?;
         body.push_str(&device_lines(&resolved, &resolved.seed, &current));
         body.push_str("replace_peers=true\n");
     }
     for peer in &resolved.peers {
         body.push_str(&peer_lines(peer));
     }
-    let reply = control::request(&path, &body)?;
+    let reply = apply_request(&path, &body, &current)?;
     expect_ok(path.as_path(), &reply)
 }
 
@@ -717,7 +795,7 @@ pub fn syncconf(args: &SetconfArgs) -> Result<SyncReport, Error> {
         body.push_str(&peer_lines(peer));
         body.push_str("replace_allowed_ips=true\n");
     }
-    let reply = control::request(&path, &body)?;
+    let reply = apply_request(&path, &body, &current)?;
     expect_ok(path.as_path(), &reply)?;
     Ok(SyncReport {
         added_peers,

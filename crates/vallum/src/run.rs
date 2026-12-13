@@ -406,6 +406,9 @@ pub(crate) enum Input {
     Control {
         request: crate::uapi::Request,
         privileged: bool,
+        /// Sockets the invoker activated and passed for a rebind (ADR-0065),
+        /// datagram-first. Empty for every other request shape.
+        socket_fds: Vec<std::os::fd::OwnedFd>,
         reply: mpsc::Sender<String>,
     },
 }
@@ -1123,6 +1126,7 @@ pub fn run(
                 Ok(Input::Control {
                     request,
                     privileged,
+                    socket_fds,
                     reply,
                 }) => {
                     // Reassembly counters live in `segments`, so fold them in before
@@ -1141,6 +1145,7 @@ pub fn run(
                             request,
                             privileged,
                             migration.as_mut(),
+                            socket_fds,
                             log,
                         ),
                         None => crate::uapi::render_errno(crate::uapi::errno::ENOSYS),

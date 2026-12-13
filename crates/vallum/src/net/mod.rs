@@ -172,6 +172,202 @@ pub fn bind_with_transport_options(
     })
 }
 
+/// What the invoker passed for a rebind: the activated socket set, ordered
+/// datagram-first then stream-listener. One fd covers every carrier but
+/// `auto`, which carries its datagram socket and its TCP listener together.
+///
+/// The fds are owned: whoever receives them is responsible for closing or
+/// adopting them, and an adoption that fails partway drops the rest.
+#[derive(Debug)]
+pub struct ActivatedSockets {
+    pub datagram: Option<std::os::fd::OwnedFd>,
+    pub listener: Option<std::os::fd::OwnedFd>,
+}
+
+impl ActivatedSockets {
+    /// The socket count this carrier expects — `auto` is the only pair.
+    pub fn expected_for(carrier: Carrier) -> (bool, bool) {
+        match carrier {
+            Carrier::Udp | Carrier::Lwo | Carrier::Ss | Carrier::Quic => (true, false),
+            Carrier::Tcp | Carrier::Tls => (false, true),
+            Carrier::Auto => (true, true),
+        }
+    }
+}
+
+/// Verify a passed fd is the socket shape the carrier expects, before any
+/// construction happens around it. A wrong-shape fd is a client bug, and it
+/// must fail here — loudly, at the rebind — not as a transport that accepts
+/// and then misbehaves.
+#[cfg(target_os = "linux")]
+fn verify_socket_shape(fd: &std::os::fd::OwnedFd, want_datagram: bool) -> io::Result<()> {
+    use rustix::net::sockopt;
+    let socket_type = sockopt::socket_type(fd)
+        .map_err(|e| io::Error::other(format!("SO_TYPE on the passed socket: {e}")))?;
+    let is_datagram = socket_type == rustix::net::SocketType::DGRAM;
+    let is_stream = socket_type == rustix::net::SocketType::STREAM;
+    if want_datagram && !is_datagram {
+        return Err(io::Error::other(
+            "the passed socket is not a datagram socket — the invoker activated the wrong shape",
+        ));
+    }
+    if !want_datagram && !is_stream {
+        return Err(io::Error::other(
+            "the passed socket is not a stream socket — the invoker activated the wrong shape",
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn verify_socket_shape(_fd: &std::os::fd::OwnedFd, _want_datagram: bool) -> io::Result<()> {
+    Ok(())
+}
+
+/// Bind the socket set a rebind of `carrier` onto `address` needs, for the
+/// invoker to pass (ADR-0065). The mirror of [`adopt_with_transport_options`]:
+/// same shapes, same order — datagram first, then listener. The invoker runs
+/// privileged, so the `SO_MARK` here succeeds; everything it produces is then
+/// handed to the daemon, which never needs the capability.
+///
+/// Only the sockets are built — no transport machinery, no workers — because
+/// the invoker has no use for them; construction happens once, daemon-side,
+/// at adoption.
+///
+/// # Errors
+///
+/// Whatever the binds report — including the `SO_MARK` `EPERM` when the
+/// invoker itself lacks `CAP_NET_ADMIN`, which is exactly the honest answer
+/// an unprivileged invoker should get.
+pub fn activate_for_rebind(
+    carrier: Carrier,
+    address: SocketAddr,
+    fwmark: u32,
+) -> io::Result<ActivatedSockets> {
+    let (want_datagram, want_listener) = ActivatedSockets::expected_for(carrier);
+    let mut datagram_local_port = None;
+    let datagram = if want_datagram {
+        let socket = bind_udp_socket(address, fwmark)?;
+        datagram_local_port = Some(socket.local_addr()?.port());
+        Some(std::os::fd::OwnedFd::from(socket))
+    } else {
+        None
+    };
+    // `auto` pairs both sockets on one port: the listener must target the
+    // port the datagram socket actually took, which differs from `address`
+    // only for an ephemeral (port 0) bind. The port is read before the
+    // socket is consumed into its fd.
+    let auto_port = if carrier == Carrier::Auto && want_datagram {
+        datagram_local_port
+    } else {
+        None
+    };
+    let listener = if want_listener {
+        let target = match auto_port {
+            Some(port) => SocketAddr::new(address.ip(), port),
+            None => address,
+        };
+        Some(std::os::fd::OwnedFd::from(listen_socket(target, fwmark)?))
+    } else {
+        None
+    };
+    Ok(ActivatedSockets { datagram, listener })
+}
+
+/// Adopt invoker-activated sockets into the carrier's transport (ADR-0065).
+///
+/// The mirror of [`bind_with_transport_options`]: same carriers, same
+/// options, but the sockets arrive already bound and marked by the
+/// privileged client rather than being created here. The non-socket state —
+/// keys, TLS configuration, the sans-IO endpoint, the racing machinery — is
+/// constructed exactly as a self-bind would construct it.
+///
+/// # Errors
+///
+/// If the fd set does not match the carrier's expectation, a socket is the
+/// wrong shape, or the transport construction fails.
+pub fn adopt_with_transport_options(
+    carrier: Carrier,
+    sockets: ActivatedSockets,
+    fwmark: u32,
+    options: TransportOptions<'_>,
+) -> io::Result<Arc<dyn DatagramSocket>> {
+    use std::os::fd::OwnedFd;
+
+    fn need(fd: Option<OwnedFd>, what: &str) -> io::Result<OwnedFd> {
+        fd.ok_or_else(|| {
+            io::Error::other(format!(
+                "the invoker passed no {what} socket for this carrier"
+            ))
+        })
+    }
+
+    fn unexpected(fd: &Option<OwnedFd>, what: &str) -> io::Result<()> {
+        if fd.is_some() {
+            return Err(io::Error::other(format!(
+                "the invoker passed a {what} socket this carrier does not use"
+            )));
+        }
+        Ok(())
+    }
+
+    Ok(match carrier {
+        Carrier::Udp | Carrier::Lwo | Carrier::Ss | Carrier::Quic => {
+            unexpected(&sockets.listener, "listener")?;
+            let fd = need(sockets.datagram, "datagram")?;
+            verify_socket_shape(&fd, true)?;
+            let socket = UdpSocket::from(fd);
+            match carrier {
+                Carrier::Udp => Arc::new(UdpTransport::from_socket(socket)),
+                Carrier::Lwo => Arc::new(LwoTransport::from_socket(socket)),
+                Carrier::Ss => Arc::new(SsTransport::from_socket(socket, options.ss_psk)),
+                _ => Arc::new(crate::tls_quic::QuicTransport::from_socket_with_options(
+                    socket,
+                    options.tls_sni,
+                )?),
+            }
+        }
+        Carrier::Tcp | Carrier::Tls => {
+            unexpected(&sockets.datagram, "datagram")?;
+            let fd = need(sockets.listener, "listener")?;
+            verify_socket_shape(&fd, false)?;
+            let listener = TcpListener::from(fd);
+            match carrier {
+                Carrier::Tcp => Arc::new(TcpTransport::from_listener_with_upgrade(
+                    listener,
+                    fwmark,
+                    options.tcp_upgrade,
+                )?),
+                _ => Arc::new(crate::tls_quic::TlsTransport::from_listener_with_options(
+                    listener,
+                    fwmark,
+                    options.tls_sni,
+                )?),
+            }
+        }
+        Carrier::Auto => {
+            let datagram = need(sockets.datagram, "datagram")?;
+            let listener_fd = need(sockets.listener, "listener")?;
+            verify_socket_shape(&datagram, true)?;
+            verify_socket_shape(&listener_fd, false)?;
+            let lwo = Arc::new(LwoTransport::from_socket(UdpSocket::from(datagram)));
+            let actual = lwo.local_addr()?;
+            let tcp = Arc::new(TcpTransport::from_listener_with_upgrade(
+                TcpListener::from(listener_fd),
+                fwmark,
+                options.tcp_upgrade,
+            )?);
+            Arc::new(AutoTransport::compose(
+                lwo,
+                tcp,
+                actual,
+                AUTO_TCP_STAGGER,
+                AUTO_UDP_LOCK,
+            ))
+        }
+    })
+}
+
 /// Receive the next queued inbound datagram with a 250ms timeout so rebinds
 /// can wake a blocked reader loop.
 pub(crate) fn recv_queued(
@@ -428,13 +624,24 @@ impl UdpTransport {
     /// `CAP_NET_ADMIN`).
     pub fn bind_with_fwmark(address: SocketAddr, fwmark: u32) -> io::Result<Self> {
         let socket = bind_udp_socket(address, fwmark)?;
-        Ok(Self {
+        Ok(Self::from_socket(socket))
+    }
+
+    /// Wrap an already-bound, already-configured UDP socket.
+    ///
+    /// This is the invoker-activated rebind path (ADR-0065): the socket was
+    /// bound and marked by the privileged client and passed over the control
+    /// socket, so every option `bind_udp_socket` applies is already in force
+    /// on the file description. The transport's own bookkeeping is all that
+    /// is constructed here.
+    pub fn from_socket(socket: UdpSocket) -> Self {
+        Self {
             socket,
             lwo_peers: Mutex::new(HashSet::new()),
             has_lwo_peers: AtomicBool::new(false),
             #[cfg(target_os = "linux")]
             echo_peers: Mutex::new(HashMap::new()),
-        })
+        }
     }
 
     /// Remember the destination `source` wrote to, so a reply can claim it.
@@ -676,9 +883,14 @@ impl LwoTransport {
     ///
     /// If the address cannot be bound, or the mark cannot be set.
     pub fn bind_with_fwmark(address: SocketAddr, fwmark: u32) -> io::Result<Self> {
-        Ok(Self {
-            udp: UdpTransport::bind_with_fwmark(address, fwmark)?,
-        })
+        Ok(Self::from_socket(bind_udp_socket(address, fwmark)?))
+    }
+
+    /// The invoker-activated rebind path (ADR-0065): adopt a passed socket.
+    pub fn from_socket(socket: UdpSocket) -> Self {
+        Self {
+            udp: UdpTransport::from_socket(socket),
+        }
     }
 }
 
@@ -740,13 +952,19 @@ impl std::fmt::Debug for SsTransport {
 impl SsTransport {
     /// Bind an AEAD-obfuscated UDP socket with an optional PSK.
     pub fn bind_with_psk(address: SocketAddr, fwmark: u32, psk: Option<&str>) -> io::Result<Self> {
+        Ok(Self::from_socket(bind_udp_socket(address, fwmark)?, psk))
+    }
+
+    /// The invoker-activated rebind path (ADR-0065): adopt a passed socket.
+    /// The key material is local state, never carried by the socket.
+    pub fn from_socket(socket: UdpSocket, psk: Option<&str>) -> Self {
         let suite = Suite::TriHybrid;
         let key = ss::derive_ss_key(&suite, psk);
-        Ok(Self {
-            udp: UdpTransport::bind_with_fwmark(address, fwmark)?,
+        Self {
+            udp: UdpTransport::from_socket(socket),
             key,
             suite,
-        })
+        }
     }
 
     fn seal_packet(&self, bytes: &[u8]) -> io::Result<Vec<u8>> {
@@ -895,7 +1113,18 @@ impl TcpTransport {
         fwmark: u32,
         tcp_upgrade: Option<&str>,
     ) -> io::Result<Self> {
-        let listener = listen_socket(address, fwmark)?;
+        Self::from_listener_with_upgrade(listen_socket(address, fwmark)?, fwmark, tcp_upgrade)
+    }
+
+    /// Adopt an already-bound, already-marked TCP listener — the
+    /// invoker-activated rebind path (ADR-0065). The fwmark is still carried
+    /// because accepted connections and outbound dials are marked with it;
+    /// the listener itself arrives fully configured.
+    pub fn from_listener_with_upgrade(
+        listener: TcpListener,
+        fwmark: u32,
+        tcp_upgrade: Option<&str>,
+    ) -> io::Result<Self> {
         let local = listener.local_addr()?;
         let closed = Arc::new(AtomicBool::new(false));
         let connections: Arc<Mutex<HashMap<SocketAddr, Arc<TcpStream>>>> =
@@ -1250,6 +1479,22 @@ impl AutoTransport {
             }
         };
 
+        Ok(Self::compose(lwo, tcp, local, stagger, udp_lock))
+    }
+
+    /// Compose an already-bound LWO datagram transport and TCP listener
+    /// transport into the auto carrier — the invoker-activated rebind path
+    /// (ADR-0065): both sockets were bound and marked by the privileged
+    /// client and passed over the control socket, so the port-matching and
+    /// marking are already in force and only the racing machinery is
+    /// constructed here.
+    pub(crate) fn compose(
+        lwo: Arc<LwoTransport>,
+        tcp: Arc<TcpTransport>,
+        local: SocketAddr,
+        stagger: Duration,
+        udp_lock: Duration,
+    ) -> Self {
         let closed = Arc::new(AtomicBool::new(false));
         let (inbound_tx, inbound_rx) = mpsc::sync_channel(CARRIER_QUEUE);
         let inbound_dropped = Arc::new(AtomicU64::new(0));
@@ -1277,7 +1522,7 @@ impl AutoTransport {
             stagger,
         );
 
-        Ok(Self {
+        Self {
             local,
             lwo,
             tcp,
@@ -1286,7 +1531,7 @@ impl AutoTransport {
             inbound: Mutex::new(inbound_rx),
             inbound_dropped,
             peers,
-        })
+        }
     }
 
     fn decide_outbound(&self, destination: SocketAddr, bytes: &[u8]) -> Outbound {

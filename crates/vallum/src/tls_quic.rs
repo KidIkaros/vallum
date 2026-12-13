@@ -273,9 +273,20 @@ impl TlsTransport {
         fwmark: u32,
         tls_sni: Option<&str>,
     ) -> io::Result<Self> {
+        Self::from_listener_with_options(listen_socket(address, fwmark)?, fwmark, tls_sni)
+    }
+
+    /// Adopt an already-bound, already-marked TCP listener as a TLS
+    /// transport — the invoker-activated rebind path (ADR-0065). The fwmark
+    /// is still carried here because the dispatcher marks outbound dials
+    /// with it; the listener itself arrives fully configured.
+    pub fn from_listener_with_options(
+        listener: TcpListener,
+        fwmark: u32,
+        tls_sni: Option<&str>,
+    ) -> io::Result<Self> {
         let sni = normalize_sni(tls_sni);
         let (server_cfg, client_cfg) = build_tls_configs(&sni, TLS_ALPN)?;
-        let listener = listen_socket(address, fwmark)?;
         let local = listener.local_addr()?;
         let closed = Arc::new(AtomicBool::new(false));
         let peers: Arc<Mutex<HashMap<SocketAddr, Arc<TlsPeerHandle>>>> =
@@ -652,6 +663,15 @@ impl QuicTransport {
         fwmark: u32,
         tls_sni: Option<&str>,
     ) -> io::Result<Self> {
+        Self::from_socket_with_options(bind_udp_socket(address, fwmark)?, tls_sni)
+    }
+
+    /// Adopt an already-bound, already-configured UDP socket as a QUIC
+    /// DATAGRAM transport — the invoker-activated rebind path (ADR-0065):
+    /// the socket was bound and marked by the privileged client, and the
+    /// sans-IO endpoint machinery is constructed here exactly as a self-bind
+    /// would construct it.
+    pub fn from_socket_with_options(socket: UdpSocket, tls_sni: Option<&str>) -> io::Result<Self> {
         let sni = normalize_sni(tls_sni);
         let (server_tls, client_tls) = build_tls_configs(&sni, QUIC_ALPN)?;
 
@@ -673,7 +693,6 @@ impl QuicTransport {
         let mut quic_client_cfg = QuicClientCfg::new(Arc::new(quic_client_crypto));
         quic_client_cfg.transport_config(transport_cfg);
 
-        let socket = bind_udp_socket(address, fwmark)?;
         socket.set_nonblocking(true)?;
         let local = socket.local_addr()?;
 
