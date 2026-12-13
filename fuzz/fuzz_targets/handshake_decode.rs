@@ -6,7 +6,7 @@
 use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|data: &[u8]| {
-    if let Ok(message) = vallum_core::wire::Message::parse(data) {
+    if let Ok(message) = vallum_protocol::sans_io::core::wire::Message::parse(data) {
         // The tags the handshake uses, exercised as typed extraction: wrong
         // lengths must be clean errors, never panics.
         for tag in 0u16..=0x40 {

@@ -4,7 +4,7 @@
 // any counter sequence — including wraparound-adjacent values.
 #![no_main]
 use libfuzzer_sys::fuzz_target;
-use vallum_core::replay::ReplayFilter;
+use vallum_protocol::sans_io::core::replay::ReplayFilter;
 
 fuzz_target!(|data: &[u8]| {
     let mut window = ReplayFilter::new();

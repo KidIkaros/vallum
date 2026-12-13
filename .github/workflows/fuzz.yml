@@ -5,7 +5,8 @@
 # and the artifact upload, which are the two things a crash needs to be
 # reproducible.
 #
-# One checkout: the crypto SDK is a git dependency and cargo fetches it.
+# One checkout: the crypto SDK and the protocol crates are git dependencies
+# and cargo fetches them.
 #
 # The runner follows repository visibility: self-hosted while private (no forks
 # exist, so no untrusted code), GitHub-hosted the moment it is public (see

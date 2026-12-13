@@ -4,7 +4,7 @@
 // must never panic or produce padding arithmetic that overflows a datagram.
 #![no_main]
 use libfuzzer_sys::fuzz_target;
-use vallum_core::shaping::Machine;
+use vallum_protocol::sans_io::core::shaping::Machine;
 
 fuzz_target!(|data: &[u8]| {
     // Drive the constructor validation with byte-derived sizes: padding

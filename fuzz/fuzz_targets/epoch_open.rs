@@ -9,7 +9,7 @@ use libfuzzer_sys::fuzz_target;
 fuzz_target!(|data: &[u8]| {
     // A datagram-shaped input: header parse is the pre-authentication cost
     // every data packet pays, and it must be linear and panic-free.
-    let _ = vallum_core::wire::Message::parse(data);
+    let _ = vallum_protocol::sans_io::core::wire::Message::parse(data);
     if data.len() >= 16 {
         let counter = u64::from_be_bytes(data[8..16].try_into().unwrap());
         // Counter arithmetic near the reject horizon must not overflow in

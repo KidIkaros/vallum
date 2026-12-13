@@ -9,8 +9,14 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
-vallum-core = { path = "../../vallum-protocol/crates/vallum-core" }
-vallum-tunnel = { path = "../../vallum-protocol/crates/vallum-tunnel" }
+# The protocol pin is the same crate and tag the product build pins, so the
+# fuzz evidence describes exactly what the product ships and cargo unifies the
+# two resolution lines into one version. CI needs no sibling checkout — the
+# layout only the operator's machine happened to have is what broke the fuzz
+# build at the protocol split. Bump in lockstep with the workspace pin in the
+# root Cargo.toml; when protocol work in flight needs fuzzing before its tag
+# exists, patch the source locally — the same override the product build uses.
+vallum-protocol = { git = "https://github.com/KidIkaros/vallum-protocol.git", tag = "v0.5.2", default-features = false, features = ["origin-crypto", "hqc", "ml-kem", "tunnel", "carrier", "reach"] }
 vallum = { path = "../crates/vallum" }
 
 [[bin]]
@@ -70,3 +76,4 @@ doc = false
 
 
 [workspace]
+

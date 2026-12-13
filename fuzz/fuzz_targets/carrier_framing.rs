@@ -4,7 +4,7 @@
 // the in-place rewrite, whatever their length.
 #![no_main]
 use libfuzzer_sys::fuzz_target;
-use vallum_tunnel::lwo::{derive_mask, pad_and_mask_in_place};
+use vallum_protocol::carrier::lwo::{derive_mask, pad_and_mask_in_place};
 
 fuzz_target!(|data: &[u8]| {
     let mut packet = data.to_vec();

@@ -7,7 +7,7 @@
 #![no_main]
 use libfuzzer_sys::fuzz_target;
 use std::net::SocketAddr;
-use vallum_tunnel::Segments;
+use vallum_protocol::carrier::Segments;
 
 fuzz_target!(|data: &[u8]| {
     let mut segments = Segments::new();
