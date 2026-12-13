@@ -92,15 +92,21 @@ const ALLOWED: &[(&str, i64)] = {
         ("write", c::SYS_write),
         ("pread64", c::SYS_pread64),
         ("close", c::SYS_close),
-        // The datagram carrier.
+        // The datagram carrier. `recvmsg` and `sendmsg` are the Linux
+        // `IP_PKTINFO`/`IPV6_PKTINFO` source-echo path (#70): every inbound
+        // datagram captures its local destination via ancillary data so
+        // replies claim the address the peer wrote to on multihomed or
+        // hairpinned hosts.
         ("recvfrom", c::SYS_recvfrom),
+        ("recvmsg", c::SYS_recvmsg),
         ("sendto", c::SYS_sendto),
+        ("sendmsg", c::SYS_sendmsg),
         ("sendmmsg", c::SYS_sendmmsg),
         // The stream carrier (ADR-0026): it dials and marks after the drop. It
         // reads and writes each frame with `read`/`write`; nothing in the crate
-        // calls `sendmsg`, `recvmsg`, `recvmmsg` or a `*_vectored` form, and no
-        // trace has ever seen one, so none is allowed. `shutdown` is: the
-        // carrier takes a stream down deliberately when a peer stops answering.
+        // calls `recvmmsg` or a `*_vectored` form, and no trace has ever seen
+        // one, so none is allowed. `shutdown` is: the carrier takes a stream
+        // down deliberately when a peer stops answering.
         ("socket", c::SYS_socket),
         ("connect", c::SYS_connect),
         ("shutdown", c::SYS_shutdown),

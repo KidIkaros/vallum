@@ -59,6 +59,8 @@ Phase 2 closes that gap: `IP_PKTINFO` via `recvmsg` on the UDP carrier, which re
 
 **This is the second decision the operator must ratify**: widening the sandbox syscall surface for precision, versus accepting the phase-1 degradation permanently.
 
+> **Update (reconciling #70):** Commit `6778b8a` (`fix(carrier): reply from the address the peer wrote to — IP_PKTINFO echo`) subsequently introduced `recvmsg` and `sendmsg` on the UDP carrier hot path for `IP_PKTINFO`/`IPV6_PKTINFO` source-address echo, ahead of migration phase 2. `sandbox.rs` and `scripts/seccomp-expected.txt` now permit `recvmsg` and `sendmsg` (verified live by `scripts/seccomp-trace.sh`) so `seccomp = "enforce"` stays functional. What remains deferred to phase 2 is extending `DatagramSocket` to pass the captured local destination up into `MigrationComposition` for multihomed validation exactness (plus any `recvmmsg` batching study).
+
 ### D5 — Probe demultiplexing is by exact wire magic, then outstanding-transaction ownership
 
 `VRP2` migration datagrams arriving on the tunnel socket are not tunnel wire format. The UDP reader classifies them by magic before the device sees them and routes them to the composition layer, which owns a driver-per-peer map. An inbound probe is offered to the driver whose outstanding transaction or validated tuple matches its source; probes that match nothing are dropped within the validator's own rate-limited echo policy. Anti-amplification byte accounting is the validator's internal three-times-received ceiling, fed by the composition with `bytes_received` from the trigger — the host never implements its own accounting.

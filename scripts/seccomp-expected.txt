@@ -29,9 +29,12 @@ write
 pread64
 close
 
-# The datagram carrier.
+# The datagram carrier. `recvmsg` and `sendmsg` carry the `IP_PKTINFO` /
+# `IPV6_PKTINFO` ancillary data for the source-echo fix (#70).
 recvfrom
+recvmsg
 sendto
+sendmsg
 sendmmsg
 
 # The stream carrier: dials and marks after the drop; `shutdown` is the
