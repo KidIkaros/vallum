@@ -308,6 +308,7 @@ pub fn status(args: &StatusArgs) -> Result<(), Error> {
         .map_or(0, |since| since.as_secs());
     let verdict = verdict(live.as_deref(), guard, resolved, now);
     let account_hint = account_hint(&config, verdict);
+    let coverage = policy::Coverage::of(&config);
 
     if args.json {
         let report = serde_json::json!({
@@ -321,6 +322,11 @@ pub fn status(args: &StatusArgs) -> Result<(), Error> {
                 GuardState::Unknown => "unknown",
             },
             "policy": resolved.as_str(),
+            "coverage": {
+                "v4": coverage.v4,
+                "v6": coverage.v6,
+                "word": coverage.word(),
+            },
             "account_hint": account_hint,
         });
         println!(
@@ -341,6 +347,18 @@ pub fn status(args: &StatusArgs) -> Result<(), Error> {
             }
         );
         println!("{:<10} {}", "policy", resolved.as_str());
+        // Only the gap shape is printed: a dual tunnel and a split tunnel both
+        // have nothing to explain, and a row that is almost always absent
+        // keeps its meaning when it does appear. This is annotation, not
+        // failure — whether the uncovered family should also fail the verdict
+        // is the coverage decision of #67, not a fact this verb can assert.
+        if let Some(missing) = coverage.uncovered_family() {
+            println!(
+                "{:<10} {} full tunnel — {missing} traffic does not transit it",
+                "coverage",
+                coverage.word(),
+            );
+        }
         if let Some(hint) = &account_hint {
             println!("{:<10} {}", "account", hint);
         }

@@ -173,6 +173,32 @@ persistent_keepalive = 25
 
 `vallum-quick` adds one route per prefix on `up`, and removes them on `down`.
 
+### Which families the tunnel covers
+
+A full tunnel is only as wide as its enrolment. What transits is decided by
+the claim in `allowed_ips` *and* an interface address in that family — both
+halves, per family. When one family is missing, its traffic never transits
+the tunnel: under the bare guard it exits the physical network directly, and
+under an installed egress policy (`vallum policy on`) it is dropped instead.
+
+Which enrolment you used decides what you got:
+
+- **`vallum peer add` / bundle / ticket enrolment** assigns one address per
+  family the server's overlay has. On a dual-stack server (the default:
+  `10.7.0.0/20` plus `fd00:7::/64`) the client carries both families and
+  claims both default routes — full coverage.
+- **reach pairing** carries exactly one assigned address on the wire today,
+  so a reach-enrolled exit tunnel is single-family — in practice IPv4-only:
+  IPv6 traffic is outside the tunnel whatever the guard posture. Dual-stack
+  reach enrolment is a wire-format evolution, not a flag.
+
+The boundary is visible rather than silent. Pairing prints the notice at
+enrolment time, `vallum status` annotates a one-sided full tunnel with a
+`coverage` row, `vallum doctor` warns on it (and says whether this host's
+IPv6 exits the host right now), the metrics exposition carries it as
+`vallum_client_coverage`, and a leak-check verdict that verified only one
+family says the other was not probed.
+
 ### The egress guard
 
 Routing alone cannot keep a full tunnel sealed. Any process that binds a

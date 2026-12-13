@@ -150,6 +150,80 @@ pub fn resolve(config: &Config) -> Mode {
     }
 }
 
+/// Which families of host traffic actually transit the tunnel.
+///
+/// A family is covered only when the config *claims* its default route (some
+/// peer's `allowed_ips` carries `0.0.0.0/0` or `::/0`) **and** the interface
+/// *carries* that family. The two halves are independent in a hand-written
+/// config, and neither alone suffices: a claim with no address behind it
+/// cannot install its route, so the traffic falls through to the physical
+/// default — the same outcome as never claiming it. The generated paths
+/// (`peer add`, `write_peer_config`) keep claim inside carry, so for them the
+/// coverage is exactly what the interface carries.
+///
+/// The interesting shape is the one-sided one. Both families covered is a
+/// whole tunnel; neither is a split tunnel that never promised anything. But
+/// exactly one covered is a full-tunnel promise with a family missing — the
+/// IPv6 coverage gap of #67, invisible everywhere until this was written down.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Coverage {
+    /// IPv4 internet traffic transits the tunnel.
+    pub v4: bool,
+    /// IPv6 internet traffic transits the tunnel.
+    pub v6: bool,
+}
+
+impl Coverage {
+    /// Evaluate a config's effective coverage.
+    #[must_use]
+    pub fn of(config: &Config) -> Self {
+        let mut claim_v4 = false;
+        let mut claim_v6 = false;
+        for peer in &config.peers {
+            for prefix in &peer.allowed_ips {
+                let prefix = prefix.trim();
+                if prefix == "0.0.0.0/0" {
+                    claim_v4 = true;
+                } else if prefix == "::/0" {
+                    claim_v6 = true;
+                }
+            }
+        }
+        let (carry_v4, carry_v6) = carries(config);
+        Self {
+            v4: claim_v4 && carry_v4,
+            v6: claim_v6 && carry_v6,
+        }
+    }
+
+    /// The family a one-sided full tunnel leaves outside, if any.
+    ///
+    /// What happens to that family's traffic is a posture question this
+    /// primitive deliberately does not answer: under the bare killswitch it
+    /// exits the physical network directly, and under an installed egress
+    /// guard it is dropped — either way it does not transit the tunnel,
+    /// which is the fact every surface can state without contradiction.
+    #[must_use]
+    pub fn uncovered_family(&self) -> Option<&'static str> {
+        match (self.v4, self.v6) {
+            (true, false) => Some("IPv6"),
+            (false, true) => Some("IPv4"),
+            _ => None,
+        }
+    }
+
+    /// The coverage as one machine-readable word, for the metrics label.
+    #[must_use]
+    pub fn word(&self) -> &'static str {
+        match (self.v4, self.v6) {
+            (true, true) => "dual",
+            (true, false) => "ipv4-only",
+            (false, true) => "ipv6-only",
+            (false, false) => "split",
+        }
+    }
+}
+
 /// Which families the tunnel itself carries, from its own addresses.
 ///
 /// This is the authority, not `allowed_ips`: a config can claim a family the
@@ -686,6 +760,73 @@ allowed_ips = ["10.7.0.1/32"]
     fn a_full_tunnel_under_auto_is_not_declined() {
         let full = config(&FULL_V4.replace("policy = \"on\"\n", ""));
         assert!(!declines_guard(&full, Mode::from_config(&full)));
+    }
+
+    #[test]
+    fn a_v4_only_full_tunnel_leaves_v6_uncovered() {
+        // The #67 shape exactly: the claim and the interface are both v4-only,
+        // so v6 traffic transits nothing, and the gap must be nameable.
+        let coverage = Coverage::of(&config(FULL_V4));
+        assert_eq!(coverage.word(), "ipv4-only");
+        assert_eq!(coverage.uncovered_family(), Some("IPv6"));
+    }
+
+    #[test]
+    fn a_dual_stack_full_tunnel_covers_both_families() {
+        let dual = config(
+            &FULL_V4
+                .replace(
+                    "addresses = [\"10.7.0.2/32\"]",
+                    "addresses = [\"10.7.0.2/32\", \"fd00:7::2/128\"]",
+                )
+                .replace(
+                    "allowed_ips = [\"0.0.0.0/0\"]",
+                    "allowed_ips = [\"0.0.0.0/0\", \"::/0\"]",
+                ),
+        );
+        let coverage = Coverage::of(&dual);
+        assert_eq!(coverage.word(), "dual");
+        assert_eq!(coverage.uncovered_family(), None);
+    }
+
+    #[test]
+    fn a_v6_claim_with_no_v6_address_is_not_coverage() {
+        // Claim without carry cannot install the route: the traffic falls
+        // through to the physical default, which is the same outcome as never
+        // claiming it — the coverage must not credit the assertion.
+        let broken = config(&FULL_V4.replace(
+            "allowed_ips = [\"0.0.0.0/0\"]",
+            "allowed_ips = [\"0.0.0.0/0\", \"::/0\"]",
+        ));
+        let coverage = Coverage::of(&broken);
+        assert!(!coverage.v6, "the claim has no address behind it");
+        assert_eq!(coverage.uncovered_family(), Some("IPv6"));
+    }
+
+    #[test]
+    fn a_split_tunnel_has_no_coverage_gap() {
+        // Nothing is promised, so nothing is missing: the uncovered-family
+        // signal belongs to the full-tunnel shape alone.
+        let coverage = Coverage::of(&config(SPLIT_V4));
+        assert_eq!(coverage.word(), "split");
+        assert_eq!(coverage.uncovered_family(), None);
+    }
+
+    #[test]
+    fn a_v6_only_full_tunnel_leaves_v4_uncovered() {
+        // Rare in practice, but the shape is symmetric and the mirror image
+        // must not report the wrong family.
+        let v6_only = config(
+            &FULL_V4
+                .replace(
+                    "addresses = [\"10.7.0.2/32\"]",
+                    "addresses = [\"fd00:7::2/128\"]",
+                )
+                .replace("allowed_ips = [\"0.0.0.0/0\"]", "allowed_ips = [\"::/0\"]"),
+        );
+        let coverage = Coverage::of(&v6_only);
+        assert_eq!(coverage.word(), "ipv6-only");
+        assert_eq!(coverage.uncovered_family(), Some("IPv4"));
     }
 
     #[test]

@@ -28,6 +28,21 @@ servers and clients carry it; a `--control`-only scrape deliberately omits it,
 because guard state and policy mode are properties of the host + config, not of
 a bare socket.
 
+The same scrape carries `vallum_client_coverage` — which address families the
+host's full tunnel actually transits (`dual`, `ipv4-only`, `ipv6-only`,
+`split`):
+
+| Metric | Meaning |
+|---|---|
+| `vallum_client_coverage{interface,coverage}` | one series naming the tunnel's family coverage |
+
+This is the coverage-boundary signal: a full tunnel that carries only IPv4
+leaves IPv6 traffic outside it — not a leak the guard failed to stop, but a
+boundary the enrolment never covered, invisible until it is measured. Alert on
+`coverage="ipv4-only"` if dual-stack matters to the fleet; unlike the verdict
+the series is a static config property, so it is emitted even when the daemon
+is down.
+
 Interface counters (absent on daemons older than the telemetry work — absent
 means unknown, never a false zero):
 

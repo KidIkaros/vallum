@@ -97,10 +97,29 @@ pub fn metrics(args: &MetricsArgs) -> Result<(), Error> {
         }
         _ => String::new(),
     };
+    // Coverage rides beside the verdict for the same reason the verdict rides
+    // the scrape: the alert for "this full tunnel does not carry IPv6" should
+    // not require an operator to have read the enrolment output months ago.
+    // Unlike the verdict it is daemon-independent — a static config property —
+    // so it is emitted even when the daemon is dead, which is exactly when its
+    // absence would otherwise go unnoticed.
+    let coverage_text = args
+        .config
+        .as_deref()
+        .and_then(config_from)
+        .map(|loaded| {
+            coverage_family(
+                &args.prefix,
+                &policy::interface_name(&loaded),
+                policy::Coverage::of(&loaded).word(),
+            )
+        })
+        .unwrap_or_default();
+    let host_text = format!("{verdict_text}{coverage_text}");
     let text = match &reply {
         Ok(reply) => {
             let response = uapi::parse_response(reply);
-            format!("{}\n{}", verdict_text, render(&response, &args.prefix, now))
+            format!("{}\n{}", host_text, render(&response, &args.prefix, now))
         }
         Err(_) => {
             // A scrape should see `up 0`, not silence: staleness hides a dead
@@ -110,7 +129,7 @@ pub fn metrics(args: &MetricsArgs) -> Result<(), Error> {
                  # TYPE {0}_up gauge\n\
                  {0}_up 0\n",
                 args.prefix
-            ) + &verdict_text
+            ) + &host_text
         }
     };
     // One trailing newline: the textfile collector tolerates it missing but
@@ -184,6 +203,23 @@ fn verdict_family(prefix: &str, interface: &str, word: &str) -> String {
         "# HELP {prefix}_client_verdict The verdict `vallum status` reports for this host.\n\
          # TYPE {prefix}_client_verdict gauge\n\
          {prefix}_client_verdict{{interface=\"{}\",verdict=\"{}\"}} 1\n",
+        escape(interface),
+        escape(word)
+    )
+}
+
+/// One coverage family, `…_client_coverage{interface="…",coverage="…"} 1`.
+///
+/// Same single-series shape as the verdict, for the same reason: the alert
+/// matches `coverage="ipv4-only"` and the overwrite-atomic rename means the
+/// collector never reads a half-written transition. All four words are
+/// emitted, `split` included — a series that vanishes when the tunnel goes
+/// split is indistinguishable from a scrape that failed.
+fn coverage_family(prefix: &str, interface: &str, word: &str) -> String {
+    format!(
+        "# HELP {prefix}_client_coverage The tunnel family coverage `vallum status` reports for this host.\n\
+         # TYPE {prefix}_client_coverage gauge\n\
+         {prefix}_client_coverage{{interface=\"{}\",coverage=\"{}\"}} 1\n",
         escape(interface),
         escape(word)
     )
@@ -808,6 +844,21 @@ errno=0\n";
         let active = text
             .lines()
             .filter(|line| line.starts_with("vallum_client_verdict{"))
+            .count();
+        assert_eq!(active, 1);
+    }
+
+    #[test]
+    fn the_coverage_family_names_one_shape() {
+        let text = coverage_family("vallum", "vallum0", "ipv4-only");
+        assert!(text.contains("# HELP vallum_client_coverage "));
+        assert!(text.contains("# TYPE vallum_client_coverage gauge"));
+        assert!(
+            text.contains("vallum_client_coverage{interface=\"vallum0\",coverage=\"ipv4-only\"} 1")
+        );
+        let active = text
+            .lines()
+            .filter(|line| line.starts_with("vallum_client_coverage{"))
             .count();
         assert_eq!(active, 1);
     }

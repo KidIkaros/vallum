@@ -639,6 +639,9 @@ fn run_joiner(
     say!(
         "Reach paired! Assigned {my_addr_cidr}, endpoint={final_endpoint}, allowed_ips={allowed:?}"
     );
+    if let Some(note) = coverage_notice(&outcome.capability, joiner_addrs) {
+        say!("{note}");
+    }
     say!(
         "Config: {} (key: {})",
         out_path.display(),
@@ -1095,6 +1098,38 @@ struct PeerConfigSpec<'a> {
     allowed_ips: &'a [String],
 }
 
+/// The enrolment-time coverage notice, when pairing just wrote a full tunnel
+/// that leaves an address family outside it.
+///
+/// `Exit` asks for both families — that is what "exit" means — but the reach
+/// wire carries one assigned address, so the written tunnel covers only that
+/// address's family and `write_peer_config` filters the other family's
+/// default-route claim away. The joining operator is the one whose traffic
+/// is outside, and enrolment is the moment the boundary is created: saying
+/// nothing here is how the gap stayed invisible in production (#67). The
+/// offerer side never needs the notice — its peer route is the narrow `/32`
+/// or `/128` either way.
+fn coverage_notice(capability: &ReachCapability, addresses: &[String]) -> Option<String> {
+    if !matches!(capability, ReachCapability::Exit) {
+        return None;
+    }
+    let has_v4 = addresses.iter().any(|a| !a.contains(':'));
+    let has_v6 = addresses.iter().any(|a| a.contains(':'));
+    let (carried, missing) = match (has_v4, has_v6) {
+        (true, false) => ("IPv4", "IPv6"),
+        (false, true) => ("IPv6", "IPv4"),
+        _ => return None,
+    };
+    Some(format!(
+        "note: this is an {carried}-only full tunnel.\n  \
+         Pairing assigned only an {carried} tunnel address, so {missing} traffic does not\n  \
+         transit the tunnel — it exits the physical network directly, unless an\n  \
+         egress guard is installed to drop it. Reach pairing carries one address\n  \
+         family today; `vallum peer add` on a server with {missing} in its overlay\n  \
+         enrols both families."
+    ))
+}
+
 fn write_peer_config(spec: &PeerConfigSpec<'_>) -> Result<(), Error> {
     ensure_parent_dir(spec.out_toml, "create config directory")?;
     let iface = sanitize_name(spec.iface_raw);
@@ -1295,5 +1330,43 @@ mod tests {
         assert!(!text.contains("fwmark"));
         assert!(!text.contains("dns ="));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_exit_pairing_with_only_a_v4_address_produces_the_v6_notice() {
+        // The production shape: the capability asked for full coverage and
+        // the wire delivered one v4 address. The notice is the enrolment-time
+        // half of making that boundary visible.
+        let notice = coverage_notice(&ReachCapability::Exit, &["10.7.0.5/20".to_owned()])
+            .expect("a one-sided exit tunnel is announced");
+        assert!(notice.contains("IPv4-only"), "{notice}");
+        assert!(notice.contains("IPv6 traffic does not"), "{notice}");
+        assert!(notice.contains("peer add"), "{notice}");
+    }
+
+    #[test]
+    fn mesh_and_service_pairings_have_no_coverage_notice() {
+        // They never claimed the internet, so nothing is missing from them.
+        let mesh = ReachCapability::MeshOnly {
+            subnet: "10.7.0.0/20".to_owned(),
+        };
+        assert!(coverage_notice(&mesh, &["10.7.0.5/20".to_owned()]).is_none());
+        let service = ReachCapability::ServicePort {
+            subnet: "10.7.0.0/20".to_owned(),
+            ports: vec![443],
+        };
+        assert!(coverage_notice(&service, &["10.7.0.5/20".to_owned()]).is_none());
+    }
+
+    #[test]
+    fn a_dual_family_assignment_or_a_v6_only_one_notice_correctly() {
+        // Both families present: nothing to say. Mirror image: the missing
+        // family is IPv4, and the notice must not blame IPv6 for it.
+        let dual = vec!["10.7.0.5/20".to_owned(), "fd00:7::5/64".to_owned()];
+        assert!(coverage_notice(&ReachCapability::Exit, &dual).is_none());
+        let v6_only = coverage_notice(&ReachCapability::Exit, &["fd00:7::5/64".to_owned()])
+            .expect("a v6-only exit tunnel is announced too");
+        assert!(v6_only.contains("IPv6-only"), "{v6_only}");
+        assert!(v6_only.contains("IPv4 traffic does not"), "{v6_only}");
     }
 }

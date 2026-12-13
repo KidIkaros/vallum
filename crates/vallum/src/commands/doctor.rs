@@ -306,6 +306,9 @@ pub fn doctor(args: &DoctorArgs, allow_insecure_key: bool) -> Result<(), Error> 
         if let Some(leak_check) = check_leak_guard(args.config.as_deref(), resolved) {
             checks.push(leak_check);
         }
+        if let Some(coverage_check) = check_coverage(file_config.as_ref()) {
+            checks.push(coverage_check);
+        }
         if let Some(route_check) = check_route_leak(args.config.as_deref(), resolved, tunnel_live) {
             checks.push(route_check);
         }
@@ -1215,6 +1218,62 @@ fn check_leak_guard(
         arp_ignore_strict: sysctl_eq("/proc/sys/net/ipv4/conf/all/arp_ignore", "2"),
     };
     Some(evaluate_leak_guard(interface, &inputs))
+}
+
+/// The coverage-boundary check: a full tunnel that leaves one address family
+/// outside it, made visible.
+///
+/// Unlike the leak checks this one needs neither a live tunnel nor a guard —
+/// coverage is a static property of the config, and the boundary exists
+/// whenever the tunnel runs. The host probe is supplementary: it answers
+/// whether the uncovered family is exposed on *this* network right now, which
+/// is severity information, not detection. A split tunnel never promised
+/// anything, so the check is absent for it rather than passing vacuously.
+fn check_coverage(config: Option<&vallum_config::Config>) -> Option<Check> {
+    let coverage = crate::policy::Coverage::of(config?);
+    if !coverage.v4 && !coverage.v6 {
+        return None;
+    }
+    // The probe runs only when the v6 gap exists to be described — the pass
+    // detail does not use it, and a dual tunnel's v6 routes into the tunnel
+    // where the lookup would answer confusion instead of exposure. The
+    // mirror gap needs no probe: IPv4 is present on essentially every host.
+    let v6_route_dev = if coverage.uncovered_family() == Some("IPv6") {
+        ip_route_dev("-6", "2606:4700:4700::1111")
+    } else {
+        None
+    };
+    Some(evaluate_coverage(&coverage, v6_route_dev.as_deref()))
+}
+
+fn evaluate_coverage(coverage: &crate::policy::Coverage, v6_route_dev: Option<&str>) -> Check {
+    let Some(missing) = coverage.uncovered_family() else {
+        return Check::new(
+            "coverage",
+            Status::Pass,
+            "the full tunnel carries both address families",
+        );
+    };
+    let carried = if missing == "IPv6" { "IPv4" } else { "IPv6" };
+    let exposure = match (missing, v6_route_dev) {
+        ("IPv6", Some(dev)) => format!(
+            "this host's IPv6 internet traffic exits via `{dev}` right now, outside the tunnel"
+        ),
+        ("IPv6", None) => "this host has no IPv6 route right now, but on any network offering \
+                           IPv6 that traffic exits outside the tunnel"
+            .to_owned(),
+        _ => "IPv4 traffic exits the physical network directly".to_owned(),
+    };
+    Check::new(
+        "coverage",
+        Status::Warn,
+        format!(
+            "this is a {carried}-only full tunnel: {missing} traffic does not transit it — \
+             {exposure}. An installed egress guard drops the uncovered family instead of \
+             leaking it; `vallum peer add` enrolment assigns both families when the server \
+             overlay has {missing} (reach pairing carries one family today)"
+        ),
+    )
 }
 
 #[allow(clippy::struct_excessive_bools)]
@@ -2328,6 +2387,46 @@ mod tests {
         );
         assert_eq!(unguarded.status, super::Status::Warn);
         assert!(unguarded.detail.contains("not installed"));
+    }
+
+    #[test]
+    fn coverage_evaluation_warns_on_the_gap_with_exposure_and_remedy() {
+        use crate::policy::Coverage;
+
+        let v4_only = Coverage {
+            v4: true,
+            v6: false,
+        };
+        let exposed = super::evaluate_coverage(&v4_only, Some("eth0"));
+        assert_eq!(exposed.status, super::Status::Warn);
+        assert!(exposed.detail.contains("IPv4-only"), "{}", exposed.detail);
+        assert!(exposed.detail.contains("via `eth0`"), "{}", exposed.detail);
+        assert!(exposed.detail.contains("peer add"), "{}", exposed.detail);
+
+        let unexposed = super::evaluate_coverage(&v4_only, None);
+        assert_eq!(unexposed.status, super::Status::Warn);
+        assert!(
+            unexposed.detail.contains("no IPv6 route right now"),
+            "{}",
+            unexposed.detail
+        );
+
+        let dual = Coverage { v4: true, v6: true };
+        let whole = super::evaluate_coverage(&dual, None);
+        assert_eq!(whole.status, super::Status::Pass);
+
+        let v6_only = Coverage {
+            v4: false,
+            v6: true,
+        };
+        let mirror = super::evaluate_coverage(&v6_only, None);
+        assert_eq!(mirror.status, super::Status::Warn);
+        assert!(mirror.detail.contains("IPv6-only"), "{}", mirror.detail);
+        assert!(
+            mirror.detail.contains("IPv4 traffic"),
+            "the mirror gap must name its own missing family: {}",
+            mirror.detail
+        );
     }
 
     #[test]
