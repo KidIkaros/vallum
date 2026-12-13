@@ -251,8 +251,19 @@ fn quic_wire_overhead_is_measured_not_guessed() {
     server.send_to(knock, client_addr).expect("pong");
     let _ = recv_until(&client, Instant::now() + Duration::from_secs(5)).expect("client recv pong");
 
-    // Now measure: payload datagrams of a known size, well clear of ACK-only
-    // traffic, several samples because frames can batch.
+    // Now measure. The structural floor — short header, DATAGRAM frame header,
+    // AEAD tag — is invariant for a given connection, but any sample can also
+    // carry bundled control traffic: quinn-proto rides pending ACK frames in
+    // outgoing data packets rather than always sending them standalone, and
+    // the handshake's completion stragglers discharge into the first datagrams
+    // after it. That noise only ever *adds* bytes, so the minimum across
+    // enough samples is the noise-free floor — provided some samples escape
+    // it. Cadence is what makes escaping possible: at a fast pace the control
+    // traffic cannot ride every packet (empirically every second datagram at
+    // 20 ms escapes), while at a slow pace every sample carries noise. The
+    // original 120 ms pacing with five samples is exactly what made this test
+    // flaky: whether any sample escaped noise was a race the slow CI machine
+    // sometimes lost, and the failure looked like the model being wrong.
     let payload_len = 1000usize;
     let payload = vec![0x5Au8; payload_len];
     {
@@ -261,23 +272,31 @@ fn quic_wire_overhead_is_measured_not_guessed() {
         };
         sizes.clear();
     }
-    for _ in 0..5 {
+    for _ in 0..16 {
         client.send_to(&payload, proxy_addr).expect("measured send");
-        thread::sleep(Duration::from_millis(120));
+        thread::sleep(Duration::from_millis(20));
     }
     thread::sleep(Duration::from_millis(400));
     recorder.stop.store(1, Ordering::Relaxed);
 
     let sizes = recorder.sizes.lock().expect("sizes").clone();
-    // The purest sample: the smallest datagram at or above the payload size,
-    // which is the payload with the least batching noise around it.
-    let purest = sizes
+    // The purest sample: the smallest datagram at or above the payload size —
+    // the payload with no control noise around it. The measurement is only
+    // evidence if the floor was actually reached more than once: a lone
+    // minimum could be noise coincidence, so demand corroboration.
+    let floor_size = sizes
         .iter()
         .copied()
         .filter(|n| *n >= payload_len)
         .min()
         .unwrap_or_else(|| panic!("no payload-sized datagrams recorded; saw {sizes:?}"));
-    let measured = purest - payload_len;
+    let floor_samples = sizes.iter().filter(|n| **n == floor_size).count();
+    assert!(
+        floor_samples >= 3,
+        "the measurement never repeatedly escaped control noise: floor {floor_size} hit \
+         {floor_samples} time(s) in {sizes:?} — the samples are noise, not evidence"
+    );
+    let measured = floor_size - payload_len;
     assert!(
         measured >= 16,
         "a QUIC datagram carries at least its AEAD tag; measured {measured} (sizes {sizes:?})"
