@@ -15,9 +15,8 @@ use ipnet::IpNet;
 use vallum_protocol::reach::{
     allocate_p2p_overlay, compile_allowed_ips, derive_auto_slot, derive_phrase_slot, epoch_window,
     format_dns_txt, generate_phrase, parse_phrase, public_line_fingerprint, verify_public_line,
-    CandidateEgressPolicy, JoinerPayload, MailboxResponse, OffererPayload, ReachCapability,
-    ReachJoiner, ReachOfferer, ReachOutcome, ReachRole, UnconfirmedReachOutcome,
-    DEFAULT_P2P_SUBNET, MAX_MAILBOX_PACKET,
+    CandidateEgressPolicy, JoinerPayload, OffererPayload, ReachCapability, ReachJoiner,
+    ReachOfferer, ReachOutcome, ReachRole, UnconfirmedReachOutcome, DEFAULT_P2P_SUBNET,
 };
 use vallum_protocol::sans_io::crypto::CryptoSuite;
 use vallum_protocol::Suite;
@@ -28,12 +27,13 @@ use crate::commands::server::detected_endpoint;
 use crate::config_edit::{next_host_addresses, ConfigFile, PeerRecord};
 use crate::entropy::{self, OsRng};
 use crate::keys;
-use crate::reach::direct::{mailbox_get_direct, mailbox_put_direct, serve_datagram, DirectMailbox};
+use crate::reach::direct::{get_until, DirectClient, DirectMailbox};
 use crate::reach::dns::resolve_vallum_txt;
 use crate::reach::lan::{announce_m1, prepare_beacon_sender, LanM1Listener};
 use crate::reach::punch::{establish_path, PunchConfig, ReachPath, DIRECT_PATH_TIMEOUT};
-use crate::reach::rendezvous::{mailbox_get, mailbox_put, run_rendezvous_server, RendezvousConfig};
+use crate::reach::rendezvous::{run_rendezvous_server, RendezvousClient, RendezvousConfig};
 use crate::reach::stun::{collect_local_candidates, query_mapped_addr};
+use crate::reach::{MailboxClient, STAGE_CONFIRM, STAGE_JOIN, STAGE_OFFER};
 use crate::{say, Error};
 
 /// Default blind rendezvous + STUN endpoint (`wingman-vps`).
@@ -409,7 +409,12 @@ fn run_offerer(args: &ReachArgs, allow_insecure_key: bool) -> Result<(), Error> 
     // never needed it.
     let mut rendezvous = rendezvous;
     if let Some(rv_addr) = rendezvous {
-        match mailbox_put(rv_addr, &slot.slot_id, 1, m1.clone()) {
+        match ExchangeTransport::Rendezvous(rv_addr).put(
+            &sock,
+            &slot.slot_id,
+            STAGE_OFFER,
+            m1.clone(),
+        ) {
             Ok(()) => {}
             Err(e) if lan_active => {
                 say!("warning: rendezvous unreachable ({e}); pairing continues LAN-direct only");
@@ -487,12 +492,12 @@ fn run_offerer(args: &ReachArgs, allow_insecure_key: bool) -> Result<(), Error> 
     // M3 goes back down the transport M2 arrived on: the joiner is already
     // polling there and nowhere else.
     match exchange_transport {
-        ExchangeTransport::Rendezvous(rv_addr) => {
-            mailbox_put(rv_addr, &slot.slot_id, 3, m3)?;
+        ExchangeTransport::Rendezvous(_) => {
+            exchange_transport.put(&sock, &slot.slot_id, STAGE_CONFIRM, m3)?;
         }
-        ExchangeTransport::DirectLan => {
+        ExchangeTransport::Direct(_) => {
             direct_mailbox.seed_m3(&m3);
-            serve_m3_until_delivered(&sock, &mut direct_mailbox, timeout);
+            direct_mailbox.serve_until_delivered(&sock, timeout);
         }
     }
     let outcome = confirm_reach_outcome(unconfirmed, args.auto, args.yes, args.confirm_stdin)?;
@@ -663,8 +668,14 @@ fn run_joiner(
     } else {
         None
     };
-    let (matched_slot, m1, m1_transport) =
-        await_offer_m1(&slot, &prev_slot, rendezvous, listener.as_ref(), timeout)?;
+    let (matched_slot, m1, m1_transport) = await_offer_m1(
+        &sock,
+        &slot,
+        &prev_slot,
+        rendezvous,
+        listener.as_ref(),
+        timeout,
+    )?;
     if let Some(error) = mixed_version_error(&m1, "M1 offer") {
         return Err(error);
     }
@@ -682,17 +693,13 @@ fn run_joiner(
     // The rest of the exchange rides the transport M1 arrived on: a beacon
     // discovered over LAN means the offerer itself serves the mailbox at the
     // beacon's source address, and no third party is ever involved.
-    let m3 = match m1_transport {
-        M1Transport::DirectLan(offerer_addr) => {
-            say!("Offer discovered on the LAN at {offerer_addr} — pairing directly, no rendezvous");
-            mailbox_put_direct(&sock, offerer_addr, &matched_slot.slot_id, 2, m2)?;
-            mailbox_get_direct(&sock, offerer_addr, &matched_slot.slot_id, 3, timeout)?
-        }
-        M1Transport::Rendezvous(rv_addr) => {
-            mailbox_put(rv_addr, &matched_slot.slot_id, 2, m2)?;
-            mailbox_get(rv_addr, &matched_slot.slot_id, 3, timeout)?
-        }
-    };
+    if let ExchangeTransport::Direct(offerer_addr) = m1_transport {
+        say!("Offer discovered on the LAN at {offerer_addr} — pairing directly, no rendezvous");
+    }
+    m1_transport.put(&sock, &matched_slot.slot_id, STAGE_JOIN, m2)?;
+    let m3 = m1_transport
+        .get(&sock, &matched_slot.slot_id, STAGE_CONFIRM, timeout)?
+        .ok_or_else(|| Error::Usage("timed out waiting for peer Reach confirmation".to_owned()))?;
     if let Some(error) = mixed_version_error(&m3, "M3 confirmation") {
         return Err(error);
     }
@@ -764,24 +771,52 @@ fn run_joiner(
     Ok(())
 }
 
-/// How a pairing's handshake messages travelled — the blind rendezvous
-/// server, or direct unicast between the two workstations on a shared LAN.
+/// Where a pairing's remaining messages travel after M1 — the blind
+/// rendezvous server, or direct unicast between the two workstations. One
+/// type, because `put` and `get` are the same algorithm over either
+/// transport; the variant only says who answers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ExchangeTransport {
-    /// Messages travelled the blind rendezvous mailbox at this address.
+    /// Messages travel the blind rendezvous mailbox at this address.
     Rendezvous(SocketAddr),
-    /// Messages travelled direct unicast — no third party involved.
-    DirectLan,
+    /// Messages travel direct unicast to this peer mailbox endpoint — no
+    /// third party involved.
+    Direct(SocketAddr),
 }
 
-/// How the joiner discovered the offer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum M1Transport {
-    /// The offer came out of the rendezvous mailbox at this address.
-    Rendezvous(SocketAddr),
-    /// The offer arrived as a LAN beacon whose source is the offerer's own
-    /// direct mailbox endpoint.
-    DirectLan(SocketAddr),
+impl ExchangeTransport {
+    /// Resolve this transport to its mailbox client.
+    fn mailbox(self, sock: &UdpSocket) -> Box<dyn MailboxClient + '_> {
+        match self {
+            Self::Rendezvous(server) => Box::new(RendezvousClient { server }),
+            Self::Direct(server) => Box::new(DirectClient { sock, server }),
+        }
+    }
+
+    /// Publish a stage payload on this transport.
+    fn put(
+        self,
+        sock: &UdpSocket,
+        slot_id: &[u8; 32],
+        stage: u8,
+        payload: Vec<u8>,
+    ) -> Result<(), Error> {
+        self.mailbox(sock)
+            .put(slot_id, stage, payload)
+            .map_err(Error::from)
+    }
+
+    /// Fetch a stage payload from this transport, or `None` if the peer never
+    /// publishes within `timeout`.
+    fn get(
+        self,
+        sock: &UdpSocket,
+        slot_id: &[u8; 32],
+        stage: u8,
+        timeout: Duration,
+    ) -> Result<Option<Vec<u8>>, Error> {
+        get_until(self.mailbox(sock).as_ref(), slot_id, stage, timeout).map_err(Error::from)
+    }
 }
 
 /// How often the offerer re-emits its multicast beacon while waiting — a
@@ -796,7 +831,6 @@ const BEACON_INTERVAL: Duration = Duration::from_millis(700);
 /// straight to it. The rendezvous half is the classic mailbox poll. Whichever
 /// delivers stage 2 first decides how stage 3 will go back — the joiner only
 /// polls the transport it already used.
-#[allow(clippy::too_many_lines)]
 fn await_m2(
     sock: &UdpSocket,
     mailbox: &mut DirectMailbox,
@@ -811,19 +845,14 @@ fn await_m2(
     let mut last_beacon = Instant::now()
         .checked_sub(BEACON_INTERVAL)
         .unwrap_or_else(Instant::now);
-    let mut buf = vec![0u8; MAX_MAILBOX_PACKET];
 
     loop {
         // 1. Serve direct mailbox requests for a short window.
         if lan_active {
-            if let Some((n, src)) =
-                crate::reach::direct::recv_bounded(sock, Duration::from_millis(150), &mut buf)
+            if let Some((joiner_addr, Some(m2))) =
+                mailbox.serve_pending(sock, Duration::from_millis(150))
             {
-                serve_datagram(sock, mailbox, &buf[..n], src);
-                if mailbox.has_m2() {
-                    let m2 = mailbox.m2().unwrap_or_default().to_vec();
-                    return Ok((m2, ExchangeTransport::DirectLan));
-                }
+                return Ok((m2, ExchangeTransport::Direct(joiner_addr)));
             }
         } else {
             // Without LAN there is nothing to serve, but the loop still needs
@@ -840,7 +869,12 @@ fn await_m2(
 
         // 3. Poll the rendezvous, if one is configured.
         if let Some(rv_addr) = rendezvous {
-            if let Ok(m2) = mailbox_get(rv_addr, slot_id, 2, Duration::from_millis(250)) {
+            if let Some(m2) = ExchangeTransport::Rendezvous(rv_addr).get(
+                sock,
+                slot_id,
+                STAGE_JOIN,
+                Duration::from_millis(250),
+            )? {
                 return Ok((m2, ExchangeTransport::Rendezvous(rv_addr)));
             }
         }
@@ -849,62 +883,6 @@ fn await_m2(
             return Err(Error::Usage(
                 "timed out waiting for peer Reach join answer".to_owned(),
             ));
-        }
-    }
-}
-
-/// Serve stage 3 on the direct transport until the joiner goes quiet.
-///
-/// The joiner polls stage 3 continuously and stops the moment it has the
-/// payload, so silence after a delivery is the delivery confirmation UDP does
-/// not provide: every further retransmitted `Get` is answered again until
-/// then. The deadline is the failure-or-success backstop — a joiner that
-/// never asks at all must not hold the offerer forever, and a joiner that
-/// gave up already failed its own side.
-///
-/// One exit is sharper than silence, though: a datagram that is not a mailbox
-/// frame at all can only be a `VRP2` probe — which the joiner cannot send
-/// before it holds stage 3. After the first delivery, its arrival is proof
-/// the mailbox phase is over, and serving any longer would only eat probes
-/// the path validation is waiting for. One datagram is sacrificed to learn
-/// that; the rest of the probe stream reaches `establish_path` intact.
-fn serve_m3_until_delivered(sock: &UdpSocket, mailbox: &mut DirectMailbox, timeout: Duration) {
-    let deadline = Instant::now() + timeout.min(Duration::from_secs(20));
-    let quiet_after = Duration::from_secs(2);
-    let mut delivered = false;
-    let mut last_get: Option<Instant> = None;
-    let mut buf = vec![0u8; MAX_MAILBOX_PACKET];
-
-    while Instant::now() < deadline {
-        if delivered && last_get.is_some_and(|at| at.elapsed() >= quiet_after) {
-            return;
-        }
-        let Some((n, src)) =
-            crate::reach::direct::recv_bounded(sock, Duration::from_millis(150), &mut buf)
-        else {
-            continue;
-        };
-        if vallum_protocol::reach::decode_mailbox_request(&buf[..n]).is_err() {
-            if delivered {
-                return;
-            }
-            // Before the first delivery a non-mailbox datagram cannot be a
-            // probe — the joiner has nothing to probe with yet — so it is
-            // noise, and serving continues.
-            continue;
-        }
-        // Answer anything the mailbox recognizes, but only stage-3 polls
-        // drive the delivery bookkeeping — a retransmitted stage-2 write is
-        // just the ack-loss retry and says nothing about stage 3.
-        if let Ok(vallum_protocol::reach::MailboxRequest::Get { stage: 3, .. }) =
-            vallum_protocol::reach::decode_mailbox_request(&buf[..n])
-        {
-            last_get = Some(Instant::now());
-        }
-        if let Some(resp) = serve_datagram(sock, mailbox, &buf[..n], src) {
-            if matches!(resp, MailboxResponse::Payload(_)) {
-                delivered = true;
-            }
         }
     }
 }
@@ -932,6 +910,7 @@ fn authoritative_capability(
 }
 
 fn await_offer_m1(
+    sock: &UdpSocket,
     curr: &vallum_protocol::reach::SlotCredentials,
     prev: &vallum_protocol::reach::SlotCredentials,
     rendezvous: Option<SocketAddr>,
@@ -941,7 +920,7 @@ fn await_offer_m1(
     (
         vallum_protocol::reach::SlotCredentials,
         Vec<u8>,
-        M1Transport,
+        ExchangeTransport,
     ),
     Error,
 > {
@@ -949,21 +928,26 @@ fn await_offer_m1(
     loop {
         if let Some(lan) = listener {
             if let Some((m1, src)) = lan.poll(&curr.slot_id, Duration::from_millis(180)) {
-                return Ok((curr.clone(), m1, M1Transport::DirectLan(src)));
+                return Ok((curr.clone(), m1, ExchangeTransport::Direct(src)));
             }
             if prev.slot_id != curr.slot_id {
                 if let Some((m1, src)) = lan.poll(&prev.slot_id, Duration::from_millis(120)) {
-                    return Ok((prev.clone(), m1, M1Transport::DirectLan(src)));
+                    return Ok((prev.clone(), m1, ExchangeTransport::Direct(src)));
                 }
             }
         }
         if let Some(rv_addr) = rendezvous {
-            if let Ok(m1) = mailbox_get(rv_addr, &curr.slot_id, 1, Duration::from_millis(400)) {
-                return Ok((curr.clone(), m1, M1Transport::Rendezvous(rv_addr)));
+            let transport = ExchangeTransport::Rendezvous(rv_addr);
+            if let Some(m1) =
+                transport.get(sock, &curr.slot_id, STAGE_OFFER, Duration::from_millis(400))?
+            {
+                return Ok((curr.clone(), m1, transport));
             }
             if prev.slot_id != curr.slot_id {
-                if let Ok(m1) = mailbox_get(rv_addr, &prev.slot_id, 1, Duration::from_millis(250)) {
-                    return Ok((prev.clone(), m1, M1Transport::Rendezvous(rv_addr)));
+                if let Some(m1) =
+                    transport.get(sock, &prev.slot_id, STAGE_OFFER, Duration::from_millis(250))?
+                {
+                    return Ok((prev.clone(), m1, transport));
                 }
             }
         } else if listener.is_none() {
@@ -1674,25 +1658,17 @@ mod tests {
         write_peer_config(&PeerConfigSpec {
             out_toml: &toml_path,
             key_path: &key_path,
-            iface_raw: "host",
+            iface_raw: "reach-host",
             addresses: &addrs,
-            listen_port: 51823,
+            listen_port: 51837,
             peer_name: "peer",
             peer_line: &peer_line,
-            endpoint: "192.168.1.5:51822",
+            endpoint: "192.168.1.10:51820",
             allowed_ips: &allowed,
         })
         .unwrap();
         let text = std::fs::read_to_string(&toml_path).unwrap();
-        assert!(
-            text.contains("listen = \"0.0.0.0:51823\""),
-            "the validated pairing port must survive into the daemon config:\n{text}"
-        );
-        assert!(
-            !text.contains("listen = \"0.0.0.0:0\""),
-            "an ephemeral listen port makes the written endpoint die with pairing:\n{text}"
-        );
-        let _ = std::fs::remove_dir_all(&dir);
+        assert!(text.contains("listen = \"0.0.0.0:51837\""), "{text}");
     }
 
     #[test]

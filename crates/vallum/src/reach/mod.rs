@@ -18,3 +18,50 @@ pub mod punch;
 pub mod rendezvous;
 pub mod state;
 pub mod stun;
+
+/// The three `VRM1` mailbox stages of a pairing exchange, in wire order.
+pub const STAGE_OFFER: u8 = 1;
+pub const STAGE_JOIN: u8 = 2;
+pub const STAGE_CONFIRM: u8 = 3;
+
+/// Where a pairing's mailbox lives. The pairing protocol is transport-
+/// agnostic `VRM1`; the only question per transport is who answers a
+/// `(slot, stage)` request. Naming that boundary once lets the exchange
+/// choreography read as one algorithm over two transports instead of
+/// duplicating the request/poll loops per transport.
+pub trait MailboxClient {
+    /// Store `payload` at `(slot_id, stage)`.
+    fn put(&self, slot_id: &[u8; 32], stage: u8, payload: Vec<u8>) -> Result<(), MailboxCallError>;
+
+    /// Fetch `(slot_id, stage)` once; `Ok(None)` means "not there yet".
+    fn get_once(
+        &self,
+        slot_id: &[u8; 32],
+        stage: u8,
+        wait: std::time::Duration,
+    ) -> Result<Option<Vec<u8>>, MailboxCallError>;
+}
+
+/// Transport-level failure, named after the boundary it crosses so the
+/// choreography can translate it into the exchange's user-facing error.
+#[derive(Debug)]
+pub enum MailboxCallError {
+    /// The peer refused or could not serve the request.
+    Refused(String),
+    /// The peer never answered within the attempt budget.
+    Unreachable(String),
+}
+
+impl std::fmt::Display for MailboxCallError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Refused(why) | Self::Unreachable(why) => f.write_str(why),
+        }
+    }
+}
+
+impl From<MailboxCallError> for crate::Error {
+    fn from(error: MailboxCallError) -> Self {
+        crate::Error::Usage(error.to_string())
+    }
+}

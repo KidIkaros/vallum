@@ -15,12 +15,12 @@ use std::time::Duration;
 
 use vallum::entropy::OsRng;
 use vallum::keys;
+use vallum::reach::direct::get_until;
 use vallum::reach::dns::resolve_vallum_txt;
 use vallum::reach::punch::{establish_path, PunchConfig, DIRECT_PATH_TIMEOUT};
-use vallum::reach::rendezvous::{
-    mailbox_get, mailbox_put, run_rendezvous_with_sockets, RendezvousConfig,
-};
+use vallum::reach::rendezvous::{run_rendezvous_with_sockets, RendezvousClient, RendezvousConfig};
 use vallum::reach::stun::query_mapped_addr;
+use vallum::reach::MailboxClient;
 use vallum_protocol::reach::{
     compile_allowed_ips, derive_auto_slot, derive_phrase_slot, epoch_window, format_dns_txt,
     generate_phrase, public_line_fingerprint, verify_public_line, JoinerPayload, OffererPayload,
@@ -117,9 +117,14 @@ fn reach_three_word_pairing_validates_direct_vrp2_and_completes_0x0006_handshake
     let slot_b = derive_phrase_slot(&suite, &phrase, win).unwrap();
 
     let (offerer, m1) = ReachOfferer::start(&suite, &mut rng_a, &slot_a).unwrap();
-    mailbox_put(rendezvous_addr, &slot_a.slot_id, 1, m1).unwrap();
+    let rendezvous = RendezvousClient {
+        server: rendezvous_addr,
+    };
+    rendezvous.put(&slot_a.slot_id, 1, m1).unwrap();
 
-    let got_m1 = mailbox_get(rendezvous_addr, &slot_b.slot_id, 1, Duration::from_secs(3)).unwrap();
+    let got_m1 = get_until(&rendezvous, &slot_b.slot_id, 1, Duration::from_secs(3))
+        .unwrap()
+        .expect("stage 1 arrives");
     let (joiner, m2) = ReachJoiner::accept_offer(
         &suite,
         &mut rng_b,
@@ -133,9 +138,11 @@ fn reach_three_word_pairing_validates_direct_vrp2_and_completes_0x0006_handshake
         },
     )
     .unwrap();
-    mailbox_put(rendezvous_addr, &slot_b.slot_id, 2, m2).unwrap();
+    rendezvous.put(&slot_b.slot_id, 2, m2).unwrap();
 
-    let got_m2 = mailbox_get(rendezvous_addr, &slot_a.slot_id, 2, Duration::from_secs(3)).unwrap();
+    let got_m2 = get_until(&rendezvous, &slot_a.slot_id, 2, Duration::from_secs(3))
+        .unwrap()
+        .expect("stage 2 arrives");
     let (unconfirmed_a, m3) = offerer
         .accept_join(&suite, &mut rng_a, &got_m2, |_| {
             Ok(OffererPayload {
@@ -148,9 +155,11 @@ fn reach_three_word_pairing_validates_direct_vrp2_and_completes_0x0006_handshake
             })
         })
         .unwrap();
-    mailbox_put(rendezvous_addr, &slot_a.slot_id, 3, m3).unwrap();
+    rendezvous.put(&slot_a.slot_id, 3, m3).unwrap();
 
-    let got_m3 = mailbox_get(rendezvous_addr, &slot_b.slot_id, 3, Duration::from_secs(3)).unwrap();
+    let got_m3 = get_until(&rendezvous, &slot_b.slot_id, 3, Duration::from_secs(3))
+        .unwrap()
+        .expect("stage 3 arrives");
     let unconfirmed_b = joiner.finish(&suite, &got_m3).unwrap();
     assert_eq!(
         unconfirmed_a.confirmation().to_string(),

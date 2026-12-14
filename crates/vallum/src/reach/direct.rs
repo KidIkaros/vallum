@@ -23,7 +23,7 @@ use vallum_protocol::reach::{
     encode_mailbox_response, MailboxRequest, MailboxResponse, MAX_MAILBOX_PACKET,
 };
 
-use crate::Error;
+use crate::reach::{MailboxCallError, MailboxClient, STAGE_CONFIRM, STAGE_JOIN, STAGE_OFFER};
 
 /// Per-attempt response wait for direct mailbox requests.
 const ATTEMPT_WAIT: Duration = Duration::from_millis(400);
@@ -34,6 +34,9 @@ const ATTEMPT_WAIT: Duration = Duration::from_millis(400);
 /// trip — while still bounding itself well inside the human-timescale
 /// pairing timeout.
 const PUT_BUDGET: Duration = Duration::from_secs(10);
+/// Serving-loop recv cadence and the quiet window after a stage-3 delivery.
+const SERVE_TICK: Duration = Duration::from_millis(150);
+const QUIET_AFTER_DELIVERY: Duration = Duration::from_secs(2);
 
 /// The offerer's single-slot mailbox state for one pairing.
 ///
@@ -58,22 +61,20 @@ impl DirectMailbox {
     /// Stage-1 payload seeding — the offerer's own `M1`, so a `Get` for it can
     /// be answered like any other stage.
     pub fn seed_m1(&mut self, m1: &[u8]) {
-        self.stages[0] = Some(m1.to_vec());
+        self.stages[usize::from(STAGE_OFFER - 1)] = Some(m1.to_vec());
     }
 
-    /// Whether stage 2 (the join answer) has arrived.
-    pub fn has_m2(&self) -> bool {
-        self.stages[1].is_some()
-    }
-
-    /// The recorded stage-2 payload, when present.
-    pub fn m2(&self) -> Option<&[u8]> {
-        self.stages[1].as_deref()
+    /// The recorded stage-2 payload, removing it — the caller observes the
+    /// arrival exactly once and owns the bytes. Taking rather than
+    /// peek-then-fetch removes the temporal coupling of asking "has it
+    /// arrived?" and "what is it?" as two separate calls.
+    fn take_m2(&mut self) -> Option<Vec<u8>> {
+        self.stages[usize::from(STAGE_JOIN - 1)].take()
     }
 
     /// Stage-3 payload seeding — the confirmation the joiner polls for.
     pub fn seed_m3(&mut self, m3: &[u8]) {
-        self.stages[2] = Some(m3.to_vec());
+        self.stages[usize::from(STAGE_CONFIRM - 1)] = Some(m3.to_vec());
     }
 
     /// Handle one request, returning the response to send back — or `None`
@@ -87,7 +88,7 @@ impl DirectMailbox {
         if slot_id != &self.slot_id {
             return None;
         }
-        if !(1..=3).contains(stage) {
+        if !(STAGE_OFFER..=STAGE_CONFIRM).contains(stage) {
             return Some(MailboxResponse::Error(2));
         }
         let cell = &mut self.stages[usize::from(stage - 1)];
@@ -107,12 +108,90 @@ impl DirectMailbox {
             _ => None,
         }
     }
+
+    /// Serve one pending inbound datagram, answering the source. Returns
+    /// `(source, stage2)`, where `stage2` is `Some(payload)` when the
+    /// datagram delivered the join answer — and `source` is then the joiner's
+    /// mailbox endpoint, exactly where it will poll stage 3. An answered
+    /// request without stage 2 (a poll, an idempotent retry) returns
+    /// `(source, None)`; nothing pending, or a foreign/garbage datagram, is
+    /// `None`.
+    pub fn serve_pending(
+        &mut self,
+        sock: &UdpSocket,
+        wait: Duration,
+    ) -> Option<(SocketAddr, Option<Vec<u8>>)> {
+        let mut buf = vec![0u8; MAX_MAILBOX_PACKET];
+        let (n, src) = recv_bounded(sock, wait, &mut buf)?;
+        serve_datagram(sock, self, &buf[..n], src)?;
+        Some((src, self.take_m2()))
+    }
+
+    /// Serve stage 3 until the joiner goes quiet, a probe proves it has moved
+    /// on to path validation, or the deadline expires.
+    ///
+    /// The joiner polls stage 3 continuously and stops the moment it has the
+    /// payload, so silence after a delivery is the delivery confirmation UDP
+    /// does not provide: every further retransmitted `Get` is answered again
+    /// until then. The deadline is the failure-or-success backstop — a joiner
+    /// that never asks at all must not hold the offerer forever, and a joiner
+    /// that gave up already failed its own side.
+    ///
+    /// One exit is sharper than silence: a datagram that is not a mailbox
+    /// frame at all can only be a `VRP2` probe — which the joiner cannot send
+    /// before it holds stage 3. After the first delivery, its arrival is proof
+    /// the mailbox phase is over, and serving any longer would only eat probes
+    /// the path validation is waiting for. One datagram is sacrificed to learn
+    /// that; the rest of the probe stream reaches `establish_path` intact.
+    pub fn serve_until_delivered(&mut self, sock: &UdpSocket, timeout: Duration) {
+        let deadline = Instant::now() + timeout.min(Duration::from_secs(20));
+        let mut delivered = false;
+        let mut last_get: Option<Instant> = None;
+        let mut buf = vec![0u8; MAX_MAILBOX_PACKET];
+
+        while Instant::now() < deadline {
+            if delivered && last_get.is_some_and(|at| at.elapsed() >= QUIET_AFTER_DELIVERY) {
+                return;
+            }
+            let Some((n, src)) = recv_bounded(sock, SERVE_TICK, &mut buf) else {
+                continue;
+            };
+            let Ok(req) = decode_mailbox_request(&buf[..n]) else {
+                if delivered {
+                    return;
+                }
+                // Before the first delivery a non-mailbox datagram cannot be
+                // a probe — the joiner has nothing to probe with yet — so it
+                // is noise, and serving continues.
+                continue;
+            };
+            // Answer anything the mailbox recognizes, but only stage-3 polls
+            // drive the delivery bookkeeping — a retransmitted stage-2 write
+            // is just the ack-loss retry and says nothing about stage 3.
+            if let MailboxRequest::Get { stage, .. } = req {
+                if stage == STAGE_CONFIRM {
+                    last_get = Some(Instant::now());
+                }
+            }
+            if let Some(MailboxResponse::Payload(_)) = serve_datagram(sock, self, &buf[..n], src) {
+                delivered = true;
+            }
+        }
+    }
 }
 
-/// Serve one inbound datagram against the mailbox, answering the source when
-/// the store produced a response. Returns what the store decided so the
-/// caller can observe stage-2 arrival and stage-3 delivery.
-pub fn serve_datagram(
+/// Read any pending datagram with a bounded wait, or nothing.
+fn recv_bounded(sock: &UdpSocket, wait: Duration, buf: &mut [u8]) -> Option<(usize, SocketAddr)> {
+    let _ = sock.set_read_timeout(Some(wait));
+    match sock.recv_from(buf) {
+        Ok((n, src)) => Some((n, src)),
+        Err(_) => None,
+    }
+}
+
+/// Serve one inbound datagram against `mailbox`, answering the source when
+/// the store produced a response.
+fn serve_datagram(
     sock: &UdpSocket,
     mailbox: &mut DirectMailbox,
     datagram: &[u8],
@@ -124,20 +203,6 @@ pub fn serve_datagram(
         let _ = sock.send_to(&bytes, source);
     }
     Some(resp)
-}
-
-/// Read any pending datagrams the way the serving loops do: a bounded recv
-/// that reports `(datagram, source)` or nothing when the wait expires.
-pub fn recv_bounded(
-    sock: &UdpSocket,
-    wait: Duration,
-    buf: &mut [u8],
-) -> Option<(usize, SocketAddr)> {
-    let _ = sock.set_read_timeout(Some(wait));
-    match sock.recv_from(buf) {
-        Ok((n, src)) => Some((n, src)),
-        Err(_) => None,
-    }
 }
 
 /// Receive the next mailbox response that actually comes from `server`,
@@ -161,77 +226,85 @@ fn await_response(sock: &UdpSocket, server: SocketAddr, wait: Duration) -> Optio
     }
 }
 
-/// Store a mailbox stage payload directly on the serving peer over unicast UDP.
-///
-/// The direct analogue of [`crate::reach::rendezvous::mailbox_put`]: same
-/// wire codec, same first-write-wins semantics, no third party. Retries cover
-/// datagram loss; a conflicting occupation of the slot fails immediately.
-pub fn mailbox_put_direct(
-    sock: &UdpSocket,
-    server: SocketAddr,
-    slot_id: &[u8; 32],
-    stage: u8,
-    payload: Vec<u8>,
-) -> Result<(), Error> {
-    let pkt = encode_mailbox_request(&MailboxRequest::Put {
-        slot_id: *slot_id,
-        stage,
-        payload,
-    })
-    .map_err(|e| Error::Usage(format!("mailbox encode: {e}")))?;
-
-    let deadline = Instant::now() + PUT_BUDGET;
-    while Instant::now() < deadline {
-        if sock.send_to(&pkt, server).is_err() {
-            continue;
-        }
-        match await_response(sock, server, ATTEMPT_WAIT) {
-            Some(MailboxResponse::Ok) => return Ok(()),
-            Some(MailboxResponse::Conflict) => {
-                return Err(Error::Usage(
-                    "peer mailbox slot is occupied by a different payload".to_owned(),
-                ));
-            }
-            _ => {}
-        }
-    }
-    Err(Error::Usage(format!(
-        "peer at {server} did not acknowledge the direct mailbox write"
-    )))
+/// The direct transport as a [`MailboxClient`]: a pairing socket plus the
+/// peer's mailbox address, learned from the beacon source.
+#[derive(Debug)]
+pub struct DirectClient<'a> {
+    /// The pairing socket the exchange shares with path validation.
+    pub sock: &'a UdpSocket,
+    /// The serving peer's mailbox address (the beacon source).
+    pub server: SocketAddr,
 }
 
-/// Poll `(slot_id, stage)` on the serving peer over unicast UDP until bytes
-/// arrive or `timeout` elapses — the direct analogue of
-/// [`crate::reach::rendezvous::mailbox_get`].
-pub fn mailbox_get_direct(
-    sock: &UdpSocket,
-    server: SocketAddr,
+impl MailboxClient for DirectClient<'_> {
+    fn put(&self, slot_id: &[u8; 32], stage: u8, payload: Vec<u8>) -> Result<(), MailboxCallError> {
+        let pkt = encode_mailbox_request(&MailboxRequest::Put {
+            slot_id: *slot_id,
+            stage,
+            payload,
+        })
+        .map_err(|e| MailboxCallError::Refused(format!("mailbox encode: {e}")))?;
+
+        let deadline = Instant::now() + PUT_BUDGET;
+        while Instant::now() < deadline {
+            if self.sock.send_to(&pkt, self.server).is_err() {
+                continue;
+            }
+            match await_response(self.sock, self.server, ATTEMPT_WAIT) {
+                Some(MailboxResponse::Ok) => return Ok(()),
+                Some(MailboxResponse::Conflict) => {
+                    return Err(MailboxCallError::Refused(
+                        "peer mailbox slot is occupied by a different payload".to_owned(),
+                    ));
+                }
+                _ => {}
+            }
+        }
+        Err(MailboxCallError::Unreachable(format!(
+            "peer at {} did not acknowledge the direct mailbox write",
+            self.server
+        )))
+    }
+
+    fn get_once(
+        &self,
+        slot_id: &[u8; 32],
+        stage: u8,
+        wait: Duration,
+    ) -> Result<Option<Vec<u8>>, MailboxCallError> {
+        let pkt = encode_mailbox_request(&MailboxRequest::Get {
+            slot_id: *slot_id,
+            stage,
+        })
+        .map_err(|e| MailboxCallError::Refused(format!("mailbox encode: {e}")))?;
+
+        if self.sock.send_to(&pkt, self.server).is_err() {
+            std::thread::sleep(Duration::from_millis(50));
+            return Ok(None);
+        }
+        match await_response(self.sock, self.server, wait) {
+            Some(MailboxResponse::Payload(bytes)) => Ok(Some(bytes)),
+            _ => Ok(None),
+        }
+    }
+}
+
+/// Poll `(slot_id, stage)` through any [`MailboxClient`] until bytes arrive
+/// or `timeout` elapses. Not-found is normal until the peer publishes; a
+/// refused request fails immediately; silence retries to the deadline.
+pub fn get_until<C: MailboxClient + ?Sized>(
+    client: &C,
     slot_id: &[u8; 32],
     stage: u8,
     timeout: Duration,
-) -> Result<Vec<u8>, Error> {
-    let pkt = encode_mailbox_request(&MailboxRequest::Get {
-        slot_id: *slot_id,
-        stage,
-    })
-    .map_err(|e| Error::Usage(format!("mailbox encode: {e}")))?;
-
+) -> Result<Option<Vec<u8>>, MailboxCallError> {
     let deadline = Instant::now() + timeout;
     while Instant::now() < deadline {
-        if sock.send_to(&pkt, server).is_err() {
-            std::thread::sleep(Duration::from_millis(50));
-            continue;
-        }
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if let Some(MailboxResponse::Payload(bytes)) =
-            await_response(sock, server, remaining.min(ATTEMPT_WAIT))
-        {
-            return Ok(bytes);
+        if let Some(payload) = client.get_once(slot_id, stage, timeout.min(ATTEMPT_WAIT))? {
+            return Ok(Some(payload));
         }
     }
-    Err(Error::Usage(format!(
-        "timed out waiting for peer message stage {stage} from {server}"
-    )))
+    Ok(None)
 }
 
 #[cfg(test)]
@@ -270,8 +343,8 @@ mod tests {
             mb.handle(&put(slot, 2, b"impostor")),
             Some(MailboxResponse::Conflict)
         ));
-        assert!(mb.has_m2());
-        assert_eq!(mb.m2(), Some(&b"join"[..]));
+        assert!(mb.take_m2().is_some());
+        assert!(mb.take_m2().is_none(), "take observes the arrival once");
     }
 
     #[test]
@@ -301,7 +374,10 @@ mod tests {
         let mut mb = DirectMailbox::new(&slot);
         assert!(mb.handle(&put(foreign, 2, b"join")).is_none());
         assert!(mb.handle(&get(foreign, 1)).is_none());
-        assert!(!mb.has_m2(), "a foreign write must not fill the slot");
+        assert!(
+            mb.take_m2().is_none(),
+            "a foreign write must not fill the slot"
+        );
         assert!(matches!(
             mb.handle(&put(slot, 4, b"out of range")),
             Some(MailboxResponse::Error(2))
@@ -321,30 +397,98 @@ mod tests {
 
         let server = std::thread::spawn(move || {
             let mut mb = DirectMailbox::new(&slot);
-            let mut buf = vec![0u8; MAX_MAILBOX_PACKET];
             // Serve the put plus the stream of polling gets; stage 3 does not
             // exist for the first polls, then the seed lands and the answer
-            // changes to the payload — exactly the offerer's timeline.
-            let mut datagrams = 0;
-            while datagrams < 4 {
-                let Some((n, src)) = recv_bounded(&server_sock, Duration::from_secs(3), &mut buf)
-                else {
+            // changes to the payload — exactly the offerer's timeline. The
+            // put arrives first and brings the join payload with it.
+            let mut served_m2 = None;
+            for served in 0..4 {
+                let Some((_, m2)) = mb.serve_pending(&server_sock, Duration::from_secs(3)) else {
                     break;
                 };
-                datagrams += 1;
-                serve_datagram(&server_sock, &mut mb, &buf[..n], src);
-                if datagrams == 3 {
+                if let Some(m2) = m2 {
+                    served_m2 = Some(m2);
+                }
+                if served == 2 {
                     mb.seed_m3(b"m3-bytes");
                 }
             }
-            mb
+            served_m2
         });
 
-        mailbox_put_direct(&client_sock, server_addr, &slot, 2, b"the-join".to_vec()).unwrap();
-        let bytes = mailbox_get_direct(&client_sock, server_addr, &slot, 3, Duration::from_secs(3))
-            .unwrap();
+        let client = DirectClient {
+            sock: &client_sock,
+            server: server_addr,
+        };
+        client.put(&slot, 2, b"the-join".to_vec()).unwrap();
+        let bytes = get_until(&client, &slot, 3, Duration::from_secs(3))
+            .unwrap()
+            .expect("stage 3 arrives within the poll budget");
         assert_eq!(bytes, b"m3-bytes");
-        let mb = server.join().unwrap();
-        assert_eq!(mb.m2(), Some(&b"the-join"[..]));
+        let served_m2 = server.join().unwrap();
+        assert_eq!(served_m2.as_deref(), Some(&b"the-join"[..]));
+    }
+
+    #[test]
+    fn get_until_returns_none_when_the_stage_never_arrives() {
+        let server_sock = UdpSocket::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let client_sock = UdpSocket::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let client = DirectClient {
+            sock: &client_sock,
+            server: server_sock.local_addr().unwrap(),
+        };
+        assert!(
+            get_until(&client, &[8u8; 32], 3, Duration::from_millis(300))
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    /// The serve loop must stop eating probes the moment the joiner proves it
+    /// holds stage 3. A datagram that is not a mailbox frame after the first
+    /// delivery can only be a VRP2 probe, and exiting there keeps the rest of
+    /// the validation stream intact — the near-simultaneous-start race.
+    #[test]
+    fn serve_until_delivered_exits_on_the_first_probe_after_delivery() {
+        let server_sock = UdpSocket::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let server_addr = server_sock.local_addr().unwrap();
+        let client_sock = UdpSocket::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let slot = [7u8; 32];
+
+        let server = std::thread::spawn(move || {
+            let mut mailbox = DirectMailbox::new(&slot);
+            mailbox.seed_m3(b"m3");
+            mailbox.serve_until_delivered(&server_sock, Duration::from_secs(5));
+        });
+
+        // One stage-3 poll: the delivery the loop watches for.
+        let poll = encode_mailbox_request(&MailboxRequest::Get {
+            slot_id: slot,
+            stage: STAGE_CONFIRM,
+        })
+        .unwrap();
+        let started = Instant::now();
+        client_sock.send_to(&poll, server_addr).unwrap();
+        let mut buf = vec![0u8; MAX_MAILBOX_PACKET];
+        let (n, _) = client_sock.recv_from(&mut buf).expect("delivered payload");
+        assert!(matches!(
+            decode_mailbox_response(&buf[..n]),
+            Ok(MailboxResponse::Payload(_))
+        ));
+
+        // A non-mailbox datagram afterward is the probe proof. The loop must
+        // exit on it; a serve loop that instead kept draining would sit in
+        // recv until its 5s deadline, so the join timing is the assertion —
+        // a silent recv timeout on the client side could not distinguish
+        // "exited" from "consumed and ignored".
+        client_sock
+            .send_to(b"VRP2-probe-not-mailbox", server_addr)
+            .unwrap();
+        server.join().unwrap();
+        let exited_in = started.elapsed();
+        assert!(
+            exited_in < Duration::from_secs(2),
+            "the serve loop kept consuming for {exited_in:?} instead of exiting on the probe"
+        );
     }
 }

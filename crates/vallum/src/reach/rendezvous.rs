@@ -21,6 +21,7 @@ use vallum_protocol::reach::{
 };
 
 use crate::reach::stun::{encode_binding_response, parse_binding_request};
+use crate::reach::{MailboxCallError, MailboxClient};
 use crate::Error;
 
 const MAX_SLOTS: usize = 256;
@@ -305,86 +306,82 @@ fn send_tcp_mailbox(server: SocketAddr, req_bytes: &[u8]) -> Result<MailboxRespo
     decode_mailbox_response(&resp_bytes).map_err(|e| Error::Usage(format!("mailbox decode: {e}")))
 }
 
-/// Store a mailbox stage payload on the blind rendezvous server over length-prefixed TCP.
-pub fn mailbox_put(
-    server: SocketAddr,
-    slot_id: &[u8; 32],
-    stage: u8,
-    payload: Vec<u8>,
-) -> Result<(), Error> {
-    let pkt = encode_mailbox_request(&MailboxRequest::Put {
-        slot_id: *slot_id,
-        stage,
-        payload,
-    })
-    .map_err(|e| Error::Usage(format!("mailbox encode: {e}")))?;
-
-    for _ in 0..3 {
-        if let Ok(resp) = send_tcp_mailbox(server, &pkt) {
-            match resp {
-                MailboxResponse::Ok => return Ok(()),
-                MailboxResponse::RateLimited => {
-                    return Err(Error::Usage("rendezvous rate-limited".to_owned()));
-                }
-                MailboxResponse::Conflict => {
-                    return Err(Error::Usage(
-                        "rendezvous slot is occupied by a different payload".to_owned(),
-                    ));
-                }
-                MailboxResponse::Error(c) => {
-                    return Err(Error::Usage(format!(
-                        "rendezvous rejected write (code {c})"
-                    )));
-                }
-                _ => {}
-            }
-        }
-        thread::sleep(Duration::from_millis(100));
-    }
-    Err(Error::Usage(format!(
-        "rendezvous server {server} did not acknowledge slot upload"
-    )))
+/// The blind rendezvous as a [`MailboxClient`]: length-prefixed TCP to the
+/// third-party server. Client policy — three put attempts, the rate-limit
+/// back-off, the poll cadence — lives here; the choreography above this
+/// boundary is transport-blind.
+#[derive(Debug)]
+pub struct RendezvousClient {
+    /// Blind rendezvous server address.
+    pub server: SocketAddr,
 }
 
-/// Poll `(slot_id, stage)` over TCP until bytes arrive or `timeout` elapses.
-pub fn mailbox_get(
-    server: SocketAddr,
-    slot_id: &[u8; 32],
-    stage: u8,
-    timeout: Duration,
-) -> Result<Vec<u8>, Error> {
-    let pkt = encode_mailbox_request(&MailboxRequest::Get {
-        slot_id: *slot_id,
-        stage,
-    })
-    .map_err(|e| Error::Usage(format!("mailbox encode: {e}")))?;
+impl MailboxClient for RendezvousClient {
+    fn put(&self, slot_id: &[u8; 32], stage: u8, payload: Vec<u8>) -> Result<(), MailboxCallError> {
+        let pkt = encode_mailbox_request(&MailboxRequest::Put {
+            slot_id: *slot_id,
+            stage,
+            payload,
+        })
+        .map_err(|e| MailboxCallError::Refused(format!("mailbox encode: {e}")))?;
 
-    let deadline = Instant::now() + timeout;
-    while Instant::now() < deadline {
-        match send_tcp_mailbox(server, &pkt) {
-            Ok(MailboxResponse::Payload(bytes)) => return Ok(bytes),
-            Ok(MailboxResponse::RateLimited) => {
-                let remaining = deadline.saturating_duration_since(Instant::now());
-                thread::sleep(remaining.min(Duration::from_secs(2)));
-                continue;
+        for _ in 0..3 {
+            if let Ok(resp) = send_tcp_mailbox(self.server, &pkt) {
+                match resp {
+                    MailboxResponse::Ok => return Ok(()),
+                    MailboxResponse::RateLimited => {
+                        return Err(MailboxCallError::Refused(
+                            "rendezvous rate-limited".to_owned(),
+                        ));
+                    }
+                    MailboxResponse::Conflict => {
+                        return Err(MailboxCallError::Refused(
+                            "rendezvous slot is occupied by a different payload".to_owned(),
+                        ));
+                    }
+                    MailboxResponse::Error(c) => {
+                        return Err(MailboxCallError::Refused(format!(
+                            "rendezvous rejected write (code {c})"
+                        )));
+                    }
+                    _ => {}
+                }
             }
-            Ok(MailboxResponse::Conflict) => {
-                return Err(Error::Usage(
-                    "rendezvous reported a conflicting mailbox write".to_owned(),
-                ));
-            }
-            _ => {}
+            thread::sleep(Duration::from_millis(100));
         }
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            break;
-        }
-        thread::sleep(remaining.min(Duration::from_millis(500)));
+        Err(MailboxCallError::Unreachable(format!(
+            "rendezvous server {} did not acknowledge slot upload",
+            self.server
+        )))
     }
 
-    Err(Error::Usage(format!(
-        "timed out waiting for peer message stage {stage}"
-    )))
+    fn get_once(
+        &self,
+        slot_id: &[u8; 32],
+        stage: u8,
+        wait: Duration,
+    ) -> Result<Option<Vec<u8>>, MailboxCallError> {
+        let pkt = encode_mailbox_request(&MailboxRequest::Get {
+            slot_id: *slot_id,
+            stage,
+        })
+        .map_err(|e| MailboxCallError::Refused(format!("mailbox encode: {e}")))?;
+
+        match send_tcp_mailbox(self.server, &pkt) {
+            Ok(MailboxResponse::Payload(bytes)) => Ok(Some(bytes)),
+            Ok(MailboxResponse::RateLimited) => {
+                thread::sleep(wait.min(Duration::from_secs(2)));
+                Ok(None)
+            }
+            Ok(MailboxResponse::Conflict) => Err(MailboxCallError::Refused(
+                "rendezvous reported a conflicting mailbox write".to_owned(),
+            )),
+            _ => {
+                thread::sleep(wait.min(Duration::from_millis(500)));
+                Ok(None)
+            }
+        }
+    }
 }
 
 #[cfg(test)]
