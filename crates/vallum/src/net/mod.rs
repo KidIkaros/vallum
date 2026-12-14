@@ -1885,8 +1885,21 @@ fn marked_socket(address: SocketAddr, fwmark: u32) -> io::Result<std::os::fd::Ow
     )
     .map_err(errno)?;
     if fwmark != 0 {
-        nix::sys::socket::setsockopt(&fd, nix::sys::socket::sockopt::Mark, &fwmark)
-            .map_err(errno)?;
+        // ADR-0067: post-drop, the daemon holds no capability to mark with.
+        // Where the marking helper exists — stream carriers in a fwmark
+        // posture that dropped privileges — the mark is delegated to it.
+        // Where it does not, the in-process setsockopt is the right call:
+        // this code also runs pre-drop and in the privileged activator,
+        // where the capability is present.
+        if let Some(channel) = crate::mark_helper::channel() {
+            let helper = channel
+                .lock()
+                .map_err(|_| io::Error::other("the marking helper channel is poisoned"))?;
+            helper.mark(std::os::fd::AsFd::as_fd(&fd))?;
+        } else {
+            nix::sys::socket::setsockopt(&fd, nix::sys::socket::sockopt::Mark, &fwmark)
+                .map_err(errno)?;
+        }
     }
     Ok(fd)
 }

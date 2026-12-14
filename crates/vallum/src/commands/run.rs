@@ -214,6 +214,28 @@ pub fn run(args: &RunArgs, allow_insecure_key: bool) -> Result<(), Error> {
         }
     };
 
+    // ADR-0067: stream carriers dial outbound connections at runtime, deep
+    // inside the dropped daemon, and those dials need `SO_MARK` in a fwmark
+    // posture. Fork the marking helper now — before the transport below
+    // spawns the first thread, because a forked multithreaded process is a
+    // minefield — and only when the whole posture calls for it: a stream
+    // carrier, a nonzero fwmark (spawn itself returns `None` otherwise), and
+    // a drop that will actually happen. Datagram carriers never dial, and a
+    // daemon that keeps its privileges marks for itself.
+    if matches!(
+        resolved.carrier,
+        crate::config::Carrier::Tcp | crate::config::Carrier::Tls | crate::config::Carrier::Auto
+    ) {
+        if let Some(privileges) = &resolved.privileges {
+            if let Some(helper) =
+                crate::mark_helper::spawn(resolved.fwmark, privileges, resolved.sandbox)?
+            {
+                log_info!(log, "marking helper forked for stream-carrier dials");
+                crate::mark_helper::install(helper);
+            }
+        }
+    }
+
     let socket = net::bind_with_transport_options(
         resolved.carrier,
         resolved.listen,

@@ -59,6 +59,7 @@ pub mod host;
 pub mod hostnet;
 pub mod keys;
 pub mod logging;
+pub mod mark_helper;
 pub mod net;
 pub mod notify;
 pub mod policy;

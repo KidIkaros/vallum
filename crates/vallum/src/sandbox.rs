@@ -254,6 +254,72 @@ pub fn allowed_names() -> Vec<&'static str> {
 /// filtered and is not has a worse posture than one that never tried.
 #[cfg(target_os = "linux")]
 pub fn install(mode: Mode) -> Result<(), Error> {
+    install_numbers(mode, &allowed_numbers())
+}
+
+/// As [`install`], over an explicit allow-list rather than the daemon's. The
+/// marking helper (ADR-0067) is the one caller: its whole life is a recvmsg,
+/// a setsockopt and a sendmsg, so the daemon's wider table — `socket`,
+/// `connect`, the control-plane filesystem calls — is exposure it never
+/// needs. The memory-management calls stay because allocation behavior in a
+/// forked runtime is the allocator's business, not the program's; nothing an
+/// attacker gains from them exceeds the memory access they already have.
+/// The marking helper's allow-list (ADR-0067) — as close to nothing as the
+/// work admits. The daemon's table is already small; this one is smaller in
+/// kind, not just degree: no `socket`, no `connect`, no filesystem at all.
+/// A process whose entire behavior is recvmsg → setsockopt → sendmsg carries
+/// exactly those, so a compromise of it buys an attacker the one capability
+/// it holds and nothing to spend it on beyond the mark itself.
+#[cfg(target_os = "linux")]
+const HELPER_ALLOWED: &[(&str, i64)] = {
+    use nix::libc as c;
+    &[
+        // The protocol: one fd in, one verdict out. The verdict direction is
+        // a plain stream write — it carries no ancillary data — so `sendmsg`
+        // is the daemon's call, never the helper's.
+        ("recvmsg", c::SYS_recvmsg),
+        // The entire reason the process exists.
+        ("setsockopt", c::SYS_setsockopt),
+        // The kernel duplicated the passed fd across the channel; the copy
+        // closes here.
+        ("close", c::SYS_close),
+        // Error paths speak on stderr.
+        ("write", c::SYS_write),
+        // An empty-write edge in the protocol yields rather than spins.
+        ("sched_yield", c::SYS_sched_yield),
+        // The allocator's freedom in a forked runtime: allocation behavior is
+        // the allocator's business, not the program's, and nothing an attacker
+        // gains from these exceeds the memory access they already have.
+        ("mmap", c::SYS_mmap),
+        ("munmap", c::SYS_munmap),
+        ("brk", c::SYS_brk),
+        ("madvise", c::SYS_madvise),
+        // A clean end, whether it comes as the runtime's exit or the loop's.
+        ("exit", c::SYS_exit),
+        ("exit_group", c::SYS_exit_group),
+    ]
+};
+
+/// The helper's allow-list as names, for the same kind of pin the daemon's has.
+#[cfg(target_os = "linux")]
+#[must_use]
+pub fn helper_allowed_names() -> Vec<&'static str> {
+    HELPER_ALLOWED.iter().map(|(name, _)| *name).collect()
+}
+
+#[cfg(target_os = "linux")]
+pub fn install_helper(mode: Mode) -> Result<(), Error> {
+    install_numbers(
+        mode,
+        &HELPER_ALLOWED
+            .iter()
+            .map(|(_, number)| *number)
+            .collect::<Vec<_>>(),
+    )
+}
+
+#[cfg(target_os = "linux")]
+fn install_numbers(mode: Mode, numbers: &[i64]) -> Result<(), Error> {
     use seccompiler::{
         apply_filter, BpfProgram, SeccompAction, SeccompFilter, SeccompRule, TargetArch,
     };
@@ -267,8 +333,9 @@ pub fn install(mode: Mode) -> Result<(), Error> {
     // An empty rule vector matches the syscall whatever its arguments, which is
     // what an allow-list wants: the daemon does not need to police arguments to
     // get the benefit of a smaller table.
-    let rules: BTreeMap<i64, Vec<SeccompRule>> = allowed_numbers()
-        .into_iter()
+    let rules: BTreeMap<i64, Vec<SeccompRule>> = numbers
+        .iter()
+        .copied()
         .map(|number| (number, Vec::new()))
         .collect();
     let arch = TargetArch::try_from(std::env::consts::ARCH)
@@ -385,6 +452,29 @@ mod tests {
             assert!(
                 !names.contains(&refused),
                 "the allow-list lets `{refused}` through"
+            );
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_helper_list_is_the_protocol_and_nothing_else() {
+        let names = helper_allowed_names();
+        for needed in ["recvmsg", "setsockopt", "close", "write"] {
+            assert!(
+                names.contains(&needed),
+                "the helper cannot speak its protocol without `{needed}`"
+            );
+        }
+        // The point of a separate list: no way to make a new socket, reach a
+        // file, or become anything else. The helper holds CAP_NET_ADMIN — what
+        // it can be made to do with it is bounded by this table.
+        for refused in [
+            "socket", "connect", "bind", "openat", "open", "execve", "fork", "clone",
+        ] {
+            assert!(
+                !names.contains(&refused),
+                "the helper's table lets `{refused}` through"
             );
         }
     }
