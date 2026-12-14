@@ -26,6 +26,18 @@ integrity bug, not a style choice (see the ADR-0039 correction).
 
 `scripts/verify.sh` is the gate of record ("green" = its PASS). `scripts/verify-remote.sh <host>` is the two-host release gate; its stamp is commit-bound. Desk tests: `python3 -m unittest service/test_vallum_desk.py -v` (no daemon needed — the `Desk` tests against a fake `Daemon` port).
 
+### wingman-vps is sanctioned infrastructure
+
+`wingman-vps` (ssh config alias, passwordless key auth, passwordless sudo) is
+the standing test fixture and is yours to use without asking: the release
+pipeline's acceptance gates (`scripts/accept-*.sh`) expect its standing
+server deployment at `/etc/vallum/vallum0.toml`, and `verify-remote.sh` runs
+scratch deployments there. If the deployment is missing or broken, rebuild it
+with the release binaries and `vallum server init --address 10.7.0.1/24
+--enroll` — that is maintenance of the fixture, not a decision to escalate.
+(Operator, 2026-12-13: "there's no excuse".)
+
+
 ## Lockfiles
 
 Never regenerate `Cargo.lock` from scratch — a from-scratch resolution lets every semver-compatible transitive dependency float forward, and the workspace's `-D warnings` clippy gate means unrelated drift (a deprecation surfacing in a newer rustls, say) breaks the build for reasons unrelated to the change at hand. For a dependency pin bump, edit the manifest and let cargo update the lock minimally; reach for `cargo update -p <crate>` when resolution needs a nudge. The same rule covers `fuzz/Cargo.lock`, which is a separate workspace with its own lock. After any post-gate mutation of the lock or the manifest, re-run at least the clippy leg before pushing — the gate's PASS describes the tree it ran against, not the tree you mutated it into.
