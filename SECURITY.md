@@ -37,6 +37,19 @@ though the fix lands upstream: use private reporting here as well, so the operat
 can warn users and weigh the alpha's trust posture. Routing a finding only upstream
 severs the feedback loop for the exact claim being validated.
 
+## What to expect
+
+- An acknowledgement within **72 hours**, even if the verdict is still pending.
+- A triaged verdict — in scope, out of scope, or upstream — within **14 days**,
+  with the reasoning. If the report is out of scope, the reply says why rather
+  than closing silently.
+- For confirmed in-scope issues: a fix or a mitigation developed privately, a
+  patch release, and a published advisory that credits the reporter unless they
+  ask otherwise. Embargo timing is coordinated with the reporter; the default
+  target is disclosure at patch release, not before.
+- No legal threats for good-faith research reported through this channel. Do
+  not use a finding against other people's deployments while it is embargoed.
+
 ## Assurance posture (what is and isn't verified)
 
 The trust path should end in evidence, not only a disclaimer:

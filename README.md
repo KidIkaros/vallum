@@ -53,6 +53,32 @@ stay private for years. A plain-language overview lives on [the project site](si
 
 ---
 
+## Run your own tailnet
+
+Vallum is what you run when you want your own Tailscale — your devices, your
+server, no third party in the loop — with a post-quantum handshake underneath.
+One cheap VPS becomes the hub; every Linux machine you own enrols with a
+one-time ticket and reaches the others on stable overlay addresses. The path:
+
+1. **Try it in five minutes.** Two machines on one network pair directly —
+   no server, no account (below).
+2. **Commit when the value is proven.** `sudo vallum setup --server` on any
+   VPS makes it the hub; a ticket and `sudo vallum join` enrols each device.
+3. **Operate it forever.** Upgrades, backups, monitoring and incident response
+   are documented [operator procedures](docs/deployment/), not research projects.
+
+**Scope, honestly:** Linux only — there is no macOS, Windows, iOS or Android
+client today. Non-Linux devices at a fixed location can ride in through a
+Linux gateway on that network ([site-to-site](docs/deployment/site-to-site.md)).
+
+**Why trust it?** Every release ships signed evidence of what was verified —
+the acceptance-gate verdicts, the two-host gate, the fuzz runs — and what a
+release shipped *without* re-proving is written down in public
+([docs/qa/gate-skips.md](docs/qa/gate-skips.md)). The cryptographic caveats are
+just as plain, in [SECURITY.md](SECURITY.md). Evidence, not adjectives.
+
+---
+
 ## Try it in two commands
 
 Two Linux machines on one network can pair directly — no server, no account, no
