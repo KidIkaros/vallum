@@ -2558,3 +2558,203 @@ fn the_join_form_refuses_an_ssh_target_after_r3() {
     assert_eq!(error.field, Some("invite ticket"));
     assert!(error.message.contains("ADR-0060"), "{}", error.message);
 }
+
+// ---- Scroll-view skeleton pins (#75) -------------------------------------
+// The Help/Logs/Account/Health/Diff views share one scrolling skeleton;
+// these pins lock every view's exact behavior before the table-driven
+// refactor touches the input layer.
+
+fn key(code: crossterm::event::KeyCode) -> crossterm::event::KeyEvent {
+    crossterm::event::KeyEvent::new(code, crossterm::event::KeyModifiers::NONE)
+}
+
+#[test]
+fn account_view_scrolls_and_exits_like_the_other_scroll_views() {
+    use crossterm::event::KeyCode;
+
+    let mut app = App::new(Vec::new());
+    app.view = super::app::View::Account;
+    app.trial_lines = (0..30).map(|i| format!("line {i}")).collect();
+
+    super::input::handle(&mut app, key(KeyCode::Down));
+    assert_eq!(app.trial_scroll, 1);
+    super::input::handle(&mut app, key(KeyCode::PageDown));
+    assert_eq!(app.trial_scroll, 11);
+    super::input::handle(&mut app, key(KeyCode::Char('j')));
+    assert_eq!(app.trial_scroll, 12);
+    super::input::handle(&mut app, key(KeyCode::Char('k')));
+    assert_eq!(app.trial_scroll, 11);
+    super::input::handle(&mut app, key(KeyCode::PageUp));
+    assert_eq!(app.trial_scroll, 1);
+    super::input::handle(&mut app, key(KeyCode::Char('G')));
+    assert_eq!(app.trial_scroll, 20, "End pins to len minus a page");
+    super::input::handle(&mut app, key(KeyCode::Char('g')));
+    assert_eq!(app.trial_scroll, 0);
+
+    super::input::handle(&mut app, key(KeyCode::Down));
+    super::input::handle(&mut app, key(KeyCode::Char('q')));
+    assert_eq!(app.view, super::app::View::Dashboard);
+    assert_eq!(app.trial_scroll, 0, "leaving the view resets the scroll");
+}
+
+#[test]
+fn health_view_scrolls_and_exits_like_the_other_scroll_views() {
+    use crossterm::event::KeyCode;
+
+    let mut app = App::new(Vec::new());
+    app.view = super::app::View::Health;
+    app.health_lines = (0..30).map(|i| format!("line {i}")).collect();
+
+    super::input::handle(&mut app, key(KeyCode::Down));
+    assert_eq!(app.health_scroll, 1);
+    super::input::handle(&mut app, key(KeyCode::PageDown));
+    assert_eq!(app.health_scroll, 11);
+    super::input::handle(&mut app, key(KeyCode::Char('G')));
+    assert_eq!(app.health_scroll, 20);
+    super::input::handle(&mut app, key(KeyCode::Home));
+    assert_eq!(app.health_scroll, 0);
+
+    super::input::handle(&mut app, key(KeyCode::Down));
+    super::input::handle(&mut app, key(KeyCode::Esc));
+    assert_eq!(app.view, super::app::View::Dashboard);
+    assert_eq!(app.health_scroll, 0);
+}
+
+#[test]
+fn question_mark_exits_help_but_not_the_other_scroll_views() {
+    use crossterm::event::KeyCode;
+
+    let mut app = App::new(Vec::new());
+
+    app.view = super::app::View::Help;
+    super::input::handle(&mut app, key(KeyCode::Char('?')));
+    assert_eq!(app.view, super::app::View::Dashboard);
+
+    app.view = super::app::View::Logs;
+    super::input::handle(&mut app, key(KeyCode::Char('?')));
+    assert_eq!(
+        app.view,
+        super::app::View::Logs,
+        "'?' is not an exit key outside Help"
+    );
+
+    app.view = super::app::View::Account;
+    super::input::handle(&mut app, key(KeyCode::Char('?')));
+    assert_eq!(app.view, super::app::View::Account);
+
+    app.view = super::app::View::Health;
+    super::input::handle(&mut app, key(KeyCode::Char('?')));
+    assert_eq!(app.view, super::app::View::Health);
+}
+
+#[test]
+fn help_uses_a_page_step_of_eight_and_a_fixed_end() {
+    use crossterm::event::KeyCode;
+
+    let mut app = App::new(Vec::new());
+    app.view = super::app::View::Help;
+
+    super::input::handle(&mut app, key(KeyCode::PageDown));
+    assert_eq!(app.help_scroll, 8, "Help pages by eight, not ten");
+    super::input::handle(&mut app, key(KeyCode::End));
+    assert_eq!(app.help_scroll, 100, "Help's end is the fixed constant");
+}
+
+#[test]
+fn logs_follow_toggles_with_a_notice() {
+    use crossterm::event::KeyCode;
+
+    let mut app = App::new(Vec::new());
+    app.view = super::app::View::Logs;
+    assert!(!app.logs_follow);
+
+    super::input::handle(&mut app, key(KeyCode::Char('f')));
+    assert!(app.logs_follow);
+    assert!(app.toast.is_some(), "the toggle announces itself");
+
+    super::input::handle(&mut app, key(KeyCode::Char('f')));
+    assert!(!app.logs_follow);
+}
+
+#[test]
+fn enter_in_the_diff_view_does_not_scroll() {
+    use crossterm::event::KeyCode;
+
+    let mut app = App::new(Vec::new());
+    app.view = super::app::View::Diff;
+    app.diff_scroll = 4;
+    super::input::handle(&mut app, key(KeyCode::Enter));
+    assert_eq!(
+        app.diff_scroll, 4,
+        "Enter is the apply action, not navigation"
+    );
+}
+
+#[test]
+fn mouse_scroll_routes_to_the_active_view_by_three() {
+    use crossterm::event::{MouseEvent, MouseEventKind};
+
+    let mut app = App::new(Vec::new());
+    let scroll_down = MouseEvent {
+        kind: MouseEventKind::ScrollDown,
+        column: 10,
+        row: 10,
+        modifiers: crossterm::event::KeyModifiers::NONE,
+    };
+
+    app.view = super::app::View::Logs;
+    super::input::handle_mouse_at(&mut app, scroll_down, (120, 32));
+    assert_eq!(app.logs_scroll, 3);
+
+    app.view = super::app::View::Account;
+    super::input::handle_mouse_at(&mut app, scroll_down, (120, 32));
+    assert_eq!(app.trial_scroll, 3);
+
+    app.view = super::app::View::Health;
+    super::input::handle_mouse_at(&mut app, scroll_down, (120, 32));
+    assert_eq!(app.health_scroll, 3);
+
+    app.view = super::app::View::Diff;
+    super::input::handle_mouse_at(&mut app, scroll_down, (120, 32));
+    assert_eq!(app.diff_scroll, 3);
+
+    app.view = super::app::View::Help;
+    super::input::handle_mouse_at(&mut app, scroll_down, (120, 32));
+    assert_eq!(app.help_scroll, 3);
+}
+
+#[test]
+fn ctrl_u_in_the_filter_clears_it_but_plain_typing_extends() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    let mut app = App::new(Vec::new());
+    app.filtering = true;
+    app.peer_filter = "abc".to_owned();
+    app.peer_selected = 2;
+
+    super::input::handle(
+        &mut app,
+        KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL),
+    );
+    assert_eq!(app.peer_filter, "");
+    assert_eq!(app.peer_selected, 0);
+    assert!(app.filtering, "ctrl-u clears in place, does not exit");
+
+    super::input::handle(&mut app, key(KeyCode::Char('x')));
+    assert_eq!(app.peer_filter, "x");
+}
+
+#[test]
+fn modal_priority_gives_the_palette_precedence_over_view_keys() {
+    use crossterm::event::KeyCode;
+
+    let mut app = App::new(Vec::new());
+    app.view = super::app::View::Logs;
+    app.palette = Some(super::app::PaletteState::default());
+    app.logs_scroll = 0;
+
+    // With the palette open, 'j' types into it instead of scrolling logs.
+    super::input::handle(&mut app, key(KeyCode::Char('j')));
+    assert_eq!(app.logs_scroll, 0);
+    assert_eq!(app.palette.as_ref().map(|p| p.input.as_str()), Some("j"));
+}
