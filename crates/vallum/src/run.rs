@@ -396,6 +396,15 @@ impl std::fmt::Debug for Attached {
 pub(crate) enum Input {
     Ip(Vec<u8>),
     Datagram {
+        /// The [`SharedSocket`] generation this datagram was read under.
+        ///
+        /// The reader can be blocked in `recv_from` on a socket that a
+        /// control-plane rebind replaces before the read returns, and a
+        /// datagram already queued to the old socket can be delivered after
+        /// the replacement. The generation is therefore carried to the
+        /// loop, which drops any datagram whose socket is no longer current
+        /// — the only place the answer is authoritative.
+        generation: u64,
         source: SocketAddr,
         local: SocketAddr,
         bytes: Vec<u8>,
@@ -1202,11 +1211,21 @@ pub fn run(
                     }
                 }
                 Ok(Input::Datagram {
+                    generation: datagram_generation,
                     source,
                     local,
                     bytes,
                 }) => {
                     queued.fetch_sub(1, Ordering::Relaxed);
+                    // A control-plane rebind landed after the reader pulled
+                    // this datagram off the old socket. The tuple it arrived
+                    // on is dead — delivering it would let stale-tuple
+                    // traffic survive a rebind (or mask a fail-closed
+                    // migration). Drop it; the peer re-establishes through
+                    // the new socket on its own.
+                    if datagram_generation != socket.generation() {
+                        continue;
+                    }
                     // `VRP2` migration probes are not tunnel wire format and never
                     // see the device: they bypass segmentation (a probe is one
                     // small fixed-size datagram by construction) and go straight
@@ -1628,16 +1647,11 @@ fn spawn_udp_reader(
                 let (generation, current) = socket.current();
                 match current.recv_from(&mut buf) {
                     Ok((n, source)) => {
-                        // A rebind that landed while this thread was blocked
-                        // in `recv_from` leaves a datagram on the dead tuple
-                        // looking readable. It is not: the old socket is gone
-                        // from the control plane's point of view, and delivering
-                        // it would let a stale-tuple packet arrive after a
-                        // rebind (or mask a fail-closed migration test). Drop
-                        // it and read the replacement socket instead.
-                        if socket.generation() != generation {
-                            continue;
-                        }
+                        // The generation is captured here and checked by the
+                        // loop thread: a rebind can land after this read
+                        // returns but before the datagram is delivered, so
+                        // only the loop has the authoritative answer.
+                        //
                         // A configured peer's traffic is exempt — its fragments
                         // are the tunnel's own, and a bucket a peer trips is
                         // worse than none. The set is a snapshot the loop
@@ -1675,6 +1689,7 @@ fn spawn_udp_reader(
                         };
                         if tx
                             .send(Input::Datagram {
+                                generation,
                                 source,
                                 local,
                                 bytes,
