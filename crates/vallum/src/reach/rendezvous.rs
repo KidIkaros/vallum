@@ -330,7 +330,11 @@ impl MailboxClient for RendezvousClient {
                 match resp {
                     MailboxResponse::Ok => return Ok(()),
                     MailboxResponse::RateLimited => {
-                        return Err(MailboxCallError::Refused(
+                        // Transient: the server's per-IP budget asks for
+                        // back-off, not abandonment. The budget (60 puts per
+                        // minute) can bite a shared/NATed IP in exactly the
+                        // ceremony window, and the old client waited it out.
+                        return Err(MailboxCallError::Retry(
                             "rendezvous rate-limited".to_owned(),
                         ));
                     }
@@ -349,7 +353,7 @@ impl MailboxClient for RendezvousClient {
             }
             thread::sleep(Duration::from_millis(100));
         }
-        Err(MailboxCallError::Unreachable(format!(
+        Err(MailboxCallError::Retry(format!(
             "rendezvous server {} did not acknowledge slot upload",
             self.server
         )))
@@ -376,6 +380,9 @@ impl MailboxClient for RendezvousClient {
             Ok(MailboxResponse::Conflict) => Err(MailboxCallError::Refused(
                 "rendezvous reported a conflicting mailbox write".to_owned(),
             )),
+            Err(e) => Err(MailboxCallError::Retry(format!(
+                "rendezvous mailbox call failed: {e}"
+            ))),
             _ => {
                 thread::sleep(wait.min(Duration::from_millis(500)));
                 Ok(None)

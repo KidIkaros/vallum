@@ -110,12 +110,14 @@ impl DirectMailbox {
     }
 
     /// Serve one pending inbound datagram, answering the source. Returns
-    /// `(source, stage2)`, where `stage2` is `Some(payload)` when the
-    /// datagram delivered the join answer — and `source` is then the joiner's
-    /// mailbox endpoint, exactly where it will poll stage 3. An answered
-    /// request without stage 2 (a poll, an idempotent retry) returns
-    /// `(source, None)`; nothing pending, or a foreign/garbage datagram, is
-    /// `None`.
+    /// `(source, stage2)`, where `stage2` is `Some(payload)` only when the
+    /// datagram was the stage-2 join-answer write — and `source` is then the
+    /// joiner's mailbox endpoint, exactly where it will poll stage 3. A
+    /// stage-2 read must not consume the payload: M1 is seeded, so a stage-1
+    /// poll answered with the offer would otherwise look like a join and
+    /// steal the delivery address. Any other served request (a stage-1
+    /// poll, an idempotent retry) returns `(source, None)`; nothing pending,
+    /// or a foreign/garbage datagram, is `None`.
     pub fn serve_pending(
         &mut self,
         sock: &UdpSocket,
@@ -123,8 +125,20 @@ impl DirectMailbox {
     ) -> Option<(SocketAddr, Option<Vec<u8>>)> {
         let mut buf = vec![0u8; MAX_MAILBOX_PACKET];
         let (n, src) = recv_bounded(sock, wait, &mut buf)?;
+        // M1 is seeded, so a stage-1 poll is also answered with a payload.
+        // Only a stage-2 write delivers the joiner's actual answer — taking
+        // stage 2 after any other served datagram would consume it on a poll
+        // and report the joiner's address from a request that proved nothing.
+        let join_answer = matches!(
+            decode_mailbox_request(&buf[..n]),
+            Ok(MailboxRequest::Put { stage, .. }) if stage == STAGE_JOIN
+        );
         serve_datagram(sock, self, &buf[..n], src)?;
-        Some((src, self.take_m2()))
+        if join_answer {
+            Some((src, self.take_m2()))
+        } else {
+            Some((src, None))
+        }
     }
 
     /// Serve stage 3 until the joiner goes quiet, a probe proves it has moved
@@ -143,7 +157,12 @@ impl DirectMailbox {
     /// the mailbox phase is over, and serving any longer would only eat probes
     /// the path validation is waiting for. One datagram is sacrificed to learn
     /// that; the rest of the probe stream reaches `establish_path` intact.
-    pub fn serve_until_delivered(&mut self, sock: &UdpSocket, timeout: Duration) {
+    pub fn serve_until_delivered(
+        &mut self,
+        sock: &UdpSocket,
+        joiner: SocketAddr,
+        timeout: Duration,
+    ) {
         let deadline = Instant::now() + timeout.min(Duration::from_secs(20));
         let mut delivered = false;
         let mut last_get: Option<Instant> = None;
@@ -157,7 +176,12 @@ impl DirectMailbox {
                 continue;
             };
             let Ok(req) = decode_mailbox_request(&buf[..n]) else {
-                if delivered {
+                // Only the peer we delivered to can send a probe before the
+                // validation phase, and only after it holds stage 3. Any
+                // other non-mailbox datagram is noise: treating it as a
+                // probe would let a stray packet strand the joiner just as
+                // surely as eating probes would.
+                if delivered && src == joiner {
                     return;
                 }
                 // Before the first delivery a non-mailbox datagram cannot be
@@ -165,16 +189,23 @@ impl DirectMailbox {
                 // is noise, and serving continues.
                 continue;
             };
-            // Answer anything the mailbox recognizes, but only stage-3 polls
-            // drive the delivery bookkeeping — a retransmitted stage-2 write
-            // is just the ack-loss retry and says nothing about stage 3.
-            if let MailboxRequest::Get { stage, .. } = req {
-                if stage == STAGE_CONFIRM {
-                    last_get = Some(Instant::now());
-                }
+            // Answer non-mailbox-foreign traffic, but only a stage-3 poll
+            // answered with the payload proves stage-3 delivery. A stage-1
+            // Get also returns a Payload (M1 is seeded for the LAN-direct
+            // case); treating that as delivery would leave `delivered` set
+            // for the whole ceremony — after which a stray non-mailbox
+            // datagram could trip the probe-exit and strand the joiner.
+            let stage3_poll = matches!(
+                req,
+                MailboxRequest::Get { stage, .. } if stage == STAGE_CONFIRM
+            );
+            if stage3_poll && src == joiner {
+                last_get = Some(Instant::now());
             }
             if let Some(MailboxResponse::Payload(_)) = serve_datagram(sock, self, &buf[..n], src) {
-                delivered = true;
+                if stage3_poll && src == joiner {
+                    delivered = true;
+                }
             }
         }
     }
@@ -260,7 +291,7 @@ impl MailboxClient for DirectClient<'_> {
                 _ => {}
             }
         }
-        Err(MailboxCallError::Unreachable(format!(
+        Err(MailboxCallError::Retry(format!(
             "peer at {} did not acknowledge the direct mailbox write",
             self.server
         )))
@@ -300,8 +331,10 @@ pub fn get_until<C: MailboxClient + ?Sized>(
 ) -> Result<Option<Vec<u8>>, MailboxCallError> {
     let deadline = Instant::now() + timeout;
     while Instant::now() < deadline {
-        if let Some(payload) = client.get_once(slot_id, stage, timeout.min(ATTEMPT_WAIT))? {
-            return Ok(Some(payload));
+        match client.get_once(slot_id, stage, timeout.min(ATTEMPT_WAIT)) {
+            Ok(Some(payload)) => return Ok(Some(payload)),
+            Ok(None) | Err(MailboxCallError::Retry(_)) => {}
+            Err(e) => return Err(e),
         }
     }
     Ok(None)
@@ -385,6 +418,88 @@ mod tests {
     }
 
     #[test]
+    fn get_until_retries_transient_errors_until_the_deadline() {
+        struct Flaky {
+            calls: std::cell::Cell<usize>,
+        }
+        impl MailboxClient for Flaky {
+            fn put(
+                &self,
+                _slot_id: &[u8; 32],
+                _stage: u8,
+                _payload: Vec<u8>,
+            ) -> Result<(), MailboxCallError> {
+                Ok(())
+            }
+
+            fn get_once(
+                &self,
+                _slot_id: &[u8; 32],
+                _stage: u8,
+                _wait: Duration,
+            ) -> Result<Option<Vec<u8>>, MailboxCallError> {
+                self.calls.set(self.calls.get() + 1);
+                // A rate-limit-shaped transient must not abort the poll.
+                Err(MailboxCallError::Retry("rate limited".to_owned()))
+            }
+        }
+
+        let client = Flaky {
+            calls: std::cell::Cell::new(0),
+        };
+        let started = Instant::now();
+        let out = get_until(&client, &[1u8; 32], 2, Duration::from_millis(250)).unwrap();
+        assert!(out.is_none());
+        assert!(
+            client.calls.get() > 1,
+            "a transient Retry must be re-polled, not returned as fatal"
+        );
+        assert!(
+            started.elapsed() >= Duration::from_millis(200),
+            "the poll ran to the deadline"
+        );
+    }
+
+    #[test]
+    fn serve_pending_does_not_consume_stage2_for_a_stage1_read() {
+        // M1 is seeded, so a stage-1 poll is answered with a payload. The
+        // caller must not read that as the join answer: stage 2 belongs to
+        // the stage-2 write's source, and a stage-1 poller cannot steal it.
+        let server_sock = UdpSocket::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let server_addr = server_sock.local_addr().unwrap();
+        let poller_sock = UdpSocket::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let slot = [6u8; 32];
+
+        let mut mailbox = DirectMailbox::new(&slot);
+        mailbox.seed_m1(b"offer");
+        mailbox.seed_m3(b"confirm");
+
+        let poll = encode_mailbox_request(&MailboxRequest::Get {
+            slot_id: slot,
+            stage: STAGE_OFFER,
+        })
+        .unwrap();
+        poller_sock.send_to(&poll, server_addr).unwrap();
+        let (_, stage2) = mailbox
+            .serve_pending(&server_sock, Duration::from_secs(1))
+            .expect("the stage-1 poll is answered");
+        assert!(stage2.is_none(), "a stage-1 read must not report a join");
+
+        let join = encode_mailbox_request(&MailboxRequest::Put {
+            slot_id: slot,
+            stage: STAGE_JOIN,
+            payload: b"the-join".to_vec(),
+        })
+        .unwrap();
+        poller_sock.send_to(&join, server_addr).unwrap();
+        let (src, stage2) = mailbox
+            .serve_pending(&server_sock, Duration::from_secs(1))
+            .expect("the join is answered");
+        assert_eq!(src, poller_sock.local_addr().unwrap());
+        assert_eq!(stage2.as_deref(), Some(&b"the-join"[..]));
+    }
+
+    #[test]
     fn direct_udp_round_trip_put_then_get() {
         // The serving half and the client halves meeting on loopback: a put
         // is acknowledged, and a polling get rides over the moment the
@@ -453,12 +568,13 @@ mod tests {
         let server_sock = UdpSocket::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
         let server_addr = server_sock.local_addr().unwrap();
         let client_sock = UdpSocket::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let joiner = client_sock.local_addr().unwrap();
         let slot = [7u8; 32];
 
         let server = std::thread::spawn(move || {
             let mut mailbox = DirectMailbox::new(&slot);
             mailbox.seed_m3(b"m3");
-            mailbox.serve_until_delivered(&server_sock, Duration::from_secs(5));
+            mailbox.serve_until_delivered(&server_sock, joiner, Duration::from_secs(5));
         });
 
         // One stage-3 poll: the delivery the loop watches for.

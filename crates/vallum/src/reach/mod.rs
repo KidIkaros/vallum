@@ -46,16 +46,20 @@ pub trait MailboxClient {
 /// choreography can translate it into the exchange's user-facing error.
 #[derive(Debug)]
 pub enum MailboxCallError {
-    /// The peer refused or could not serve the request.
+    /// Transient: the peer did not answer this attempt, a rate limit asked
+    /// for back-off, or the transport dropped the request. Polling continues
+    /// until the ceremony deadline.
+    Retry(String),
+    /// The peer refused the request itself — a conflicting mailbox write or
+    /// a rejected payload. Retrying cannot change the answer, so the
+    /// exchange fails immediately with the reason.
     Refused(String),
-    /// The peer never answered within the attempt budget.
-    Unreachable(String),
 }
 
 impl std::fmt::Display for MailboxCallError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Refused(why) | Self::Unreachable(why) => f.write_str(why),
+            Self::Retry(why) | Self::Refused(why) => f.write_str(why),
         }
     }
 }

@@ -495,9 +495,9 @@ fn run_offerer(args: &ReachArgs, allow_insecure_key: bool) -> Result<(), Error> 
         ExchangeTransport::Rendezvous(_) => {
             exchange_transport.put(&sock, &slot.slot_id, STAGE_CONFIRM, m3)?;
         }
-        ExchangeTransport::Direct(_) => {
+        ExchangeTransport::Direct(joiner_addr) => {
             direct_mailbox.seed_m3(&m3);
-            direct_mailbox.serve_until_delivered(&sock, timeout);
+            direct_mailbox.serve_until_delivered(&sock, joiner_addr, timeout);
         }
     }
     let outcome = confirm_reach_outcome(unconfirmed, args.auto, args.yes, args.confirm_stdin)?;
@@ -869,12 +869,15 @@ fn await_m2(
 
         // 3. Poll the rendezvous, if one is configured.
         if let Some(rv_addr) = rendezvous {
-            if let Some(m2) = ExchangeTransport::Rendezvous(rv_addr).get(
-                sock,
-                slot_id,
-                STAGE_JOIN,
-                Duration::from_millis(250),
-            )? {
+            // A mailbox failure (including a conflicting-write refusal)
+            // must not abort the whole race: the direct mailbox is served on
+            // this same socket, and the joiner may already be answering
+            // LAN-direct. Keep racing until the deadline.
+            if let Some(m2) = ExchangeTransport::Rendezvous(rv_addr)
+                .get(sock, slot_id, STAGE_JOIN, Duration::from_millis(250))
+                .ok()
+                .flatten()
+            {
                 return Ok((m2, ExchangeTransport::Rendezvous(rv_addr)));
             }
         }
@@ -937,15 +940,25 @@ fn await_offer_m1(
             }
         }
         if let Some(rv_addr) = rendezvous {
+            // A mailbox failure (including a conflicting-write refusal)
+            // must not abort the whole wait — the old poll loop retried
+            // every condition until the deadline, and a transient
+            // rendezvous condition must not kill a LAN-direct pairing that
+            // does not need it. Both slots and both transports keep racing
+            // until the deadline.
             let transport = ExchangeTransport::Rendezvous(rv_addr);
-            if let Some(m1) =
-                transport.get(sock, &curr.slot_id, STAGE_OFFER, Duration::from_millis(400))?
+            if let Some(m1) = transport
+                .get(sock, &curr.slot_id, STAGE_OFFER, Duration::from_millis(400))
+                .ok()
+                .flatten()
             {
                 return Ok((curr.clone(), m1, transport));
             }
             if prev.slot_id != curr.slot_id {
-                if let Some(m1) =
-                    transport.get(sock, &prev.slot_id, STAGE_OFFER, Duration::from_millis(250))?
+                if let Some(m1) = transport
+                    .get(sock, &prev.slot_id, STAGE_OFFER, Duration::from_millis(250))
+                    .ok()
+                    .flatten()
                 {
                     return Ok((prev.clone(), m1, transport));
                 }
