@@ -37,6 +37,15 @@ with the release binaries and `vallum server init --address 10.7.0.1/24
 --enroll` — that is maintenance of the fixture, not a decision to escalate.
 (Operator, 2026-12-13: "there's no excuse".)
 
+Gates that enrol peers on the *live* deployment (`accept-many`,
+`accept-full-tunnel`, `accept-isolation`, `accept-tenancy` — anything using
+`wingman-vps` with `/etc/vallum/vallum0.toml`) must run **serially**, never
+in parallel with each other: they share one peer table, and a concurrent
+gate's enrolment lands inside another gate's measurement window (v1.16.0
+release: accept-full-tunnel's client was the 11th peer that failed
+accept-many's exact-count assertion). Gates with their own scratch server
+(accept-connect-link, verify-remote) parallelize safely.
+
 
 ## Lockfiles
 
