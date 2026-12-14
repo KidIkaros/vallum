@@ -130,6 +130,10 @@ enum Command {
     /// Answer tailnet name queries on this server's overlay address
     /// (ADR-0068 — runs as its own service, `vallum-names@<interface>`).
     Names(NamesArgs),
+    /// Mesh commands: the coordination board and the client agent
+    /// (ADR-0069 — run as their own services, `vallum-mesh@` /
+    /// `vallum-mesh-agent@`).
+    Mesh(MeshArgs),
     /// Operate a tunnel in a terminal dashboard.
     #[cfg(feature = "tui")]
     Tui(TuiArgs),
@@ -193,6 +197,39 @@ struct NamesArgs {
 }
 
 #[derive(Debug, Args)]
+struct MeshArgs {
+    #[command(subcommand)]
+    command: MeshCommand,
+}
+
+#[derive(Debug, clap::Subcommand)]
+enum MeshCommand {
+    /// Serve the coordination board on this server's overlay address —
+    /// the membership distribution point, reachable only through the tunnel.
+    Serve(MeshServeArgs),
+    /// Publish presence and poll the peer set as a client — the agent that
+    /// pins fingerprints and records machine-consumable mesh state.
+    Agent(MeshAgentArgs),
+}
+
+#[derive(Debug, Args)]
+struct MeshServeArgs {
+    /// The server configuration whose `[[peer]]` entries are the membership.
+    #[arg(long, value_name = "FILE", default_value = vallum::host::paths::DEFAULT_CONFIG)]
+    config: std::path::PathBuf,
+}
+
+#[derive(Debug, Args)]
+struct MeshAgentArgs {
+    /// The client configuration carrying `[mesh] board` and this peer's key.
+    #[arg(long, value_name = "FILE", default_value = vallum::host::paths::DEFAULT_CONFIG)]
+    config: std::path::PathBuf,
+    /// Publish/poll interval in seconds.
+    #[arg(long, value_name = "SECS", default_value = "20")]
+    interval: u64,
+}
+
+#[derive(Debug, Args)]
 struct CompletionsArgs {
     /// The shell to generate for.
     #[arg(value_enum)]
@@ -222,6 +259,13 @@ fn main() -> ExitCode {
         Command::Reach(args) => reach::run(&args, cli.allow_insecure_key_permissions),
         Command::EnrollServe(args) => vallum::enroll::serve(&args.config),
         Command::Names(args) => vallum::names::serve(&args.config),
+        Command::Mesh(args) => match &args.command {
+            MeshCommand::Serve(serve) => vallum::mesh::serve::serve(&serve.config),
+            MeshCommand::Agent(agent) => vallum::mesh::run_agent(
+                &agent.config,
+                std::time::Duration::from_secs(agent.interval),
+            ),
+        },
         Command::Run(args) => run::run(&args, cli.allow_insecure_key_permissions),
         Command::Forward(args) => forward::forward(&args, cli.allow_insecure_key_permissions),
         Command::Keygen(args) => keys::keygen(&args),

@@ -36,6 +36,8 @@ UNITS=(
     vallum-quick-watch@.service
     vallum-enroll@.service
     vallum-names@.service
+    vallum-mesh@.service
+    vallum-mesh-agent@.service
     vallum-cleanup.service
     vallum-desk@.service
     vallum-desk-backup.service

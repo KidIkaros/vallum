@@ -171,6 +171,7 @@ check_mode() {
 for unit in vallum@.service vallum-guard@.service vallum-quick@.service \
             vallum-quick-watch@.service vallum-enroll@.service \
             vallum-names@.service \
+            vallum-mesh@.service vallum-mesh-agent@.service \
             vallum-cleanup.service vallum-metrics.service vallum-metrics.timer \
             vallum-deadman@.service vallum-deadman@.timer; do
     check_mode "$unit" 644

@@ -148,6 +148,19 @@ impl ConfigFile {
             .unwrap_or_else(|| "vallum".to_owned())
     }
 
+    /// Whether this interface runs the mesh board (ADR-0069): `[mesh]
+    /// serve = true`, defaulting to false — meshing is opt-in presence,
+    /// and enrolment keys its key-generation and emission on this flag.
+    #[must_use]
+    pub fn mesh_serve(&self) -> bool {
+        self.doc
+            .get("mesh")
+            .and_then(Item::as_table)
+            .and_then(|table| table.get("serve"))
+            .and_then(Item::as_bool)
+            .unwrap_or(false)
+    }
+
     /// The interface's own host addresses, which a peer may not take.
     #[must_use]
     pub fn own_addresses(&self) -> Vec<IpAddr> {

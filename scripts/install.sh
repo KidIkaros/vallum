@@ -499,7 +499,8 @@ install_docs() {
     local unit
     for unit in vallum@.service vallum-guard@.service vallum-quick@.service \
         vallum-quick-watch@.service vallum-enroll@.service \
-        vallum-names@.service vallum-cleanup.service \
+        vallum-names@.service vallum-mesh@.service vallum-mesh-agent@.service \
+        vallum-cleanup.service \
         vallum-desk@.service \
         vallum-desk-backup.service vallum-desk-backup.timer \
         vallum-metrics.service vallum-metrics.timer; do
@@ -863,6 +864,8 @@ uninstall() {
         "$UNIT_DIR/vallum-quick-watch@.service" \
         "$UNIT_DIR/vallum-enroll@.service" "$UNIT_DIR/vallum-metrics.service" \
         "$UNIT_DIR/vallum-metrics.timer" \
+        "$UNIT_DIR/vallum-names@.service" \
+        "$UNIT_DIR/vallum-mesh@.service" "$UNIT_DIR/vallum-mesh-agent@.service" \
         "$UNIT_DIR/vallum-desk-backup.service" "$UNIT_DIR/vallum-desk-backup.timer"
     # The tmpfiles entry goes with the package; the directory it creates is
     # /run, which is cleared at boot, so there is nothing else to remove.

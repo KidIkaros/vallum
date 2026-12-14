@@ -344,6 +344,10 @@ struct Server {
     /// The interface's own networks, so a client's address can carry the tunnel
     /// prefix instead of a /32 that leaves the server off-link.
     networks: Vec<String>,
+    /// Whether the server meshes (ADR-0069): enrolments on a meshing server
+    /// generate signing-capable keys, because mesh presence is signed
+    /// presence and a KEM-only key cannot publish at all.
+    mesh: bool,
 }
 
 /// `vallum peer`.
@@ -499,7 +503,12 @@ fn build_identity(
                 format!("{name}.key")
             };
             let key_path = clients.join(&key_name);
-            let secret = keys::new_secret(server.suite_id, false, entropy::seed());
+            // Mesh enrolments are signing-capable enrolments: the mesh is
+            // the first system that asks a client to *assert* anything, and
+            // an assertion without a signature is a rumor. KEM-only remains
+            // the shape for non-meshing servers — smaller keys, and nothing
+            // to sign with anyway.
+            let secret = keys::new_secret(server.suite_id, server.mesh, entropy::seed());
             keys::save_secret(&key_path, &secret)?;
             let identity = keys::identity(&server.suite, &secret)?;
             Ok(NewIdentity {
@@ -813,6 +822,7 @@ pub(crate) fn enroll_report(args: &EnrollArgs) -> Result<Enrolled, Error> {
         psk_hex.as_deref(),
         shaping_preset(args.shaping.as_deref())?,
         names_emit(&file),
+        mesh_emit(&file),
     );
 
     let _ = source;
@@ -1408,6 +1418,7 @@ fn add(args: &AddArgs) -> Result<(), Error> {
             psk_hex.as_deref(),
             preset,
             names_emit(&file),
+            mesh_emit(&file),
         );
         let bundle = Bundle {
             version: 1,
@@ -1448,6 +1459,7 @@ fn add(args: &AddArgs) -> Result<(), Error> {
             psk_hex.as_deref(),
             preset,
             names_emit(&file),
+            mesh_emit(&file),
         );
         write_private(path, text.as_bytes())?;
         client_config_path = Some(path.clone());
@@ -1617,6 +1629,7 @@ fn rotate(args: &RotateArgs) -> Result<(), Error> {
             psk.as_deref(),
             None,
             names_emit(&file),
+            mesh_emit(&file),
         );
         let bundle = Bundle {
             version: 1,
@@ -2160,6 +2173,7 @@ fn load_server(config_path: &Path) -> Result<Server, Error> {
         public_line,
         issuer,
         public_endpoint: config.interface.public_endpoint.clone(),
+        mesh: config.mesh.serve.unwrap_or(false),
     })
 }
 
@@ -2458,6 +2472,19 @@ fn names_emit(file: &crate::config_edit::ConfigFile) -> Option<(String, String)>
         .map(|net| (file.names_zone(), net.addr().to_string()))
 }
 
+/// The board address enrolment writes into generated client configs — the
+/// server's own overlay host, present only while the server meshes. The
+/// flag also governs key generation: mesh presence is signed presence, so
+/// a meshing server enrols signing-capable keys.
+fn mesh_emit(file: &crate::config_edit::ConfigFile) -> Option<String> {
+    if !file.mesh_serve() {
+        return None;
+    }
+    file.interface_addresses()
+        .first()
+        .map(|net| net.addr().to_string())
+}
+
 // The arguments are the template's sections, in template order; grouping
 // them would hide the correspondence the enrolment round-trip depends on.
 #[allow(clippy::too_many_arguments)]
@@ -2471,6 +2498,7 @@ pub(crate) fn client_config(
     psk: Option<&str>,
     preset: Option<vallum_config::ShapingPreset>,
     names: Option<(String, String)>,
+    mesh: Option<String>,
 ) -> String {
     let mut body = String::new();
     body.push_str("[interface]\n");
@@ -2532,6 +2560,14 @@ pub(crate) fn client_config(
         body.push_str("\n[names]\n");
         body.push_str(&format!("zone = {}\n", toml_str(zone)));
         body.push_str(&format!("server = {}\n", toml_str(server)));
+    }
+    // Mesh presence (ADR-0069): the board address travels in the generated
+    // config, and only exists when the server meshed at enrolment time —
+    // the same authority that issued the key. A hand-meshed client writes
+    // the line by hand.
+    if let Some(board) = &mesh {
+        body.push_str("\n[mesh]\n");
+        body.push_str(&format!("board = {}\n", toml_str(board)));
     }
     body.push_str("\n[[peer]]\n");
     body.push_str("name = \"server\"\n");
@@ -2629,6 +2665,75 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// ADR-0069: enrolment on a meshing server must mint signing-capable
+    /// keys — mesh presence is signed presence, and a KEM-only enrolment
+    /// can never publish. The flag flows config → Server → key file.
+    #[test]
+    fn a_meshing_server_enrols_signing_capable_keys() {
+        let server = Server {
+            suite: Suite::TriHybrid,
+            suite_id: 0x0003,
+            public_line: String::new(),
+            issuer: None,
+            public_endpoint: None,
+            networks: Vec::new(),
+            mesh: true,
+        };
+        let dir = std::env::temp_dir().join(format!("vallum-mesh-keygen-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let built = build_identity(
+            &server,
+            &dir,
+            "laptop",
+            None,
+            None,
+            Some(&dir.join("bundle")),
+            None,
+            false,
+        )
+        .expect("server-side generation succeeds");
+        let secret = built.generated.expect("the key was generated here");
+        assert!(
+            secret.signing,
+            "a meshing server mints signing-capable keys"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_non_meshing_server_enrols_kem_only_keys() {
+        let server = Server {
+            suite: Suite::TriHybrid,
+            suite_id: 0x0003,
+            public_line: String::new(),
+            issuer: None,
+            public_endpoint: None,
+            networks: Vec::new(),
+            mesh: false,
+        };
+        let dir = std::env::temp_dir().join(format!("vallum-plain-keygen-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let built = build_identity(
+            &server,
+            &dir,
+            "laptop",
+            None,
+            None,
+            Some(&dir.join("bundle")),
+            None,
+            false,
+        )
+        .expect("server-side generation succeeds");
+        let secret = built.generated.expect("the key was generated here");
+        assert!(
+            !secret.signing,
+            "no mesh, no signing material — smaller keys"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn a_server_that_names_no_resolver_hands_out_none() {
         let dir = std::env::temp_dir().join(format!("vallum-peer-dns2-{}", std::process::id()));
@@ -2694,6 +2799,7 @@ mod tests {
             None,
             None,
             None,
+            None,
         );
         assert!(text.contains("allowed_ips = [\"::/0\"]"));
         assert!(
@@ -2719,6 +2825,7 @@ mod tests {
             None,
             None,
             None,
+            None,
         );
         assert!(
             text.contains("addresses = [\"10.7.0.6/20\"]"),
@@ -2738,6 +2845,7 @@ mod tests {
             &["1.1.1.1".to_owned()],
             Some("0011"),
             Some(vallum_config::ShapingPreset::Balanced),
+            None,
             None,
         );
         assert!(text.contains("private_key = \"laptop.key\""));

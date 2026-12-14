@@ -44,6 +44,9 @@ pub struct Config {
     /// See [`Names`].
     #[serde(default)]
     pub names: Names,
+    /// See [`Mesh`].
+    #[serde(default)]
+    pub mesh: Mesh,
     /// See [`Account`].
     #[serde(default)]
     pub account: Account,
@@ -252,6 +255,37 @@ impl Quick {
             }
         }
         servers
+    }
+}
+
+/// The `[mesh]` table: the enrolled-peer mesh (product ADR-0069).
+///
+/// The mesh needs no server-side configuration beyond the peer table the
+/// enrolment authority already owns — this section is the client side.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Mesh {
+    /// Client side: where the coordination board is — the server's overlay
+    /// address, as a host or `host:port`. Enrolment-generated client
+    /// configs carry it when the server meshed at generation time; a
+    /// hand-written config sets it by hand. Absent means the client does
+    /// not mesh: meshing is opt-in presence, never implicit.
+    #[serde(default)]
+    pub board: Option<String>,
+    /// Server side: this interface runs the coordination board
+    /// (`vallum-mesh@<interface>`). The flag is also the enrolment signal:
+    /// peers enrolled while it is set receive signing-capable keys and a
+    /// `[mesh] board` line, because mesh presence is signed presence and
+    /// KEM-only enrolments cannot publish at all.
+    #[serde(default)]
+    pub serve: Option<bool>,
+}
+
+impl Mesh {
+    /// Whether this config opts into the mesh.
+    #[must_use]
+    pub fn enabled(&self) -> bool {
+        self.board.is_some()
     }
 }
 

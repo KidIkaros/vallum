@@ -877,6 +877,9 @@ struct EnrolmentFacts {
     /// answer carries the `[names]` section. Absent means the server is older
     /// or runs no naming — the client config then simply omits it too.
     names: Option<(String, String)>,
+    /// The mesh board address (ADR-0069), when the server's answer carries
+    /// `[mesh] board` — which it does only while the server meshes.
+    mesh: Option<String>,
 }
 
 /// Read the server's enrolment answer as a config, refuse anything the
@@ -1031,6 +1034,32 @@ fn extract_enrolment_facts(server_text: &str) -> Result<EnrolmentFacts, Error> {
         _ => None,
     };
 
+    // Mesh presence (ADR-0069): the board address is validated as an IP
+    // literal with an optional port — nothing else is legitimate, and a
+    // board name would be a DNS dependency inside the bootstrap of the
+    // very system meant to remove DNS dependencies.
+    let mesh = match &parsed.mesh.board {
+        Some(board) => {
+            // A bare IP literal, or host:port with both halves valid —
+            // nothing else is legitimate. A board *name* would be a DNS
+            // dependency inside the bootstrap of the very system meant to
+            // remove DNS dependencies.
+            let valid = match board.rsplit_once(':') {
+                Some((host, port)) => {
+                    host.parse::<std::net::IpAddr>().is_ok() && port.parse::<u16>().is_ok()
+                }
+                None => board.parse::<std::net::IpAddr>().is_ok(),
+            };
+            if !valid {
+                return Err(Error::Precondition(format!(
+                    "the server's answer carries mesh board `{board}`, which is not an IP                       address. Nothing was written."
+                )));
+            }
+            Some(board.clone())
+        }
+        None => None,
+    };
+
     Ok(EnrolmentFacts {
         addresses,
         server_line,
@@ -1039,6 +1068,7 @@ fn extract_enrolment_facts(server_text: &str) -> Result<EnrolmentFacts, Error> {
         dns: parsed.quick.dns.clone(),
         shaping,
         names,
+        mesh,
     })
 }
 
@@ -1110,8 +1140,9 @@ fn refuse_off_template_answer(raw: &toml::Value) -> Result<(), Error> {
         ))
     };
 
-    const ALLOWED_TOP: &[&str] = &["interface", "log", "quick", "peer", "names"];
+    const ALLOWED_TOP: &[&str] = &["interface", "log", "quick", "peer", "names", "mesh"];
     const ALLOWED_NAMES: &[&str] = &["zone", "server"];
+    const ALLOWED_MESH: &[&str] = &["board"];
     const ALLOWED_INTERFACE: &[&str] = &[
         "name",
         "private_key",
@@ -1208,6 +1239,15 @@ fn refuse_off_template_answer(raw: &toml::Value) -> Result<(), Error> {
     } else if raw.get("names").is_some() {
         return Err(hostile("a `[names]` value that is not a table"));
     }
+    if let Some(mesh) = raw.get("mesh").and_then(|mesh| mesh.as_table()) {
+        for key in mesh.keys() {
+            if !ALLOWED_MESH.contains(&key.as_str()) {
+                return Err(hostile(&format!("off-template key `[mesh].{key}`")));
+            }
+        }
+    } else if raw.get("mesh").is_some() {
+        return Err(hostile("a `[mesh]` value that is not a table"));
+    }
     if raw.get("enroll").is_some() {
         return Err(hostile(
             "an `[enroll]` section — a client does not answer enrolment requests",
@@ -1275,6 +1315,7 @@ fn render_enrolment_config(name: &str, facts: &EnrolmentFacts) -> String {
         facts.psk.as_deref(),
         None,
         facts.names.clone(),
+        facts.mesh.clone(),
     );
     for entry in &facts.shaping {
         if let Ok(table) = toml::to_string(entry) {
@@ -2154,6 +2195,7 @@ mod tests {
             Some("a1b2c3d4e5f600112233445566778899a1b2c3d4e5f600112233445566778899"),
             None,
             None,
+            None,
         )
     }
 
@@ -2270,6 +2312,7 @@ mod tests {
             None,
             None,
             None,
+            None,
         );
         let facts = extract_enrolment_facts(&answer).expect("v4-only must extract");
         let rendered = render_enrolment_config("laptop", &facts);
@@ -2290,6 +2333,7 @@ mod tests {
             None,
             None,
             Some(("vallum".to_owned(), "10.7.0.1".to_owned())),
+            None,
         );
         assert!(answer.contains("[names]"), "the server emits the section");
         let facts = extract_enrolment_facts(&answer).expect("names must extract");
@@ -2300,6 +2344,55 @@ mod tests {
         );
         // The same round-trip property the honest answer has: byte-identical.
         assert_eq!(render_enrolment_config("laptop", &facts), answer);
+    }
+
+    #[test]
+    fn the_mesh_section_round_trips_byte_identically() {
+        let _env = env_lock();
+        let answer = crate::commands::peer::client_config(
+            "laptop",
+            &["10.7.0.5/20".to_owned()],
+            &[],
+            "vallum1:0006:serverkem:serversign",
+            "vpn.example.com:51820",
+            &[],
+            None,
+            None,
+            Some(("vallum".to_owned(), "10.7.0.1".to_owned())),
+            Some("10.7.0.1".to_owned()),
+        );
+        assert!(answer.contains("[mesh]"), "the server emits the section");
+        let facts = extract_enrolment_facts(&answer).expect("mesh must extract");
+        assert_eq!(facts.mesh, Some("10.7.0.1".to_owned()));
+        assert_eq!(
+            render_enrolment_config("laptop", &facts),
+            answer,
+            "honest-server bytes round-trip byte-identically, mesh included"
+        );
+    }
+
+    #[test]
+    fn a_hostile_mesh_section_is_refused() {
+        let _env = env_lock();
+        // A board that is not an IP literal would be a DNS dependency in
+        // the bootstrap of the system meant to remove DNS dependencies.
+        let bad_board = honest_answer().replace(
+            "table = \"auto\"\n",
+            "table = \"auto\"\n\n[mesh]\nboard = \"mesh.example.com\"\n",
+        );
+        assert!(
+            extract_enrolment_facts(&bad_board).is_err(),
+            "a named board must refuse"
+        );
+        // An off-template mesh key convicts like anywhere else.
+        let extra_key = honest_answer().replace(
+            "table = \"auto\"\n",
+            "table = \"auto\"\n\n[mesh]\nboard = \"10.7.0.1\"\nshell = \"x\"\n",
+        );
+        assert!(
+            extract_enrolment_facts(&extra_key).is_err(),
+            "an off-template mesh key must refuse"
+        );
     }
 
     #[test]
@@ -2521,6 +2614,7 @@ mod tests {
             None,
             None,
             None,
+            None,
         );
         let server_text = server_text.as_str();
         let secret = crate::keys::new_secret(3, false, [7u8; 32]);
@@ -2567,6 +2661,7 @@ mod tests {
             "vallum1:0003:00:-",
             "198.51.100.10:51921",
             &[],
+            None,
             None,
             None,
             None,
@@ -2995,6 +3090,7 @@ mod tests {
             "vallum1:0003:00:-",
             "198.51.100.10:51921",
             &[],
+            None,
             None,
             None,
             None,

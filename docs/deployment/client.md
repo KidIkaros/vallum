@@ -293,6 +293,33 @@ immediately and means the peer does not exist — the resolver is authoritative
 for the zone, so there is no other answer it could have. The section is
 optional everywhere; a config without it behaves exactly as before.
 
+### Mesh presence
+
+```toml
+[mesh]
+board = "10.7.0.1"
+```
+
+When the server runs the mesh board (`docs/deployment/server.md`), enrolment
+writes this section itself and the key you enrol with is signing-capable —
+mesh presence is signed presence, and a KEM-only key cannot publish at all.
+The client side is one unit:
+
+```bash
+sudo systemctl enable --now vallum-mesh-agent@<interface>
+```
+
+The agent publishes your signed presence, polls the peer set, and pins every
+peer fingerprint it has ever seen. Its alarms — a pin contradiction, a
+descriptor that fails verification as distributed, a board serial that
+retreats — are loud in the journal (`journalctl -u vallum-mesh-agent@<interface>`)
+and its full view is machine-consumable JSON beside your config in
+`<config>.mesh-agent`: every peer's fingerprint, overlay addresses, and
+verification state, written for tooling and agents to parse rather than
+scrape. Nothing about your traffic path changes in this increment — the mesh
+substrate is being laid, and the encrypted-then-direct paths are the ADR's
+later increments.
+
 ## Expiring a credential without a CA
 
 If you generated your own key, you can still attach a validity window:

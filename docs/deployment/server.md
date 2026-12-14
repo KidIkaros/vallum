@@ -350,6 +350,64 @@ Names come from the `name` you gave `peer add`, lowercased, with invalid DNS
 characters simply not served; the address is the peer's first `allowed_ips`
 entry, and only single-host entries are answered.
 
+## The mesh: presence, pinning, and what it is not yet
+
+ADR-0069 lays out the enrolled-peer mesh — the path toward client-to-client
+traffic that is end-to-end encrypted and, eventually, direct rather than
+hubbed. What is deployed today is its first increment: **the coordination
+board and the client agents**. Read this section's last paragraph before
+deciding what it means for you.
+
+On the server, add `[mesh]` to the config and start the board:
+
+```toml
+[mesh]
+serve = true
+```
+
+```bash
+sudo systemctl enable --now vallum-mesh@vallum0
+```
+
+Two things follow from the flag. The board listens on the server's overlay
+address (TCP 51821, inside the tunnel only — it is unreachable from the
+public internet by construction), accepting signed presence publications and
+answering peer-set polls. And enrolments change shape: because mesh presence
+is *signed* presence, peers enrolled while the server meshes receive
+signing-capable keys, and their generated configs carry `[mesh] board`
+pointing at the server. On each client, the agent is one unit:
+
+```bash
+sudo systemctl enable --now vallum-mesh-agent@<client-interface>
+```
+
+The agent publishes its signed presence, polls the peer set, and pins every
+peer fingerprint it has ever seen in `<config>.mesh-pins` beside the config.
+Its current view of the mesh — every peer's fingerprint, overlay addresses,
+whether their descriptor verified — is machine-consumable JSON in
+`<config>.mesh-agent`, for your own tooling and agents to read without
+scraping human output.
+
+**What the pinning is for.** Membership truth comes from the server — it is
+the enrolment authority, full stop. The threat that matters is a compromised
+or hostile server substituting keys at distribution time, and the defense is
+memory: the first fingerprint seen for a peer line is pinned, and anything
+that contradicts memory — a pin-file mismatch, a descriptor that fails
+verification as distributed, a board serial that retreats — becomes a loud
+alarm in the agent's journal output and its state file. Detection, not
+prevention, and deliberately so: for a personal tailnet that is the
+proportionate posture, and it is documented honestly in ADR-0069.
+
+**What this increment is not.** No traffic path has changed. Client-to-client
+traffic still flows through the hub exactly as before, encrypted and
+re-encrypted there — the board distributes presence and knowledge, nothing
+more. The relay, the path keys, and the migration to direct paths are later
+increments of the same ADR; when they land, this substrate is what they land
+on. One boundary worth knowing now: if you enable `client_isolation` for a
+service tenancy, isolated clients mesh with no one — the board distributes
+empty peer sets rather than silently dismantling the boundary the forwarding
+plane enforces.
+
 ## How the pieces fit
 
 ```
