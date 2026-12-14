@@ -6115,8 +6115,8 @@ dependencies = [
 
 [[package]]
 name = "vallum-carrier"
-version = "0.5.2"
-source = "git+https://github.com/KidIkaros/vallum-protocol.git?tag=v0.5.2#c43da2a9843a94c4f687ca3f7bd41057be3a10ec"
+version = "0.6.0"
+source = "git+https://github.com/KidIkaros/vallum-protocol.git?tag=v0.6.0#a8d78cc4e3c31ff8b1c32f37287cfe067651139b"
 dependencies = [
  "vallum-core",
  "vallum-crypto",
@@ -6145,21 +6145,21 @@ dependencies = [
 
 [[package]]
 name = "vallum-core"
-version = "0.5.2"
-source = "git+https://github.com/KidIkaros/vallum-protocol.git?tag=v0.5.2#c43da2a9843a94c4f687ca3f7bd41057be3a10ec"
+version = "0.6.0"
+source = "git+https://github.com/KidIkaros/vallum-protocol.git?tag=v0.6.0#a8d78cc4e3c31ff8b1c32f37287cfe067651139b"
 dependencies = [
  "vallum-crypto",
 ]
 
 [[package]]
 name = "vallum-crypto"
-version = "0.5.2"
-source = "git+https://github.com/KidIkaros/vallum-protocol.git?tag=v0.5.2#c43da2a9843a94c4f687ca3f7bd41057be3a10ec"
+version = "0.6.0"
+source = "git+https://github.com/KidIkaros/vallum-protocol.git?tag=v0.6.0#a8d78cc4e3c31ff8b1c32f37287cfe067651139b"
 
 [[package]]
 name = "vallum-crypto-sdk"
-version = "0.5.2"
-source = "git+https://github.com/KidIkaros/vallum-protocol.git?tag=v0.5.2#c43da2a9843a94c4f687ca3f7bd41057be3a10ec"
+version = "0.6.0"
+source = "git+https://github.com/KidIkaros/vallum-protocol.git?tag=v0.6.0#a8d78cc4e3c31ff8b1c32f37287cfe067651139b"
 dependencies = [
  "origin-crypto-sdk",
  "vallum-crypto",
@@ -6180,8 +6180,8 @@ dependencies = [
 
 [[package]]
 name = "vallum-protocol"
-version = "0.5.2"
-source = "git+https://github.com/KidIkaros/vallum-protocol.git?tag=v0.5.2#c43da2a9843a94c4f687ca3f7bd41057be3a10ec"
+version = "0.6.0"
+source = "git+https://github.com/KidIkaros/vallum-protocol.git?tag=v0.6.0#a8d78cc4e3c31ff8b1c32f37287cfe067651139b"
 dependencies = [
  "vallum-carrier",
  "vallum-core",
@@ -6204,16 +6204,16 @@ dependencies = [
 
 [[package]]
 name = "vallum-reach"
-version = "0.5.2"
-source = "git+https://github.com/KidIkaros/vallum-protocol.git?tag=v0.5.2#c43da2a9843a94c4f687ca3f7bd41057be3a10ec"
+version = "0.6.0"
+source = "git+https://github.com/KidIkaros/vallum-protocol.git?tag=v0.6.0#a8d78cc4e3c31ff8b1c32f37287cfe067651139b"
 dependencies = [
  "vallum-crypto",
 ]
 
 [[package]]
 name = "vallum-tunnel"
-version = "0.5.2"
-source = "git+https://github.com/KidIkaros/vallum-protocol.git?tag=v0.5.2#c43da2a9843a94c4f687ca3f7bd41057be3a10ec"
+version = "0.6.0"
+source = "git+https://github.com/KidIkaros/vallum-protocol.git?tag=v0.6.0#a8d78cc4e3c31ff8b1c32f37287cfe067651139b"
 dependencies = [
  "ipnet",
  "vallum-core",

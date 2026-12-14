@@ -10,6 +10,7 @@
 //!    Data-plane relaying is outside the Vallum protocol boundary; if no direct
 //!    candidate pair validates, Reach fails explicitly.
 
+pub mod direct;
 pub mod dns;
 pub mod lan;
 pub mod migration;

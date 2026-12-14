@@ -503,3 +503,153 @@ fn reach_cli_confirm_stdin_driver_completes_only_after_matching_sparks() {
     drop(rendezvous);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The zero-infrastructure pairing: two workstations, one shared LAN, no
+/// rendezvous anywhere. The offerer's beacon is the only introduction, the
+/// mailbox is served by the offerer itself, and the written configs must be
+/// the durable product artifact — real host overlay addresses, real listen
+/// ports, endpoints that survive the pairing process exiting.
+#[test]
+fn reach_cli_lan_direct_pairs_with_zero_rendezvous_and_writes_durable_configs() {
+    if test_ipv4().is_none() {
+        eprintln!("skipping: no usable non-loopback IPv4 interface");
+        return;
+    }
+    let dir = scratch("lan-direct");
+    let paths = PairPaths {
+        offer_out: dir.join("lan-offer.toml"),
+        offer_key: dir.join("lan-offer.key"),
+        join_out: dir.join("lan-join.toml"),
+        join_key: dir.join("lan-join.key"),
+    };
+
+    // No `--rendezvous` flag at all here would resolve the default wingman-vps
+    // — `none` is what makes the test hermetic and proves the zero-VPS shape:
+    // everything the pairing needs is produced by the two workstations.
+    let mut offer_cmd = bin();
+    offer_cmd.args([
+        "reach",
+        "--rendezvous",
+        "none",
+        "--suite",
+        "tri-hybrid",
+        "--name",
+        "lan-offer",
+        "--out",
+    ]);
+    offer_cmd.arg(&paths.offer_out);
+    offer_cmd.arg("--key-out");
+    offer_cmd.arg(&paths.offer_key);
+    offer_cmd.args(["--yes", "--timeout", "30"]);
+    let mut offerer = CapturedChild::spawn(&mut offer_cmd);
+
+    let phrase_line = offerer
+        .wait_line("Reach phrase:", Duration::from_secs(8))
+        .unwrap_or_else(|| panic!("offerer did not print a phrase\n{}", offerer.output()));
+    let phrase = phrase_line
+        .split("Reach phrase:")
+        .nth(1)
+        .expect("phrase line has a value")
+        .trim()
+        .to_owned();
+
+    let mut join_cmd = bin();
+    join_cmd.arg("reach").arg(&phrase).args([
+        "--rendezvous",
+        "none",
+        "--suite",
+        "tri-hybrid",
+        "--name",
+        "lan-join",
+        "--out",
+    ]);
+    join_cmd.arg(&paths.join_out);
+    join_cmd.arg("--key-out");
+    join_cmd.arg(&paths.join_key);
+    join_cmd.args(["--yes", "--timeout", "30"]);
+    let mut joiner = CapturedChild::spawn(&mut join_cmd);
+
+    let offer_status = offerer
+        .wait_status(Duration::from_secs(40))
+        .unwrap_or_else(|| panic!("LAN offerer did not exit\n{}", offerer.output()));
+    let join_status = joiner
+        .wait_status(Duration::from_secs(40))
+        .unwrap_or_else(|| panic!("LAN joiner did not exit\n{}", joiner.output()));
+    assert!(
+        offer_status.success(),
+        "offerer failed\n{}",
+        offerer.output()
+    );
+    assert!(join_status.success(), "joiner failed\n{}", joiner.output());
+    assert!(
+        joiner.output().contains("pairing directly, no rendezvous"),
+        "the joiner must report the zero-infrastructure path\n{}",
+        joiner.output()
+    );
+    assert!(offerer.output().contains("Traversal resolved"));
+    assert!(joiner.output().contains("Traversal resolved"));
+
+    // The written artifacts are the product. Parse them rather than trusting
+    // the console output.
+    let offer_text = std::fs::read_to_string(&paths.offer_out).expect("read offerer config");
+    let join_text = std::fs::read_to_string(&paths.join_out).expect("read joiner config");
+
+    // Overlay allocation: offerer is the first host, joiner the second, and
+    // the `.0` network address appears as neither one's interface.
+    assert!(
+        offer_text.contains("\"10.77.0.1/24\""),
+        "offerer must hold the first overlay host address\n{offer_text}"
+    );
+    assert!(
+        join_text.contains("\"10.77.0.2/24\""),
+        "joiner must hold the second overlay host address\n{join_text}"
+    );
+    assert!(
+        !offer_text.contains("addresses = [\"10.77.0.0/24\"]"),
+        "the network address must never be the interface address\n{offer_text}"
+    );
+
+    // Durability: both daemons re-bind the port their pairing validated, so
+    // the endpoint each writes for the other is still true after both
+    // pairing processes exit.
+    let listen_of = |text: &str| {
+        text.lines()
+            .find_map(|line| line.strip_prefix("listen = \"0.0.0.0:"))
+            .and_then(|rest| rest.strip_suffix('\"'))
+            .and_then(|port| port.parse::<u16>().ok())
+            .expect("config carries a numeric listen port")
+    };
+    let offer_listen = listen_of(&offer_text);
+    let join_listen = listen_of(&join_text);
+    assert_ne!(offer_listen, 0, "ephemeral listen died with pairing");
+    assert_ne!(join_listen, 0, "ephemeral listen died with pairing");
+    assert_ne!(
+        offer_listen, join_listen,
+        "same-host pairings must not collide on one port"
+    );
+
+    let endpoint_of = |text: &str| {
+        text.lines()
+            .find_map(|line| line.strip_prefix("endpoint = \""))
+            .and_then(|rest| rest.strip_suffix('\"'))
+            .expect("config carries a peer endpoint")
+            .to_owned()
+    };
+    let offer_peer_endpoint = endpoint_of(&offer_text);
+    let join_peer_endpoint = endpoint_of(&join_text);
+    let host_ip = test_ipv4().unwrap().to_string();
+    assert_eq!(
+        offer_peer_endpoint,
+        format!("{host_ip}:{join_listen}"),
+        "the offerer's config must point at the joiner's durable endpoint"
+    );
+    assert_eq!(
+        join_peer_endpoint,
+        format!("{host_ip}:{offer_listen}"),
+        "the joiner's config must point at the offerer's durable endpoint"
+    );
+
+    drop(offerer);
+    drop(joiner);
+    let _ = std::fs::remove_dir_all(&dir);
+}

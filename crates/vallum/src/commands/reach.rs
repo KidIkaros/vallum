@@ -13,10 +13,11 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use clap::{Args, Subcommand, ValueEnum};
 use ipnet::IpNet;
 use vallum_protocol::reach::{
-    compile_allowed_ips, derive_auto_slot, derive_phrase_slot, epoch_window, format_dns_txt,
-    generate_phrase, parse_phrase, public_line_fingerprint, verify_public_line,
-    CandidateEgressPolicy, JoinerPayload, OffererPayload, ReachCapability, ReachJoiner,
-    ReachOfferer, ReachOutcome, ReachRole, UnconfirmedReachOutcome,
+    allocate_p2p_overlay, compile_allowed_ips, derive_auto_slot, derive_phrase_slot, epoch_window,
+    format_dns_txt, generate_phrase, parse_phrase, public_line_fingerprint, verify_public_line,
+    CandidateEgressPolicy, JoinerPayload, MailboxResponse, OffererPayload, ReachCapability,
+    ReachJoiner, ReachOfferer, ReachOutcome, ReachRole, UnconfirmedReachOutcome,
+    DEFAULT_P2P_SUBNET, MAX_MAILBOX_PACKET,
 };
 use vallum_protocol::sans_io::crypto::CryptoSuite;
 use vallum_protocol::Suite;
@@ -27,8 +28,9 @@ use crate::commands::server::detected_endpoint;
 use crate::config_edit::{next_host_addresses, ConfigFile, PeerRecord};
 use crate::entropy::{self, OsRng};
 use crate::keys;
+use crate::reach::direct::{mailbox_get_direct, mailbox_put_direct, serve_datagram, DirectMailbox};
 use crate::reach::dns::resolve_vallum_txt;
-use crate::reach::lan::{announce_m1, poll_lan_m1};
+use crate::reach::lan::{announce_m1, prepare_beacon_sender, LanM1Listener};
 use crate::reach::punch::{establish_path, PunchConfig, ReachPath, DIRECT_PATH_TIMEOUT};
 use crate::reach::rendezvous::{mailbox_get, mailbox_put, run_rendezvous_server, RendezvousConfig};
 use crate::reach::stun::{collect_local_candidates, query_mapped_addr};
@@ -294,40 +296,60 @@ fn run_offerer(args: &ReachArgs, allow_insecure_key: bool) -> Result<(), Error> 
     let now_win = current_epoch_window();
     let mut rng = OsRng;
 
-    let (suite_id, server_pub_line, server_cidr, server_endpoint_opt, server_config_opt) =
-        if args.server {
-            let (suite_id, line) = load_server_public_line(&args.config, allow_insecure_key)?;
-            let cfg = vallum_config::Config::load(&args.config).map_err(Error::from)?;
-            let cfile = ConfigFile::load(&args.config)?;
-            let addrs = cfile.interface_addresses();
-            let cidr = addrs.first().map(ToString::to_string).ok_or_else(|| {
-                Error::Usage("server config has no [interface] address".to_owned())
-            })?;
-            let listen_port = cfg
-                .interface
-                .listen
-                .as_deref()
-                .and_then(|s| s.parse::<SocketAddr>().ok())
-                .map_or(51820, |sa| sa.port());
-            let ep = args
-                .endpoint
-                .clone()
-                .or(cfg.interface.public_endpoint.clone())
-                .or_else(|| detected_endpoint(listen_port));
-            (suite_id, line, cidr, ep, Some((cfile, addrs)))
-        } else {
-            let suite_id = parse_suite(&args.suite)?;
-            let suite = Suite::from_id(suite_id).map_err(|e| Error::Suite(e.to_string()))?;
-            let (_key_path, _secret, id) =
-                ensure_local_identity(args, &suite, suite_id, allow_insecure_key, "reach-host")?;
-            let line = keys::encode_public(suite_id, &id.to_peer());
-            let ep = args.endpoint.clone();
-            let p2p_subnet = args
-                .subnet
-                .clone()
-                .unwrap_or_else(|| "10.77.0.0/24".to_owned());
-            (suite_id, line, p2p_subnet, ep, None)
-        };
+    let (
+        suite_id,
+        server_pub_line,
+        server_cidr,
+        server_endpoint_opt,
+        server_config_opt,
+        p2p_overlay,
+    ) = if args.server {
+        let (suite_id, line) = load_server_public_line(&args.config, allow_insecure_key)?;
+        let cfg = vallum_config::Config::load(&args.config).map_err(Error::from)?;
+        let cfile = ConfigFile::load(&args.config)?;
+        let addrs = cfile.interface_addresses();
+        let cidr = addrs
+            .first()
+            .map(ToString::to_string)
+            .ok_or_else(|| Error::Usage("server config has no [interface] address".to_owned()))?;
+        let listen_port = cfg
+            .interface
+            .listen
+            .as_deref()
+            .and_then(|s| s.parse::<SocketAddr>().ok())
+            .map_or(51820, |sa| sa.port());
+        let ep = args
+            .endpoint
+            .clone()
+            .or(cfg.interface.public_endpoint.clone())
+            .or_else(|| detected_endpoint(listen_port));
+        (suite_id, line, cidr, ep, Some((cfile, addrs)), None)
+    } else {
+        let suite_id = parse_suite(&args.suite)?;
+        let suite = Suite::from_id(suite_id).map_err(|e| Error::Suite(e.to_string()))?;
+        let (_key_path, _secret, id) =
+            ensure_local_identity(args, &suite, suite_id, allow_insecure_key, "reach-host")?;
+        let line = keys::encode_public(suite_id, &id.to_peer());
+        let ep = args.endpoint.clone();
+        let p2p_subnet = args
+            .subnet
+            .clone()
+            .unwrap_or_else(|| DEFAULT_P2P_SUBNET.to_owned());
+        // The overlay allocation is validated and normalized up front: a
+        // subnet the allocator rejects fails the pairing before any
+        // network traffic, and host bits the user typed never reach the
+        // written configs.
+        let overlay = allocate_p2p_overlay(&p2p_subnet)
+            .map_err(|e| Error::Usage(format!("invalid P2P mesh subnet `{p2p_subnet}`: {e}")))?;
+        (
+            suite_id,
+            line,
+            overlay.subnet.clone(),
+            ep,
+            None,
+            Some(overlay),
+        )
+    };
 
     let effective_subnet = args.subnet.clone().unwrap_or_else(|| {
         server_cidr
@@ -366,24 +388,62 @@ fn run_offerer(args: &ReachArgs, allow_insecure_key: bool) -> Result<(), Error> 
     let (offerer, m1) = ReachOfferer::start(&suite, &mut rng, &slot)
         .map_err(|e| Error::Usage(format!("reach offer start failed: {e}")))?;
 
-    if !args.no_lan {
-        announce_m1(&slot.slot_id, &m1);
-    }
-    let Some(rv_addr) = rendezvous else {
+    // Two exchange transports race for this pairing: the blind rendezvous
+    // (the internet path) and direct LAN unicast (the zero-infrastructure
+    // path). One of them must exist — `--rendezvous none --no-lan` would be a
+    // pairing with no way to exchange at all.
+    let lan_active = !args.no_lan;
+    if rendezvous.is_none() && !lan_active {
         return Err(Error::Usage(
-            "no valid rendezvous server configured".to_owned(),
+            "no exchange path: pairing needs either a rendezvous server or LAN multicast \
+             (remove `--rendezvous none` or `--no-lan`)"
+                .to_owned(),
         ));
-    };
-    mailbox_put(rv_addr, &slot.slot_id, 1, m1)?;
+    }
+    if lan_active {
+        prepare_beacon_sender(&sock);
+    }
+    // The rendezvous publish failing is fatal only when it was the sole
+    // transport: on a shared LAN the direct path carries the whole exchange
+    // and an unreachable default rendezvous must not kill a pairing that
+    // never needed it.
+    let mut rendezvous = rendezvous;
+    if let Some(rv_addr) = rendezvous {
+        match mailbox_put(rv_addr, &slot.slot_id, 1, m1.clone()) {
+            Ok(()) => {}
+            Err(e) if lan_active => {
+                say!("warning: rendezvous unreachable ({e}); pairing continues LAN-direct only");
+                rendezvous = None;
+            }
+            Err(e) => return Err(e),
+        }
+    }
 
     let timeout = Duration::from_secs(args.timeout);
-    let m2 = mailbox_get(rv_addr, &slot.slot_id, 2, timeout)?;
+    let mut direct_mailbox = DirectMailbox::new(&slot.slot_id);
+    direct_mailbox.seed_m1(&m1);
+    let (m2, exchange_transport) = await_m2(
+        &sock,
+        &mut direct_mailbox,
+        rendezvous,
+        lan_active,
+        &slot.slot_id,
+        &m1,
+        timeout,
+    )?;
     if let Some(error) = mixed_version_error(&m2, "M2 join answer") {
         return Err(error);
     }
 
     let capability = build_capability(args, &effective_subnet);
-    let mut allocated_ip = String::from("10.77.0.2");
+    // In P2P mode the offerer allocates both overlay addresses: the joiner
+    // receives the second host address, and the offerer itself takes the
+    // first. Server mode instead consults the live config for the next free
+    // address when the join arrives.
+    let mut allocated_ip = p2p_overlay.as_ref().map_or_else(
+        || String::from("0.0.0.0"),
+        |overlay| overlay.joiner_ip.clone(),
+    );
     let mut peer_name_final = args.name.clone().unwrap_or_else(|| "reach-peer".to_owned());
 
     let (unconfirmed, m3) = offerer
@@ -407,7 +467,11 @@ fn run_offerer(args: &ReachArgs, allow_insecure_key: bool) -> Result<(), Error> 
             let accepted_cap = if args.server {
                 capability.clone()
             } else {
-                jp.requested_capability.clone()
+                // P2P: the joiner chooses the role (mesh/service/exit), but
+                // the overlay subnet is the offerer's — it is the side that
+                // allocated the addresses, and a joiner that never heard the
+                // `--subnet` flag must not pin routes into the wrong network.
+                authoritative_capability(&jp.requested_capability, &server_cidr)
             };
             Ok(OffererPayload {
                 public_line: server_pub_line.clone(),
@@ -420,7 +484,17 @@ fn run_offerer(args: &ReachArgs, allow_insecure_key: bool) -> Result<(), Error> 
         })
         .map_err(|e| Error::Usage(format!("reach join verification failed: {e}")))?;
 
-    mailbox_put(rv_addr, &slot.slot_id, 3, m3)?;
+    // M3 goes back down the transport M2 arrived on: the joiner is already
+    // polling there and nowhere else.
+    match exchange_transport {
+        ExchangeTransport::Rendezvous(rv_addr) => {
+            mailbox_put(rv_addr, &slot.slot_id, 3, m3)?;
+        }
+        ExchangeTransport::DirectLan => {
+            direct_mailbox.seed_m3(&m3);
+            serve_m3_until_delivered(&sock, &mut direct_mailbox, timeout);
+        }
+    }
     let outcome = confirm_reach_outcome(unconfirmed, args.auto, args.yes, args.confirm_stdin)?;
 
     let egress_filtered = filter_peer_egress(args.strict_egress, &outcome.peer_candidates);
@@ -487,13 +561,20 @@ fn run_offerer(args: &ReachArgs, allow_insecure_key: bool) -> Result<(), Error> 
             .key
             .clone()
             .unwrap_or_else(|| default_key_path_for(out_path, "reach-host"));
-        let p2p_addrs = std::slice::from_ref(&effective_subnet);
+        // The offerer's own overlay address is the allocation's first host —
+        // never the bare subnet, whose `.0` network address is not a host.
+        let overlay = p2p_overlay.as_ref().ok_or_else(|| {
+            Error::Usage("internal error: P2P config write without an overlay".to_owned())
+        })?;
+        let listen_port = sock.local_addr().map_err(Error::Io)?.port();
+        let p2p_addrs = std::slice::from_ref(&overlay.offerer_cidr);
         let p2p_allowed = compile_reach_allowed(&outcome.capability, true, &allocated_ip)?;
         write_peer_config(&PeerConfigSpec {
             out_toml: out_path,
             key_path: &key_ref,
             iface_raw: "reach-host",
             addresses: p2p_addrs,
+            listen_port,
             peer_name: "peer",
             peer_line: &outcome.peer_public_line,
             endpoint: &ep_str,
@@ -562,13 +643,28 @@ fn run_joiner(
     let join_subnet = args
         .subnet
         .clone()
-        .unwrap_or_else(|| "10.77.0.0/24".to_owned());
+        .unwrap_or_else(|| DEFAULT_P2P_SUBNET.to_owned());
 
     let timeout = Duration::from_secs(args.timeout);
-    let rv_addr = rendezvous
-        .ok_or_else(|| Error::Usage("no valid rendezvous server configured".to_owned()))?;
+    let lan_active = !args.no_lan;
+    if rendezvous.is_none() && !lan_active {
+        return Err(Error::Usage(
+            "no exchange path: pairing needs either a rendezvous server or LAN multicast \
+             (remove `--rendezvous none` or `--no-lan`)"
+                .to_owned(),
+        ));
+    }
 
-    let (matched_slot, m1) = await_offer_m1(&slot, &prev_slot, rv_addr, !args.no_lan, timeout)?;
+    // One persistent listener for the whole wait — nothing is missed between
+    // polls, and its bind failing is exactly the "multicast unavailable here"
+    // degradation, never a pairing error by itself.
+    let listener = if lan_active {
+        LanM1Listener::bind()
+    } else {
+        None
+    };
+    let (matched_slot, m1, m1_transport) =
+        await_offer_m1(&slot, &prev_slot, rendezvous, listener.as_ref(), timeout)?;
     if let Some(error) = mixed_version_error(&m1, "M1 offer") {
         return Err(error);
     }
@@ -583,8 +679,20 @@ fn run_joiner(
         ReachJoiner::accept_offer(&suite, &mut rng, &matched_slot, &m1, &join_payload)
             .map_err(|e| Error::Usage(format!("reach offer rejected: {e}")))?;
 
-    mailbox_put(rv_addr, &matched_slot.slot_id, 2, m2)?;
-    let m3 = mailbox_get(rv_addr, &matched_slot.slot_id, 3, timeout)?;
+    // The rest of the exchange rides the transport M1 arrived on: a beacon
+    // discovered over LAN means the offerer itself serves the mailbox at the
+    // beacon's source address, and no third party is ever involved.
+    let m3 = match m1_transport {
+        M1Transport::DirectLan(offerer_addr) => {
+            say!("Offer discovered on the LAN at {offerer_addr} — pairing directly, no rendezvous");
+            mailbox_put_direct(&sock, offerer_addr, &matched_slot.slot_id, 2, m2)?;
+            mailbox_get_direct(&sock, offerer_addr, &matched_slot.slot_id, 3, timeout)?
+        }
+        M1Transport::Rendezvous(rv_addr) => {
+            mailbox_put(rv_addr, &matched_slot.slot_id, 2, m2)?;
+            mailbox_get(rv_addr, &matched_slot.slot_id, 3, timeout)?
+        }
+    };
     if let Some(error) = mixed_version_error(&m3, "M3 confirmation") {
         return Err(error);
     }
@@ -619,11 +727,13 @@ fn run_joiner(
     let allowed = compile_reach_allowed(&outcome.capability, false, &outcome.assigned_ip)?;
 
     let joiner_addrs = std::slice::from_ref(&my_addr_cidr);
+    let listen_port = sock.local_addr().map_err(Error::Io)?.port();
     write_peer_config(&PeerConfigSpec {
         out_toml: &out_path,
         key_path: &actual_key_path,
         iface_raw: &dev_name,
         addresses: joiner_addrs,
+        listen_port,
         peer_name: "reach-peer",
         peer_line: &outcome.peer_public_line,
         endpoint: &final_endpoint,
@@ -654,32 +764,214 @@ fn run_joiner(
     Ok(())
 }
 
+/// How a pairing's handshake messages travelled — the blind rendezvous
+/// server, or direct unicast between the two workstations on a shared LAN.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ExchangeTransport {
+    /// Messages travelled the blind rendezvous mailbox at this address.
+    Rendezvous(SocketAddr),
+    /// Messages travelled direct unicast — no third party involved.
+    DirectLan,
+}
+
+/// How the joiner discovered the offer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum M1Transport {
+    /// The offer came out of the rendezvous mailbox at this address.
+    Rendezvous(SocketAddr),
+    /// The offer arrived as a LAN beacon whose source is the offerer's own
+    /// direct mailbox endpoint.
+    DirectLan(SocketAddr),
+}
+
+/// How often the offerer re-emits its multicast beacon while waiting — a
+/// single emission is one datagram against multicast loss and joiners that
+/// start listening late.
+const BEACON_INTERVAL: Duration = Duration::from_millis(700);
+
+/// The offerer's wait for the join answer, racing both exchange transports.
+///
+/// The direct-LAN half is a serving loop on the pairing socket itself: the
+/// joiner learned this address from the beacon's source and speaks `VRM1`
+/// straight to it. The rendezvous half is the classic mailbox poll. Whichever
+/// delivers stage 2 first decides how stage 3 will go back — the joiner only
+/// polls the transport it already used.
+#[allow(clippy::too_many_lines)]
+fn await_m2(
+    sock: &UdpSocket,
+    mailbox: &mut DirectMailbox,
+    rendezvous: Option<SocketAddr>,
+    lan_active: bool,
+    slot_id: &[u8; 32],
+    m1: &[u8],
+    timeout: Duration,
+) -> Result<(Vec<u8>, ExchangeTransport), Error> {
+    let deadline = Instant::now() + timeout;
+    // The first iteration must beacon immediately, not one interval in.
+    let mut last_beacon = Instant::now()
+        .checked_sub(BEACON_INTERVAL)
+        .unwrap_or_else(Instant::now);
+    let mut buf = vec![0u8; MAX_MAILBOX_PACKET];
+
+    loop {
+        // 1. Serve direct mailbox requests for a short window.
+        if lan_active {
+            if let Some((n, src)) =
+                crate::reach::direct::recv_bounded(sock, Duration::from_millis(150), &mut buf)
+            {
+                serve_datagram(sock, mailbox, &buf[..n], src);
+                if mailbox.has_m2() {
+                    let m2 = mailbox.m2().unwrap_or_default().to_vec();
+                    return Ok((m2, ExchangeTransport::DirectLan));
+                }
+            }
+        } else {
+            // Without LAN there is nothing to serve, but the loop still needs
+            // a cadence so the rendezvous poll below does not spin.
+            std::thread::sleep(Duration::from_millis(50));
+        }
+
+        // 2. Re-beacon on the interval: multicast is one datagram against
+        // loss and against joiners that begin listening late.
+        if lan_active && last_beacon.elapsed() >= BEACON_INTERVAL {
+            announce_m1(sock, slot_id, m1);
+            last_beacon = Instant::now();
+        }
+
+        // 3. Poll the rendezvous, if one is configured.
+        if let Some(rv_addr) = rendezvous {
+            if let Ok(m2) = mailbox_get(rv_addr, slot_id, 2, Duration::from_millis(250)) {
+                return Ok((m2, ExchangeTransport::Rendezvous(rv_addr)));
+            }
+        }
+
+        if Instant::now() >= deadline {
+            return Err(Error::Usage(
+                "timed out waiting for peer Reach join answer".to_owned(),
+            ));
+        }
+    }
+}
+
+/// Serve stage 3 on the direct transport until the joiner goes quiet.
+///
+/// The joiner polls stage 3 continuously and stops the moment it has the
+/// payload, so silence after a delivery is the delivery confirmation UDP does
+/// not provide: every further retransmitted `Get` is answered again until
+/// then. The deadline is the failure-or-success backstop — a joiner that
+/// never asks at all must not hold the offerer forever, and a joiner that
+/// gave up already failed its own side.
+///
+/// One exit is sharper than silence, though: a datagram that is not a mailbox
+/// frame at all can only be a `VRP2` probe — which the joiner cannot send
+/// before it holds stage 3. After the first delivery, its arrival is proof
+/// the mailbox phase is over, and serving any longer would only eat probes
+/// the path validation is waiting for. One datagram is sacrificed to learn
+/// that; the rest of the probe stream reaches `establish_path` intact.
+fn serve_m3_until_delivered(sock: &UdpSocket, mailbox: &mut DirectMailbox, timeout: Duration) {
+    let deadline = Instant::now() + timeout.min(Duration::from_secs(20));
+    let quiet_after = Duration::from_secs(2);
+    let mut delivered = false;
+    let mut last_get: Option<Instant> = None;
+    let mut buf = vec![0u8; MAX_MAILBOX_PACKET];
+
+    while Instant::now() < deadline {
+        if delivered && last_get.is_some_and(|at| at.elapsed() >= quiet_after) {
+            return;
+        }
+        let Some((n, src)) =
+            crate::reach::direct::recv_bounded(sock, Duration::from_millis(150), &mut buf)
+        else {
+            continue;
+        };
+        if vallum_protocol::reach::decode_mailbox_request(&buf[..n]).is_err() {
+            if delivered {
+                return;
+            }
+            // Before the first delivery a non-mailbox datagram cannot be a
+            // probe — the joiner has nothing to probe with yet — so it is
+            // noise, and serving continues.
+            continue;
+        }
+        // Answer anything the mailbox recognizes, but only stage-3 polls
+        // drive the delivery bookkeeping — a retransmitted stage-2 write is
+        // just the ack-loss retry and says nothing about stage 3.
+        if let Ok(vallum_protocol::reach::MailboxRequest::Get { stage: 3, .. }) =
+            vallum_protocol::reach::decode_mailbox_request(&buf[..n])
+        {
+            last_get = Some(Instant::now());
+        }
+        if let Some(resp) = serve_datagram(sock, mailbox, &buf[..n], src) {
+            if matches!(resp, MailboxResponse::Payload(_)) {
+                delivered = true;
+            }
+        }
+    }
+}
+
+/// The joiner chooses the role in P2P mode; the offerer owns the subnet.
+///
+/// The overlay addresses are allocated out of the offerer's `--subnet`, so
+/// that subnet is the only honest mesh scope: a joiner that never heard the
+/// flag (or heard a different one) must not pin routes into a network the
+/// pairing never used. Roles without a subnet pass through untouched.
+fn authoritative_capability(
+    requested: &ReachCapability,
+    authoritative_subnet: &str,
+) -> ReachCapability {
+    match requested {
+        ReachCapability::MeshOnly { .. } => ReachCapability::MeshOnly {
+            subnet: authoritative_subnet.to_owned(),
+        },
+        ReachCapability::ServicePort { ports, .. } => ReachCapability::ServicePort {
+            subnet: authoritative_subnet.to_owned(),
+            ports: ports.clone(),
+        },
+        other => other.clone(),
+    }
+}
+
 fn await_offer_m1(
     curr: &vallum_protocol::reach::SlotCredentials,
     prev: &vallum_protocol::reach::SlotCredentials,
-    rv_addr: SocketAddr,
-    try_lan: bool,
+    rendezvous: Option<SocketAddr>,
+    listener: Option<&LanM1Listener>,
     timeout: Duration,
-) -> Result<(vallum_protocol::reach::SlotCredentials, Vec<u8>), Error> {
+) -> Result<
+    (
+        vallum_protocol::reach::SlotCredentials,
+        Vec<u8>,
+        M1Transport,
+    ),
+    Error,
+> {
     let deadline = Instant::now() + timeout;
     loop {
-        if try_lan {
-            if let Some(m1) = poll_lan_m1(&curr.slot_id, Duration::from_millis(180)) {
-                return Ok((curr.clone(), m1));
+        if let Some(lan) = listener {
+            if let Some((m1, src)) = lan.poll(&curr.slot_id, Duration::from_millis(180)) {
+                return Ok((curr.clone(), m1, M1Transport::DirectLan(src)));
             }
             if prev.slot_id != curr.slot_id {
-                if let Some(m1) = poll_lan_m1(&prev.slot_id, Duration::from_millis(120)) {
-                    return Ok((prev.clone(), m1));
+                if let Some((m1, src)) = lan.poll(&prev.slot_id, Duration::from_millis(120)) {
+                    return Ok((prev.clone(), m1, M1Transport::DirectLan(src)));
                 }
             }
         }
-        if let Ok(m1) = mailbox_get(rv_addr, &curr.slot_id, 1, Duration::from_millis(400)) {
-            return Ok((curr.clone(), m1));
-        }
-        if prev.slot_id != curr.slot_id {
-            if let Ok(m1) = mailbox_get(rv_addr, &prev.slot_id, 1, Duration::from_millis(250)) {
-                return Ok((prev.clone(), m1));
+        if let Some(rv_addr) = rendezvous {
+            if let Ok(m1) = mailbox_get(rv_addr, &curr.slot_id, 1, Duration::from_millis(400)) {
+                return Ok((curr.clone(), m1, M1Transport::Rendezvous(rv_addr)));
             }
+            if prev.slot_id != curr.slot_id {
+                if let Ok(m1) = mailbox_get(rv_addr, &prev.slot_id, 1, Duration::from_millis(250)) {
+                    return Ok((prev.clone(), m1, M1Transport::Rendezvous(rv_addr)));
+                }
+            }
+        } else if listener.is_none() {
+            // Neither transport exists — fail fast rather than spinning.
+            return Err(Error::Usage(
+                "no exchange path: pairing needs either a rendezvous server or LAN multicast"
+                    .to_owned(),
+            ));
         }
         if Instant::now() >= deadline {
             return Err(Error::Usage(
@@ -857,7 +1149,7 @@ fn discover_candidates(
                 .to_owned(),
         )
     })?;
-    let sock = UdpSocket::bind((bind_ip, 0)).map_err(Error::Io)?;
+    let sock = bind_pairing_socket(bind_ip)?;
     let local_bound = sock.local_addr().map_err(Error::Io)?;
     let mapped =
         rendezvous.and_then(|rv| query_mapped_addr(&sock, rv, rng, Duration::from_millis(800)));
@@ -882,6 +1174,38 @@ fn discover_candidates(
         }
     }
     Ok((sock, out))
+}
+
+/// First port the pairing socket scan tries — the daemon's conventional
+/// port, since in the common case nothing else on the host wants it.
+const DURABLE_PORT_SCAN_START: u16 = 51820;
+/// Width of the durable-port scan window before ephemeral fallback.
+const DURABLE_PORT_SCAN_WIDTH: u16 = 100;
+
+/// Bind the pairing socket to a port the written config can keep using.
+///
+/// The pairing validates exact `(ip, port)` tuples, and those tuples are
+/// what both sides write as each other's endpoints. The validation only
+/// stays true after `vallum reach` exits if the daemon re-binds the same
+/// port — which is exactly what the generated `listen` line says. Scanning a
+/// window rather than fixing one port keeps concurrent pairings and existing
+/// daemons from colliding; the ephemeral fallback is still honest because
+/// the written listen port follows whatever this socket actually got.
+fn bind_pairing_socket(bind_ip: std::net::Ipv4Addr) -> Result<UdpSocket, Error> {
+    for port in DURABLE_PORT_SCAN_START..DURABLE_PORT_SCAN_START + DURABLE_PORT_SCAN_WIDTH {
+        // The beacon port is never ours to take: the LAN multicast listener
+        // binds it with reuse semantics, and a pairing socket squatting on it
+        // either blocks that bind outright or — worse — shares it, after
+        // which unicast mailbox and probe datagrams race the listener for
+        // delivery. A port that can lose its own datagrams is not durable.
+        if port == crate::reach::lan::LAN_MULTICAST_ADDR.port() {
+            continue;
+        }
+        if let Ok(sock) = UdpSocket::bind((bind_ip, port)) {
+            return Ok(sock);
+        }
+    }
+    UdpSocket::bind((bind_ip, 0)).map_err(Error::Io)
 }
 
 /// Pick the IPv4 address the kernel would use for an internet destination.
@@ -1092,6 +1416,7 @@ struct PeerConfigSpec<'a> {
     key_path: &'a Path,
     iface_raw: &'a str,
     addresses: &'a [String],
+    listen_port: u16,
     peer_name: &'a str,
     peer_line: &'a str,
     endpoint: &'a str,
@@ -1167,8 +1492,9 @@ fn write_peer_config(spec: &PeerConfigSpec<'_>) -> Result<(), Error> {
     };
 
     let body = format!(
-        "[interface]\nname = \"{iface}\"\nprivate_key = \"{}\"\naddresses = [{quoted_addrs}]\nlisten = \"0.0.0.0:0\"\ncontrol = \"{}/{iface}.sock\"\n{fwmark_line}\n[log]\nlevel = \"info\"\n\n[quick]\n{dns_line}table = \"auto\"\n\n[[peer]]\nname = \"{}\"\npublic_key = \"{}\"\nendpoint = \"{}\"\nallowed_ips = [{quoted_allowed}]\npersistent_keepalive = 25\n",
+        "[interface]\nname = \"{iface}\"\nprivate_key = \"{}\"\naddresses = [{quoted_addrs}]\nlisten = \"0.0.0.0:{}\"\ncontrol = \"{}/{iface}.sock\"\n{fwmark_line}\n[log]\nlevel = \"info\"\n\n[quick]\n{dns_line}table = \"auto\"\n\n[[peer]]\nname = \"{}\"\npublic_key = \"{}\"\nendpoint = \"{}\"\nallowed_ips = [{quoted_allowed}]\npersistent_keepalive = 25\n",
         spec.key_path.display(),
+        spec.listen_port,
         vallum_config::RUNTIME_DIR,
         spec.peer_name,
         spec.peer_line,
@@ -1288,6 +1614,7 @@ mod tests {
             key_path: &key_path,
             iface_raw: "laptop",
             addresses: &addrs,
+            listen_port: 51820,
             peer_name: "reach-peer",
             peer_line: &peer_line,
             endpoint: "107.175.238.82:51820",
@@ -1301,6 +1628,96 @@ mod tests {
         assert!(text.contains("fwmark = 51820"));
         assert!(text.contains("dns = [\"1.1.1.1\", \"9.9.9.9\"]"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn authoritative_capability_rewrites_subnet_roles_but_passes_exit_through() {
+        let mesh = ReachCapability::MeshOnly {
+            subnet: "10.77.0.0/24".to_owned(),
+        };
+        assert_eq!(
+            authoritative_capability(&mesh, "10.88.0.0/24"),
+            ReachCapability::MeshOnly {
+                subnet: "10.88.0.0/24".to_owned(),
+            },
+            "the offerer's subnet is authoritative for mesh, not the joiner's guess"
+        );
+        let service = ReachCapability::ServicePort {
+            subnet: "10.77.0.0/24".to_owned(),
+            ports: vec![8000, 8080],
+        };
+        assert_eq!(
+            authoritative_capability(&service, "10.88.0.0/24"),
+            ReachCapability::ServicePort {
+                subnet: "10.88.0.0/24".to_owned(),
+                ports: vec![8000, 8080],
+            },
+            "service ports survive while the subnet is corrected"
+        );
+        assert_eq!(
+            authoritative_capability(&ReachCapability::Exit, "10.88.0.0/24"),
+            ReachCapability::Exit,
+            "exit has no subnet to rewrite"
+        );
+    }
+
+    #[test]
+    fn write_peer_config_binds_the_durable_listen_port() {
+        let dir = temp_test_dir("listen");
+        let toml_path = dir.join("peer.toml");
+        let key_path = dir.join("peer.key");
+        let suite = Suite::PostLatticeDual;
+        let (_kp, _sec, peer_id) = mint_identity_at(&key_path, &suite, suite.suite_id()).unwrap();
+        let peer_line = keys::encode_public(suite.suite_id(), &peer_id.to_peer());
+        let addrs = vec!["10.77.0.1/24".to_owned()];
+        let allowed = vec!["10.77.0.0/24".to_owned()];
+        write_peer_config(&PeerConfigSpec {
+            out_toml: &toml_path,
+            key_path: &key_path,
+            iface_raw: "host",
+            addresses: &addrs,
+            listen_port: 51823,
+            peer_name: "peer",
+            peer_line: &peer_line,
+            endpoint: "192.168.1.5:51822",
+            allowed_ips: &allowed,
+        })
+        .unwrap();
+        let text = std::fs::read_to_string(&toml_path).unwrap();
+        assert!(
+            text.contains("listen = \"0.0.0.0:51823\""),
+            "the validated pairing port must survive into the daemon config:\n{text}"
+        );
+        assert!(
+            !text.contains("listen = \"0.0.0.0:0\""),
+            "an ephemeral listen port makes the written endpoint die with pairing:\n{text}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bind_pairing_socket_takes_the_first_free_durable_port() {
+        // When nothing holds the window the scan lands on the conventional
+        // daemon port; when the head of the window is occupied the scan steps
+        // past it instead of failing — concurrent pairings and running
+        // daemons must not break pairing.
+        let ip = std::net::Ipv4Addr::LOCALHOST;
+        let blocker = std::net::UdpSocket::bind((ip, DURABLE_PORT_SCAN_START));
+        let sock = bind_pairing_socket(ip).expect("scan binds");
+        let port = sock.local_addr().unwrap().port();
+        match blocker {
+            Ok(_held) => assert_eq!(
+                port,
+                DURABLE_PORT_SCAN_START + 1,
+                "the occupied head of the window is skipped, got {port}"
+            ),
+            Err(_) => assert!(
+                (port > DURABLE_PORT_SCAN_START
+                    && port < DURABLE_PORT_SCAN_START + DURABLE_PORT_SCAN_WIDTH)
+                    || port >= 32768,
+                "an externally occupied window is scanned or ephemeral, got {port}"
+            ),
+        }
     }
 
     #[test]
@@ -1318,6 +1735,7 @@ mod tests {
             key_path: &key_path,
             iface_raw: "mesh",
             addresses: &addrs,
+            listen_port: 51820,
             peer_name: "reach-peer",
             peer_line: &peer_line,
             endpoint: "107.175.238.82:51820",
