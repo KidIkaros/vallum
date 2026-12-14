@@ -1405,6 +1405,243 @@ mod tests {
             )
     }
 
+    // ── semantic correctness of the request parser (#76) ───────────────
+    //
+    // The proptest below answers "never panics"; fuzzing answers it louder.
+    // Neither answers "parses correctly" — and this parser is the control
+    // plane's security boundary, so every branch here is pinned against the
+    // semantics the daemon relies on, not merely exercised.
+
+    const KEY32: &str = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
+    const KEY32B: &str = "ffeeddccbbaa9988776655443322110000112233445566778899aabbccddeeff";
+
+    fn set_of(text: &str) -> Set {
+        match parse(text) {
+            Ok(Request::Set(set)) => set,
+            other => panic!("expected a set, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn get_and_stop_must_stand_alone() {
+        assert!(matches!(parse("get=1\n"), Ok(Request::Get)));
+        assert!(matches!(parse("stop=1\n"), Ok(Request::Stop)));
+        assert!(parse("get=1\nlisten_port=5\n").is_err());
+        assert!(parse("stop=1\nget=1\n").is_err());
+    }
+
+    #[test]
+    fn comments_blank_lines_and_whitespace_are_stripped() {
+        assert!(matches!(
+            parse("  # a comment\n\n  get=1  \n\n"),
+            Ok(Request::Get)
+        ));
+        let err = parse("\n# only comments\n").expect_err("no request at all");
+        assert!(err.contains("empty"), "{err}");
+    }
+
+    #[test]
+    fn the_first_line_must_be_a_known_request() {
+        let err = parse("dance=1\n").expect_err("an unknown verb");
+        assert!(err.contains("dance=1"), "{err}");
+    }
+
+    #[test]
+    fn device_fields_parse_before_any_peer() {
+        let set = set_of(&format!(
+            "set=1\nprivate_key={KEY32}\nlisten_port=51820\nfwmark=4660\nreplace_peers=true\n"
+        ));
+        assert!(set.private_key.is_some());
+        assert_eq!(set.listen_port, Some(51820));
+        assert_eq!(set.fwmark, Some(4660));
+        assert!(set.replace_peers);
+    }
+
+    #[test]
+    fn listen_port_boundary_values() {
+        assert_eq!(set_of("set=1\nlisten_port=0\n").listen_port, Some(0));
+        assert_eq!(
+            set_of("set=1\nlisten_port=65535\n").listen_port,
+            Some(65535)
+        );
+        assert!(parse("set=1\nlisten_port=65536\n").is_err());
+        assert!(parse("set=1\nlisten_port=-1\n").is_err());
+        assert!(parse("set=1\nlisten_port=abc\n").is_err());
+    }
+
+    #[test]
+    fn device_keys_after_a_peer_opens_are_unknown_keys() {
+        // The `if !seen_peer` guard means a device key inside a peer block is
+        // not misfiled onto the peer — it is refused outright. An operator
+        // ordering mistake must not silently mutate the wrong object.
+        let err = parse(&format!(
+            "set=1\npublic_key={KEY32}\nprivate_key={KEY32B}\n"
+        ))
+        .expect_err("private_key inside a peer block");
+        assert!(err.contains("unknown key"), "{err}");
+        let err = parse(&format!("set=1\npublic_key={KEY32}\nlisten_port=9\n"))
+            .expect_err("listen_port inside a peer block");
+        assert!(err.contains("unknown key"), "{err}");
+    }
+
+    #[test]
+    fn peer_blocks_open_and_close_on_public_key() {
+        let set = set_of(&format!(
+            "set=1\npublic_key={KEY32}\nvallum_name=first\npublic_key={KEY32B}\nvallum_name=second\n"
+        ));
+        assert_eq!(set.peers.len(), 2);
+        assert_eq!(set.peers[0].name.as_deref(), Some("first"));
+        assert_eq!(set.peers[1].name.as_deref(), Some("second"));
+    }
+
+    #[test]
+    fn peer_fields_before_any_public_key_are_rejected() {
+        for line in [
+            "vallum_name=x",
+            "endpoint=1.2.3.4:5",
+            "persistent_keepalive_interval=25",
+            "allowed_ip=10.0.0.0/24",
+            "remove=true",
+            "preshared_key=00",
+        ] {
+            let err = parse(&format!("set=1\n{line}\n")).expect_err("peer field with no peer");
+            assert!(err.contains("before any `public_key`"), "{line}: {err}");
+        }
+    }
+
+    #[test]
+    fn a_zero_preshared_key_clears_and_a_nonzero_one_sets() {
+        // WireGuard wire-compat: a zero PSK is the absence of a PSK, so the
+        // parse folds it to `Some(None)` — the peer's PSK is cleared, not set
+        // to a weak key nobody would notice.
+        let zero = "00".repeat(32);
+        let hex = zero.as_str();
+        let set = set_of(&format!("set=1\npublic_key={KEY32}\npreshared_key={hex}\n"));
+        assert_eq!(set.peers[0].preshared_key, Some(None));
+        let nonzero = "01".repeat(32);
+        let hex = nonzero.as_str();
+        let set = set_of(&format!("set=1\npublic_key={KEY32}\npreshared_key={hex}\n"));
+        assert!(matches!(set.peers[0].preshared_key, Some(Some(_))));
+    }
+
+    #[test]
+    fn endpoint_none_clears_and_addresses_set() {
+        let set = set_of(&format!("set=1\npublic_key={KEY32}\nendpoint=(none)\n"));
+        assert_eq!(set.peers[0].endpoint, Some(None));
+        let set = set_of(&format!(
+            "set=1\npublic_key={KEY32}\nendpoint=192.0.2.1:51820\n"
+        ));
+        assert!(matches!(set.peers[0].endpoint, Some(Some(_))));
+        assert!(parse(&format!(
+            "set=1\npublic_key={KEY32}\nendpoint=not-an-address\n"
+        ))
+        .is_err());
+    }
+
+    #[test]
+    fn previous_key_none_retires_the_window_and_a_key_opens_it() {
+        for spelling in ["none", "(none)"] {
+            let set = set_of(&format!(
+                "set=1\npublic_key={KEY32}\nvallum_previous_public_key={spelling}\n"
+            ));
+            assert_eq!(
+                set.peers[0].previous_public_key,
+                Some(Vec::new()),
+                "{spelling}"
+            );
+        }
+        let set = set_of(&format!(
+            "set=1\npublic_key={KEY32}\nvallum_previous_public_key={KEY32B}\n"
+        ));
+        assert_eq!(
+            set.peers[0].previous_public_key.as_ref().map(Vec::len),
+            Some(32)
+        );
+    }
+
+    #[test]
+    fn allowed_ips_accumulate_in_order() {
+        let set = set_of(&format!(
+            "set=1\npublic_key={KEY32}\nallowed_ip=10.0.0.2/32\nallowed_ip=10.0.0.3/32\n"
+        ));
+        assert_eq!(set.peers[0].allowed_ips.len(), 2);
+        assert!(parse(&format!(
+            "set=1\npublic_key={KEY32}\nallowed_ip=not-a-prefix\n"
+        ))
+        .is_err());
+    }
+
+    #[test]
+    fn bool_fields_accept_only_true_and_false() {
+        let set = set_of(&format!("set=1\npublic_key={KEY32}\nremove=true\n"));
+        assert!(set.peers[0].remove);
+        for bad in ["1", "yes", "TRUE", "on"] {
+            assert!(
+                parse(&format!("set=1\npublic_key={KEY32}\nremove={bad}\n")).is_err(),
+                "{bad} must not parse as a bool"
+            );
+        }
+    }
+
+    #[test]
+    fn malformed_lines_and_unknown_keys_are_named_in_errors() {
+        let err = parse("set=1\nnoequalsign\n").expect_err("no `=` in the line");
+        assert!(err.contains("noequalsign"), "{err}");
+        let err = parse("set=1\nsuch_key=1\n").expect_err("unknown key");
+        assert!(err.contains("such_key"), "{err}");
+    }
+
+    #[test]
+    fn fixed_keys_are_exactly_32_bytes() {
+        let short = "00".repeat(31);
+        let err = parse(&format!("set=1\nprivate_key={short}\n")).expect_err("31 bytes");
+        assert!(err.contains("not 32"), "{err}");
+        let long = "00".repeat(33);
+        assert!(parse(&format!("set=1\nprivate_key={long}\n")).is_err());
+    }
+
+    #[test]
+    fn render_set_is_the_exact_inverse_of_parse() {
+        // The codec contract: every wire document that parses comes back
+        // byte-meaning-identical through render∘parse. This is the pin that
+        // catches a renderer drifting from its parser — the failure mode
+        // where a control-plane client writes what the daemon did not say.
+        let documents = [
+            format!("set=1\nprivate_key={KEY32}\nlisten_port=51820\nfwmark=4660\nreplace_peers=true\n"),
+            format!("set=1\npublic_key={KEY32}\nvallum_name=laptop\nendpoint=192.0.2.1:51820\npersistent_keepalive_interval=25\nallowed_ip=10.0.0.2/32\nallowed_ip=fd00::2/128\n"),
+            format!("set=1\npublic_key={KEY32}\nendpoint=(none)\npreshared_key={}\nvallum_previous_public_key=(none)\n", "00".repeat(32)),
+            format!("set=1\npublic_key={KEY32}\nremove=true\nupdate_only=true\nreplace_allowed_ips=true\n"),
+            format!("set=1\npublic_key={KEY32}\nvallum_previous_public_key={KEY32B}\npublic_key={KEY32B}\nvallum_name=second\n"),
+        ];
+        for document in &documents {
+            let parsed = set_of(document);
+            let reparsed = set_of(&render_set(&parsed));
+            assert_eq!(parsed, reparsed, "the codec must round-trip:\n{document}");
+        }
+    }
+
+    #[test]
+    fn render_set_drops_false_bools_and_absent_fields() {
+        // Absence is the false rendering: an operator reading the wire sees
+        // exactly the state, never a lie by omission-shaped noise.
+        let set = set_of(&format!("set=1\npublic_key={KEY32}\n"));
+        let rendered = render_set(&set);
+        assert!(!rendered.contains("remove"), "{rendered}");
+        assert!(!rendered.contains("update_only"), "{rendered}");
+        assert!(!rendered.contains("preshared_key"), "{rendered}");
+        assert!(!rendered.contains("endpoint"), "{rendered}");
+        assert!(rendered.contains(KEY32), "{rendered}");
+    }
+
+    #[test]
+    fn update_only_and_replace_allowed_ips_round_trip_their_bool() {
+        let set = set_of(&format!(
+            "set=1\npublic_key={KEY32}\nupdate_only=true\nreplace_allowed_ips=true\n"
+        ));
+        assert!(set.peers[0].update_only);
+        assert!(set.peers[0].replace_allowed_ips);
+    }
+
     proptest! {
         #[test]
         fn parse_never_panics(text in ".*") {
