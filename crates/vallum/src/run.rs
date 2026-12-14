@@ -1628,6 +1628,16 @@ fn spawn_udp_reader(
                 let (generation, current) = socket.current();
                 match current.recv_from(&mut buf) {
                     Ok((n, source)) => {
+                        // A rebind that landed while this thread was blocked
+                        // in `recv_from` leaves a datagram on the dead tuple
+                        // looking readable. It is not: the old socket is gone
+                        // from the control plane's point of view, and delivering
+                        // it would let a stale-tuple packet arrive after a
+                        // rebind (or mask a fail-closed migration test). Drop
+                        // it and read the replacement socket instead.
+                        if socket.generation() != generation {
+                            continue;
+                        }
                         // A configured peer's traffic is exempt — its fragments
                         // are the tunnel's own, and a bucket a peer trips is
                         // worse than none. The set is a snapshot the loop
