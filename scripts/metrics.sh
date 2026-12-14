@@ -12,6 +12,17 @@
 #
 # Mutation testing is deliberately not part of this audit: it costs one
 # `cargo test` per mutation site and is a targeted exercise, not a sweep.
+#
+# KNOWN LIMITATION (2026-12-13): cargo-llvm-cov's lcov output under-reports
+# coverage for this project — verifiably so. The feature-gated tui module's
+# lines read zero hits in the report even though 104 unit tests exercise
+# them in the same instrumented binary: merging the very profraws the run
+# collects by hand (llvm-profdata merge + llvm-cov export) shows input.rs
+# at 323 hit lines where the tool's own export shows 0. control.rs and
+# uapi.rs in the same report do record hits, so the loss is file-selective,
+# not a total pipeline failure; the mechanism is upstream's, unreproduced
+# in a minimal crate so far. Consequence: treat the coverage leg of CRAP
+# here as a floor, not a measurement — the complexity leg is exact.
 # NOTE: mutator currently cannot overlay a workspace-member crate at all
 # (upstream: https://github.com/unclebob/mutator/issues/58) — the worker
 # copy breaks cargo's workspace discovery and `workspace = true` inheritance.
