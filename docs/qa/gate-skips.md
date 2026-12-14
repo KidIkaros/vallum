@@ -26,3 +26,4 @@ than its changelog claims.
 | 2026-11-22 | cdc350e | accept-verdicts | accept-verdicts and desktop-bundle are release-internal records from the prior cut; the gates themselves re-ran at the release commit |
 | 2026-12-04 | 15e408c | accept-verdicts | accept-verdicts and desktop-bundle are release-internal skip receipts from a prior cycle; all 12 acceptance gates and verify-remote passed signed at HEAD 15e408c |
 | 2026-12-13 | 94e663b | accept-verdicts | accept-verdicts and desktop-bundle are release-internal records from the prior cut; all acceptance gates and verify-remote passed signed at HEAD |
+| 2026-12-14 | b5a400c | accept-verdicts | accept-verdicts and desktop-bundle are release-internal records from the prior cut; all acceptance gates and verify-remote passed signed at HEAD |

@@ -201,6 +201,29 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 
 [[package]]
+name = "aws-lc-rs"
+version = "1.20.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2dbbdc8722ddc7f6da71858a981715a41419aec33c97fee383567cece1b67ba8"
+dependencies = [
+ "aws-lc-sys",
+ "untrusted 0.7.1",
+ "zeroize",
+]
+
+[[package]]
+name = "aws-lc-sys"
+version = "0.48.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "82ec955e13eec806cd038e664fd67b891ed5df90d973b525ce6b61464f0e2563"
+dependencies = [
+ "cc",
+ "cmake",
+ "dunce",
+ "pkg-config",
+]
+
+[[package]]
 name = "base16ct"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -488,6 +511,15 @@ name = "clap_lex"
 version = "1.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1c133bc6a41be0d194c306b5506d15e6feeea7b1d6604bd3f8310dfb2ca96486"
+
+[[package]]
+name = "cmake"
+version = "0.1.58"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c0f78a02292a74a88ac736019ab962ece0bc380e3f977bf72e376c5d78ff0678"
+dependencies = [
+ "cc",
+]
 
 [[package]]
 name = "cmov"
@@ -868,6 +900,12 @@ checksum = "d4b8a88685455ed29a21542a33abd9cb6510b6b129abadabdcef0f4c55bc8f61"
 dependencies = [
  "litrs",
 ]
+
+[[package]]
+name = "dunce"
+version = "1.0.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "92773504d58c093f6de2459af4af33faa518c13451eb8f2b5698ed3d36e7c813"
 
 [[package]]
 name = "ecdsa"
@@ -2195,6 +2233,7 @@ version = "0.11.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0e750cca55fe4f0439a15d0bb529da9651e79993e8e72c61a899a36d462befbe"
 dependencies = [
+ "aws-lc-rs",
  "bytes",
  "getrandom 0.4.3",
  "lru-slab",
@@ -2415,7 +2454,7 @@ version = "0.14.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8774e05a7d0de114588e6a28fe7e71694b82614ed569d86d8b389dfbc98b8ad8"
 dependencies = [
- "ring",
+ "aws-lc-rs",
  "rustls-pki-types",
  "time",
  "x509-parser",
@@ -2480,7 +2519,7 @@ dependencies = [
  "cfg-if",
  "getrandom 0.2.17",
  "libc",
- "untrusted",
+ "untrusted 0.9.0",
  "windows-sys 0.52.0",
 ]
 
@@ -2527,8 +2566,8 @@ version = "0.23.46"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "48e13bd8c0e9365c43cfa5c9e8f9ad49d3c8444926c9aac819e0e4dc503c8fdf"
 dependencies = [
+ "aws-lc-rs",
  "once_cell",
- "ring",
  "rustls-pki-types",
  "rustls-webpki",
  "subtle",
@@ -2551,9 +2590,10 @@ version = "0.103.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e3a0760a887c14823fca5a1c970b01d47c328c696c0c64829d1df50e8f853fd5"
 dependencies = [
+ "aws-lc-rs",
  "ring",
  "rustls-pki-types",
- "untrusted",
+ "untrusted 0.9.0",
 ]
 
 [[package]]
@@ -3268,6 +3308,12 @@ dependencies = [
 
 [[package]]
 name = "untrusted"
+version = "0.7.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a156c684c91ea7d62626509bce3cb4e1d9ed5c4d978f7b4352658f96a4c26b4a"
+
+[[package]]
+name = "untrusted"
 version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8ecb6da28b8a351d773b68d5825ac39017e680750f980f3a1a85cd8dd28a47c1"
@@ -3291,7 +3337,7 @@ dependencies = [
 
 [[package]]
 name = "vallum"
-version = "1.15.0"
+version = "1.16.0"
 dependencies = [
  "bytes",
  "clap",
@@ -3320,7 +3366,7 @@ dependencies = [
  "toml_edit",
  "tun2",
  "vallum-config",
- "vallum-protocol",
+ "vallum-protocol 0.6.0",
 ]
 
 [[package]]
@@ -3328,17 +3374,26 @@ name = "vallum-carrier"
 version = "0.5.2"
 source = "git+https://github.com/KidIkaros/vallum-protocol.git?tag=v0.5.2#c43da2a9843a94c4f687ca3f7bd41057be3a10ec"
 dependencies = [
- "vallum-core",
- "vallum-crypto",
+ "vallum-core 0.5.2",
+ "vallum-crypto 0.5.2",
+]
+
+[[package]]
+name = "vallum-carrier"
+version = "0.6.0"
+source = "git+https://github.com/KidIkaros/vallum-protocol.git?tag=v0.6.0#a8d78cc4e3c31ff8b1c32f37287cfe067651139b"
+dependencies = [
+ "vallum-core 0.6.0",
+ "vallum-crypto 0.6.0",
 ]
 
 [[package]]
 name = "vallum-config"
-version = "1.15.0"
+version = "1.16.0"
 dependencies = [
  "serde",
  "toml",
- "vallum-protocol",
+ "vallum-protocol 0.6.0",
 ]
 
 [[package]]
@@ -3346,7 +3401,15 @@ name = "vallum-core"
 version = "0.5.2"
 source = "git+https://github.com/KidIkaros/vallum-protocol.git?tag=v0.5.2#c43da2a9843a94c4f687ca3f7bd41057be3a10ec"
 dependencies = [
- "vallum-crypto",
+ "vallum-crypto 0.5.2",
+]
+
+[[package]]
+name = "vallum-core"
+version = "0.6.0"
+source = "git+https://github.com/KidIkaros/vallum-protocol.git?tag=v0.6.0#a8d78cc4e3c31ff8b1c32f37287cfe067651139b"
+dependencies = [
+ "vallum-crypto 0.6.0",
 ]
 
 [[package]]
@@ -3355,12 +3418,26 @@ version = "0.5.2"
 source = "git+https://github.com/KidIkaros/vallum-protocol.git?tag=v0.5.2#c43da2a9843a94c4f687ca3f7bd41057be3a10ec"
 
 [[package]]
+name = "vallum-crypto"
+version = "0.6.0"
+source = "git+https://github.com/KidIkaros/vallum-protocol.git?tag=v0.6.0#a8d78cc4e3c31ff8b1c32f37287cfe067651139b"
+
+[[package]]
 name = "vallum-crypto-sdk"
 version = "0.5.2"
 source = "git+https://github.com/KidIkaros/vallum-protocol.git?tag=v0.5.2#c43da2a9843a94c4f687ca3f7bd41057be3a10ec"
 dependencies = [
  "origin-crypto-sdk",
- "vallum-crypto",
+ "vallum-crypto 0.5.2",
+]
+
+[[package]]
+name = "vallum-crypto-sdk"
+version = "0.6.0"
+source = "git+https://github.com/KidIkaros/vallum-protocol.git?tag=v0.6.0#a8d78cc4e3c31ff8b1c32f37287cfe067651139b"
+dependencies = [
+ "origin-crypto-sdk",
+ "vallum-crypto 0.6.0",
 ]
 
 [[package]]
@@ -3369,7 +3446,7 @@ version = "0.0.0"
 dependencies = [
  "libfuzzer-sys",
  "vallum",
- "vallum-protocol",
+ "vallum-protocol 0.5.2",
 ]
 
 [[package]]
@@ -3377,12 +3454,25 @@ name = "vallum-protocol"
 version = "0.5.2"
 source = "git+https://github.com/KidIkaros/vallum-protocol.git?tag=v0.5.2#c43da2a9843a94c4f687ca3f7bd41057be3a10ec"
 dependencies = [
- "vallum-carrier",
- "vallum-core",
- "vallum-crypto",
- "vallum-crypto-sdk",
- "vallum-reach",
- "vallum-tunnel",
+ "vallum-carrier 0.5.2",
+ "vallum-core 0.5.2",
+ "vallum-crypto 0.5.2",
+ "vallum-crypto-sdk 0.5.2",
+ "vallum-reach 0.5.2",
+ "vallum-tunnel 0.5.2",
+]
+
+[[package]]
+name = "vallum-protocol"
+version = "0.6.0"
+source = "git+https://github.com/KidIkaros/vallum-protocol.git?tag=v0.6.0#a8d78cc4e3c31ff8b1c32f37287cfe067651139b"
+dependencies = [
+ "vallum-carrier 0.6.0",
+ "vallum-core 0.6.0",
+ "vallum-crypto 0.6.0",
+ "vallum-crypto-sdk 0.6.0",
+ "vallum-reach 0.6.0",
+ "vallum-tunnel 0.6.0",
 ]
 
 [[package]]
@@ -3390,7 +3480,15 @@ name = "vallum-reach"
 version = "0.5.2"
 source = "git+https://github.com/KidIkaros/vallum-protocol.git?tag=v0.5.2#c43da2a9843a94c4f687ca3f7bd41057be3a10ec"
 dependencies = [
- "vallum-crypto",
+ "vallum-crypto 0.5.2",
+]
+
+[[package]]
+name = "vallum-reach"
+version = "0.6.0"
+source = "git+https://github.com/KidIkaros/vallum-protocol.git?tag=v0.6.0#a8d78cc4e3c31ff8b1c32f37287cfe067651139b"
+dependencies = [
+ "vallum-crypto 0.6.0",
 ]
 
 [[package]]
@@ -3399,8 +3497,18 @@ version = "0.5.2"
 source = "git+https://github.com/KidIkaros/vallum-protocol.git?tag=v0.5.2#c43da2a9843a94c4f687ca3f7bd41057be3a10ec"
 dependencies = [
  "ipnet",
- "vallum-core",
- "vallum-crypto",
+ "vallum-core 0.5.2",
+ "vallum-crypto 0.5.2",
+]
+
+[[package]]
+name = "vallum-tunnel"
+version = "0.6.0"
+source = "git+https://github.com/KidIkaros/vallum-protocol.git?tag=v0.6.0#a8d78cc4e3c31ff8b1c32f37287cfe067651139b"
+dependencies = [
+ "ipnet",
+ "vallum-core 0.6.0",
+ "vallum-crypto 0.6.0",
 ]
 
 [[package]]
@@ -3737,12 +3845,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d43b0f71ce057da06bc0851b23ee24f3f86190b07203dd8f567d0b706a185202"
 dependencies = [
  "asn1-rs",
+ "aws-lc-rs",
  "data-encoding",
  "der-parser",
  "lazy_static",
  "nom",
  "oid-registry",
- "ring",
  "rusticata-macros",
  "thiserror 2.0.21",
  "time",
