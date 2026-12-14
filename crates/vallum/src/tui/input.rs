@@ -16,47 +16,18 @@ pub fn handle_mouse(app: &mut App, mouse: MouseEvent) {
 
 pub fn handle_mouse_at(app: &mut App, mouse: MouseEvent, (width, height): (u16, u16)) {
     // Command palette: rows are clickable; a click outside closes it.
-    if let Some(palette) = app.palette.take() {
-        if let MouseEventKind::Down(MouseButton::Left) = mouse.kind {
-            let popup = super::ui::palette_rect(Rect::new(0, 0, width, height));
-            let first_row = popup.y + 2; // border + input line
-            let max_rows = popup.height.saturating_sub(4) as usize;
-            let commands = keymap::matching_commands(&palette.input);
-            if mouse.row >= first_row
-                && (mouse.row - first_row) < commands.len().min(max_rows) as u16
-                && mouse.column > popup.x
-                && mouse.column < popup.x + popup.width - 1
-            {
-                let index = keymap::window_start(commands.len(), palette.selected, max_rows)
-                    + (mouse.row - first_row) as usize;
-                if let Some(command) = commands.get(index) {
-                    dispatch(app, command.action);
-                    return;
-                }
-            }
-        } else {
-            // Scroll/drag inside the palette: keep it open.
-            app.palette = Some(palette);
-        }
-        // Left-click outside a row dismisses (palette already taken).
+    if app.palette.is_some() {
+        handle_palette_mouse(app, mouse, (width, height));
         return;
     }
     match mouse.kind {
-        MouseEventKind::ScrollDown => match app.view {
-            View::Logs => app.logs_scroll = app.logs_scroll.saturating_add(3),
-            View::Account => app.trial_scroll = app.trial_scroll.saturating_add(3),
-            View::Health => app.health_scroll = app.health_scroll.saturating_add(3),
-            View::Diff => app.diff_scroll = app.diff_scroll.saturating_add(3),
-            View::Help => app.help_scroll = app.help_scroll.saturating_add(3),
-            View::Dashboard => app.next_peer(),
+        MouseEventKind::ScrollDown => match scroll_field_mut(app) {
+            Some(scroll) => *scroll = scroll.saturating_add(3),
+            None => app.next_peer(),
         },
-        MouseEventKind::ScrollUp => match app.view {
-            View::Logs => app.logs_scroll = app.logs_scroll.saturating_sub(3),
-            View::Account => app.trial_scroll = app.trial_scroll.saturating_sub(3),
-            View::Health => app.health_scroll = app.health_scroll.saturating_sub(3),
-            View::Diff => app.diff_scroll = app.diff_scroll.saturating_sub(3),
-            View::Help => app.help_scroll = app.help_scroll.saturating_add(0).saturating_sub(3),
-            View::Dashboard => app.previous_peer(),
+        MouseEventKind::ScrollUp => match scroll_field_mut(app) {
+            Some(scroll) => *scroll = scroll.saturating_sub(3),
+            None => app.previous_peer(),
         },
         MouseEventKind::Down(MouseButton::Left)
             if app.view == View::Dashboard
@@ -65,37 +36,17 @@ pub fn handle_mouse_at(app: &mut App, mouse: MouseEvent, (width, height): (u16, 
                 && app.qr.is_none() =>
         {
             if mouse.row == 1 && !app.interfaces.is_empty() {
-                let badge_len = app
-                    .current()
-                    .map_or(11u16, |iface| match iface.service_state {
-                        Some(super::app::ServiceState::Active) => 10,
-                        Some(super::app::ServiceState::Inactive) => 12,
-                        Some(super::app::ServiceState::Activating) => 12,
-                        Some(super::app::ServiceState::Deactivating) => 12,
-                        Some(super::app::ServiceState::Failed) => 10,
-                        None => 11,
-                    });
-                let mut col_accum = 1 + badge_len + 1;
-                if mouse.column >= 1 && mouse.column < 1 + badge_len {
-                    dispatch(app, Action::ToggleService);
-                    return;
-                }
-                for (idx, iface) in app.interfaces.iter().enumerate() {
-                    let tab_width =
-                        format!(" [{}/{}] {} ", idx + 1, app.interfaces.len(), iface.name)
-                            .chars()
-                            .count() as u16;
-                    if mouse.column >= col_accum && mouse.column < col_accum + tab_width {
-                        app.selected = idx;
+                match tab_strip_hit(app, mouse.column) {
+                    Some(TabStripHit::Badge) | Some(TabStripHit::TogglePill) => {
+                        dispatch(app, Action::ToggleService);
+                        return;
+                    }
+                    Some(TabStripHit::Tab(index)) => {
+                        app.selected = index;
                         app.peer_selected = 0;
                         return;
                     }
-                    col_accum += tab_width;
-                }
-                let toggle_start = col_accum + 1;
-                if mouse.column >= toggle_start && mouse.column < toggle_start + 15 {
-                    dispatch(app, Action::ToggleService);
-                    return;
+                    None => {}
                 }
             }
             if !app.filtering && height >= 4 {
@@ -118,6 +69,79 @@ pub fn handle_mouse_at(app: &mut App, mouse: MouseEvent, (width, height): (u16, 
         }
         _ => {}
     }
+}
+
+/// The palette open, a mouse event arrived: a left click on a visible row
+/// runs that command, a left click anywhere else dismisses the palette, and
+/// anything else (scroll, drag) is ignored with the palette kept open.
+fn handle_palette_mouse(app: &mut App, mouse: MouseEvent, (width, height): (u16, u16)) {
+    let Some(palette) = app.palette.take() else {
+        return;
+    };
+    if let MouseEventKind::Down(MouseButton::Left) = mouse.kind {
+        let popup = super::ui::palette_rect(Rect::new(0, 0, width, height));
+        let first_row = popup.y + 2; // border + input line
+        let max_rows = popup.height.saturating_sub(4) as usize;
+        let commands = keymap::matching_commands(&palette.input);
+        if mouse.row >= first_row
+            && (mouse.row - first_row) < commands.len().min(max_rows) as u16
+            && mouse.column > popup.x
+            && mouse.column < popup.x + popup.width - 1
+        {
+            let index = keymap::window_start(commands.len(), palette.selected, max_rows)
+                + (mouse.row - first_row) as usize;
+            if let Some(command) = commands.get(index) {
+                dispatch(app, command.action);
+            }
+        }
+        // Left-click outside a row dismisses (palette already taken).
+    } else {
+        // Scroll/drag inside the palette: keep it open.
+        app.palette = Some(palette);
+    }
+}
+
+/// What a click on the tab-strip row hit, in columns. Pure hit-testing,
+/// split from the mutations it triggers so the geometry can be read — and
+/// one day tested — without a mouse event in hand.
+enum TabStripHit {
+    /// The service-state badge at the strip's left edge.
+    Badge,
+    /// An interface tab, by position in the interface list.
+    Tab(usize),
+    /// The trailing toggle pill after the tabs.
+    TogglePill,
+}
+
+fn tab_strip_hit(app: &App, column: u16) -> Option<TabStripHit> {
+    let badge_len = app
+        .current()
+        .map_or(11u16, |iface| match iface.service_state {
+            Some(super::app::ServiceState::Active) => 10,
+            Some(super::app::ServiceState::Failed) => 10,
+            Some(super::app::ServiceState::Inactive) => 12,
+            Some(super::app::ServiceState::Activating) => 12,
+            Some(super::app::ServiceState::Deactivating) => 12,
+            None => 11,
+        });
+    if column >= 1 && column < 1 + badge_len {
+        return Some(TabStripHit::Badge);
+    }
+    let mut col_accum = 1 + badge_len + 1;
+    for (idx, iface) in app.interfaces.iter().enumerate() {
+        let tab_width = format!(" [{}/{}] {} ", idx + 1, app.interfaces.len(), iface.name)
+            .chars()
+            .count() as u16;
+        if column >= col_accum && column < col_accum + tab_width {
+            return Some(TabStripHit::Tab(idx));
+        }
+        col_accum += tab_width;
+    }
+    let toggle_start = col_accum + 1;
+    if column >= toggle_start && column < toggle_start + 15 {
+        return Some(TabStripHit::TogglePill);
+    }
+    None
 }
 
 fn handle_footer_nav_click(app: &mut App, column: u16) {
@@ -235,47 +259,11 @@ pub fn handle(app: &mut App, key: KeyEvent) {
         return;
     }
     if app.qr.is_some() {
-        match key.code {
-            KeyCode::Esc | KeyCode::Char('q') => app.qr = None,
-            KeyCode::Char('n') | KeyCode::Right => {
-                if let Some(qr) = app.qr.as_mut() {
-                    qr.next();
-                }
-            }
-            KeyCode::Char('p') | KeyCode::Left => {
-                if let Some(qr) = app.qr.as_mut() {
-                    qr.previous();
-                }
-            }
-            _ => {}
-        }
+        handle_qr(app, key);
         return;
     }
     if app.filtering {
-        if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('u') {
-            app.peer_filter.clear();
-            app.peer_selected = 0;
-            return;
-        }
-        match key.code {
-            KeyCode::Esc => {
-                app.filtering = false;
-                app.peer_filter.clear();
-                app.peer_selected = 0;
-            }
-            KeyCode::Enter => {
-                app.filtering = false;
-            }
-            KeyCode::Backspace => {
-                app.peer_filter.pop();
-                app.peer_selected = 0;
-            }
-            KeyCode::Char(c) => {
-                app.peer_filter.push(c);
-                app.peer_selected = 0;
-            }
-            _ => {}
-        }
+        handle_filter(app, key);
         return;
     }
     if app.form.is_some() {
@@ -283,115 +271,22 @@ pub fn handle(app: &mut App, key: KeyEvent) {
         return;
     }
     if app.confirm.is_some() {
-        match key.code {
-            KeyCode::Enter => actions::confirm(app),
-            KeyCode::Esc => app.confirm = None,
-            _ => {}
-        }
+        handle_confirm(app, key);
         return;
     }
     // The `:` command palette: type to filter, Enter runs the highlighted
     // command — every dashboard action without memorizing a binding.
     if app.palette.is_some() {
-        match key.code {
-            KeyCode::Esc => app.palette = None,
-            KeyCode::Enter => {
-                if let Some(palette) = app.palette.take() {
-                    let commands = keymap::matching_commands(&palette.input);
-                    if let Some(command) = commands.get(palette.selected) {
-                        dispatch(app, command.action);
-                    }
-                }
-            }
-            KeyCode::Backspace => {
-                if let Some(palette) = app.palette.as_mut() {
-                    palette.input.pop();
-                    palette.selected = 0;
-                }
-            }
-            KeyCode::Down => {
-                if let Some(palette) = app.palette.as_mut() {
-                    let last = keymap::matching_commands(&palette.input)
-                        .len()
-                        .saturating_sub(1);
-                    palette.selected = (palette.selected + 1).min(last);
-                }
-            }
-            KeyCode::Up => {
-                if let Some(palette) = app.palette.as_mut() {
-                    palette.selected = palette.selected.saturating_sub(1);
-                }
-            }
-            KeyCode::PageDown => {
-                if let Some(palette) = app.palette.as_mut() {
-                    let last = keymap::matching_commands(&palette.input)
-                        .len()
-                        .saturating_sub(1);
-                    palette.selected = (palette.selected + 8).min(last);
-                }
-            }
-            KeyCode::PageUp => {
-                if let Some(palette) = app.palette.as_mut() {
-                    palette.selected = palette.selected.saturating_sub(8);
-                }
-            }
-            KeyCode::Home => {
-                if let Some(palette) = app.palette.as_mut() {
-                    palette.selected = 0;
-                }
-            }
-            KeyCode::End => {
-                if let Some(palette) = app.palette.as_mut() {
-                    palette.selected = keymap::matching_commands(&palette.input)
-                        .len()
-                        .saturating_sub(1);
-                }
-            }
-            KeyCode::Char(character) => {
-                if let Some(palette) = app.palette.as_mut() {
-                    palette.input.push(character);
-                    palette.selected = 0;
-                }
-            }
-            _ => {}
-        }
+        handle_palette(app, key);
         return;
     }
     match app.view {
         View::Help => {
-            match key.code {
-                KeyCode::Esc | KeyCode::Char('?') | KeyCode::Char('q') => {
-                    app.view = View::Dashboard;
-                    app.help_scroll = 0;
-                }
-                KeyCode::Char('j') | KeyCode::Down => {
-                    app.help_scroll = app.help_scroll.saturating_add(1);
-                }
-                KeyCode::Char('k') | KeyCode::Up => {
-                    app.help_scroll = app.help_scroll.saturating_sub(1);
-                }
-                KeyCode::PageDown => {
-                    app.help_scroll = app.help_scroll.saturating_add(8);
-                }
-                KeyCode::PageUp => {
-                    app.help_scroll = app.help_scroll.saturating_sub(8);
-                }
-                KeyCode::Home | KeyCode::Char('g') => {
-                    app.help_scroll = 0;
-                }
-                KeyCode::End | KeyCode::Char('G') => {
-                    app.help_scroll = 100;
-                }
-                _ => {}
-            }
+            handle_scroll_view(app, &key);
             return;
         }
         View::Logs => {
             match key.code {
-                KeyCode::Esc | KeyCode::Char('q') => {
-                    app.view = View::Dashboard;
-                    app.logs_scroll = 0;
-                }
                 KeyCode::Char('r') => actions::load_logs(app),
                 KeyCode::Char('f') => {
                     app.logs_follow = !app.logs_follow;
@@ -401,25 +296,7 @@ pub fn handle(app: &mut App, key: KeyEvent) {
                         "log follow off"
                     });
                 }
-                KeyCode::Char('j') | KeyCode::Down => {
-                    app.logs_scroll = app.logs_scroll.saturating_add(1);
-                }
-                KeyCode::Char('k') | KeyCode::Up => {
-                    app.logs_scroll = app.logs_scroll.saturating_sub(1);
-                }
-                KeyCode::PageDown => {
-                    app.logs_scroll = app.logs_scroll.saturating_add(10);
-                }
-                KeyCode::PageUp => {
-                    app.logs_scroll = app.logs_scroll.saturating_sub(10);
-                }
-                KeyCode::Home | KeyCode::Char('g') => {
-                    app.logs_scroll = 0;
-                }
-                KeyCode::End | KeyCode::Char('G') => {
-                    app.logs_scroll = app.logs.len().saturating_sub(10);
-                }
-                _ => {}
+                _ => handle_scroll_view(app, &key),
             }
             return;
         }
@@ -427,93 +304,24 @@ pub fn handle(app: &mut App, key: KeyEvent) {
             // Modal context, fixed keys by design (see keymap docs): `a` arms
             // and `p` panics only while the plan is open — nothing global.
             match key.code {
-                KeyCode::Esc | KeyCode::Char('q') => {
-                    app.view = View::Dashboard;
-                    app.trial_scroll = 0;
-                }
                 KeyCode::Char('r') => actions::trial_plan(app),
                 KeyCode::Char('a') => actions::trial_arm(app),
                 KeyCode::Char('p') => actions::trial_revert(app),
-                KeyCode::Char('j') | KeyCode::Down => {
-                    app.trial_scroll = app.trial_scroll.saturating_add(1);
-                }
-                KeyCode::Char('k') | KeyCode::Up => {
-                    app.trial_scroll = app.trial_scroll.saturating_sub(1);
-                }
-                KeyCode::PageDown => {
-                    app.trial_scroll = app.trial_scroll.saturating_add(10);
-                }
-                KeyCode::PageUp => {
-                    app.trial_scroll = app.trial_scroll.saturating_sub(10);
-                }
-                KeyCode::Home | KeyCode::Char('g') => {
-                    app.trial_scroll = 0;
-                }
-                KeyCode::End | KeyCode::Char('G') => {
-                    app.trial_scroll = app.trial_lines.len().saturating_sub(10);
-                }
-                _ => {}
+                _ => handle_scroll_view(app, &key),
             }
             return;
         }
         View::Health => {
             match key.code {
-                KeyCode::Esc | KeyCode::Char('q') => {
-                    app.view = View::Dashboard;
-                    app.health_scroll = 0;
-                }
                 KeyCode::Char('r') | KeyCode::Char('H') => actions::health_check(app),
-                KeyCode::Char('j') | KeyCode::Down => {
-                    app.health_scroll = app.health_scroll.saturating_add(1);
-                }
-                KeyCode::Char('k') | KeyCode::Up => {
-                    app.health_scroll = app.health_scroll.saturating_sub(1);
-                }
-                KeyCode::PageDown => {
-                    app.health_scroll = app.health_scroll.saturating_add(10);
-                }
-                KeyCode::PageUp => {
-                    app.health_scroll = app.health_scroll.saturating_sub(10);
-                }
-                KeyCode::Home | KeyCode::Char('g') => {
-                    app.health_scroll = 0;
-                }
-                KeyCode::End | KeyCode::Char('G') => {
-                    app.health_scroll = app.health_lines.len().saturating_sub(10);
-                }
-                _ => {}
+                _ => handle_scroll_view(app, &key),
             }
             return;
         }
         View::Diff => {
             match key.code {
                 KeyCode::Enter => actions::apply_config(app),
-                KeyCode::Esc | KeyCode::Char('q') => {
-                    app.view = View::Dashboard;
-                    app.diff_scroll = 0;
-                }
-                KeyCode::Char('j') | KeyCode::Down => {
-                    app.diff_scroll = app.diff_scroll.saturating_add(1);
-                }
-                KeyCode::Char('k') | KeyCode::Up => {
-                    app.diff_scroll = app.diff_scroll.saturating_sub(1);
-                }
-                KeyCode::PageDown => {
-                    app.diff_scroll = app.diff_scroll.saturating_add(10);
-                }
-                KeyCode::PageUp => {
-                    app.diff_scroll = app.diff_scroll.saturating_sub(10);
-                }
-                KeyCode::Home | KeyCode::Char('g') => {
-                    app.diff_scroll = 0;
-                }
-                KeyCode::End | KeyCode::Char('G') => {
-                    app.diff_scroll = app
-                        .diff
-                        .as_ref()
-                        .map_or(0, |d| d.rows.len().saturating_sub(10));
-                }
-                _ => {}
+                _ => handle_scroll_view(app, &key),
             }
             return;
         }
@@ -526,6 +334,18 @@ pub fn handle(app: &mut App, key: KeyEvent) {
     if let Some(action) = app.keymap.action_for(&key) {
         dispatch(app, action);
     }
+}
+
+/// The peer the selection points at, paired with its index in the unfiltered
+/// device list — the pair every peer-editing action needs, since forms and
+/// confirmations address peers by their original position, not the filtered
+/// one.
+fn selected_peer_with_index(app: &App) -> Option<(super::app::PeerView, usize)> {
+    let peer = app.current_peer().cloned()?;
+    let index = app
+        .current_peer_original_index()
+        .unwrap_or(app.peer_selected);
+    Some((peer, index))
 }
 
 /// Run a dashboard action, whether it came from a key binding, the command
@@ -578,11 +398,8 @@ fn dispatch(app: &mut App, action: Action) {
         Action::AddPeer => app.form = Some(Form::add_peer()),
         Action::InvitePeer => app.form = Some(Form::invite_peer()),
         Action::RotatePeer => {
-            if let Some(peer) = app.current_peer().cloned() {
-                let orig_index = app
-                    .current_peer_original_index()
-                    .unwrap_or(app.peer_selected);
-                app.form = Some(Form::rotate_peer(orig_index, &peer));
+            if let Some((peer, index)) = selected_peer_with_index(app) {
+                app.form = Some(Form::rotate_peer(index, &peer));
             } else {
                 app.notify("no peer selected");
             }
@@ -604,20 +421,14 @@ fn dispatch(app: &mut App, action: Action) {
             }
         }
         Action::EditPeer => {
-            if let Some(peer) = app.current_peer().cloned() {
-                let orig_index = app
-                    .current_peer_original_index()
-                    .unwrap_or(app.peer_selected);
-                app.form = Some(Form::edit_peer(orig_index, &peer));
+            if let Some((peer, index)) = selected_peer_with_index(app) {
+                app.form = Some(Form::edit_peer(index, &peer));
             } else {
                 app.notify("no peer selected");
             }
         }
         Action::RemovePeer => {
-            if let Some(peer) = app.current_peer().cloned() {
-                let orig_index = app
-                    .current_peer_original_index()
-                    .unwrap_or(app.peer_selected);
+            if let Some((peer, index)) = selected_peer_with_index(app) {
                 let label = if !peer.name.is_empty() {
                     format!("peer '{}' ({})", peer.name, peer.allowed_ips.join(", "))
                 } else {
@@ -628,10 +439,7 @@ fn dispatch(app: &mut App, action: Action) {
                     )
                 };
                 app.confirm = Some(Confirm {
-                    action: ConfirmAction::RemovePeer {
-                        index: orig_index,
-                        label,
-                    },
+                    action: ConfirmAction::RemovePeer { index, label },
                     config: String::new(),
                 });
             } else {
@@ -668,6 +476,188 @@ fn dispatch(app: &mut App, action: Action) {
         Action::TrialPlan => actions::trial_plan(app),
         Action::TrialRevert => actions::trial_revert(app),
         Action::AccountPanel => actions::account_panel(app),
+    }
+}
+
+fn handle_qr(app: &mut App, key: KeyEvent) {
+    match key.code {
+        KeyCode::Esc | KeyCode::Char('q') => app.qr = None,
+        KeyCode::Char('n') | KeyCode::Right => {
+            if let Some(qr) = app.qr.as_mut() {
+                qr.next();
+            }
+        }
+        KeyCode::Char('p') | KeyCode::Left => {
+            if let Some(qr) = app.qr.as_mut() {
+                qr.previous();
+            }
+        }
+        _ => {}
+    }
+}
+
+fn handle_filter(app: &mut App, key: KeyEvent) {
+    if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('u') {
+        app.peer_filter.clear();
+        app.peer_selected = 0;
+        return;
+    }
+    match key.code {
+        KeyCode::Esc => {
+            app.filtering = false;
+            app.peer_filter.clear();
+            app.peer_selected = 0;
+        }
+        KeyCode::Enter => {
+            app.filtering = false;
+        }
+        KeyCode::Backspace => {
+            app.peer_filter.pop();
+            app.peer_selected = 0;
+        }
+        KeyCode::Char(c) => {
+            app.peer_filter.push(c);
+            app.peer_selected = 0;
+        }
+        _ => {}
+    }
+}
+
+fn handle_confirm(app: &mut App, key: KeyEvent) {
+    match key.code {
+        KeyCode::Enter => actions::confirm(app),
+        KeyCode::Esc => app.confirm = None,
+        _ => {}
+    }
+}
+
+fn handle_palette(app: &mut App, key: KeyEvent) {
+    match key.code {
+        KeyCode::Esc => app.palette = None,
+        KeyCode::Enter => {
+            if let Some(palette) = app.palette.take() {
+                let commands = keymap::matching_commands(&palette.input);
+                if let Some(command) = commands.get(palette.selected) {
+                    dispatch(app, command.action);
+                }
+            }
+        }
+        KeyCode::Backspace => {
+            if let Some(palette) = app.palette.as_mut() {
+                palette.input.pop();
+                palette.selected = 0;
+            }
+        }
+        KeyCode::Down => {
+            if let Some(palette) = app.palette.as_mut() {
+                let last = keymap::matching_commands(&palette.input)
+                    .len()
+                    .saturating_sub(1);
+                palette.selected = (palette.selected + 1).min(last);
+            }
+        }
+        KeyCode::Up => {
+            if let Some(palette) = app.palette.as_mut() {
+                palette.selected = palette.selected.saturating_sub(1);
+            }
+        }
+        KeyCode::PageDown => {
+            if let Some(palette) = app.palette.as_mut() {
+                let last = keymap::matching_commands(&palette.input)
+                    .len()
+                    .saturating_sub(1);
+                palette.selected = (palette.selected + 8).min(last);
+            }
+        }
+        KeyCode::PageUp => {
+            if let Some(palette) = app.palette.as_mut() {
+                palette.selected = palette.selected.saturating_sub(8);
+            }
+        }
+        KeyCode::Home => {
+            if let Some(palette) = app.palette.as_mut() {
+                palette.selected = 0;
+            }
+        }
+        KeyCode::End => {
+            if let Some(palette) = app.palette.as_mut() {
+                palette.selected = keymap::matching_commands(&palette.input)
+                    .len()
+                    .saturating_sub(1);
+            }
+        }
+        KeyCode::Char(character) => {
+            if let Some(palette) = app.palette.as_mut() {
+                palette.input.push(character);
+                palette.selected = 0;
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Project the active view's scroll field, if it has one. The dashboard
+/// selects peers instead of scrolling, so it projects nothing — the mouse
+/// wheel relies on that distinction.
+fn scroll_field_mut(app: &mut App) -> Option<&mut usize> {
+    match app.view {
+        View::Help => Some(&mut app.help_scroll),
+        View::Logs => Some(&mut app.logs_scroll),
+        View::Account => Some(&mut app.trial_scroll),
+        View::Health => Some(&mut app.health_scroll),
+        View::Diff => Some(&mut app.diff_scroll),
+        View::Dashboard => None,
+    }
+}
+
+/// The end-of-view target each scrolling view pins `End`/`G` to: the content
+/// length minus a page, except Help, whose end is a fixed constant because
+/// its content is static.
+fn scroll_end(app: &App) -> usize {
+    match app.view {
+        View::Help => 100,
+        View::Logs => app.logs.len().saturating_sub(10),
+        View::Account => app.trial_lines.len().saturating_sub(10),
+        View::Health => app.health_lines.len().saturating_sub(10),
+        View::Diff => app
+            .diff
+            .as_ref()
+            .map_or(0, |d| d.rows.len().saturating_sub(10)),
+        View::Dashboard => 0,
+    }
+}
+
+/// The skeleton every scrolling view shares: `Esc`/`q` return to the
+/// dashboard and reset the scroll (`?` too, in Help, whose content invites
+/// pressing it again); line, page, home and end keys move the scroll. The
+/// per-view differences are data — the page step and the end target — so
+/// they live in `scroll_end` and the step literal here, not in five copies
+/// of the same match.
+fn handle_scroll_view(app: &mut App, key: &KeyEvent) {
+    let page = if app.view == View::Help { 8 } else { 10 };
+    let end = scroll_end(app);
+    let exits = matches!(key.code, KeyCode::Esc | KeyCode::Char('q'))
+        || (app.view == View::Help && key.code == KeyCode::Char('?'));
+    if exits {
+        // Reset the scroll before leaving: the projection keys off the view,
+        // so once the view flips to the dashboard there is no field to reset.
+        if let Some(scroll) = scroll_field_mut(app) {
+            *scroll = 0;
+        }
+        app.view = View::Dashboard;
+        return;
+    }
+    let Some(scroll) = scroll_field_mut(app) else {
+        return;
+    };
+    match key.code {
+        KeyCode::Char('j') | KeyCode::Down => *scroll = scroll.saturating_add(1),
+        KeyCode::Char('k') | KeyCode::Up => *scroll = scroll.saturating_sub(1),
+        KeyCode::PageDown => *scroll = scroll.saturating_add(page),
+        KeyCode::PageUp => *scroll = scroll.saturating_sub(page),
+        KeyCode::Home | KeyCode::Char('g') => *scroll = 0,
+        KeyCode::End | KeyCode::Char('G') => *scroll = end,
+        _ => {}
     }
 }
 
