@@ -38,3 +38,6 @@ __pycache__/
 
 # Metrics audit artifacts (scripts/metrics.sh) — regenerated per run, reviewed deliberately
 **/.metrics/
+
+# APT repository build output (scripts/apt-repo.sh)
+/apt-repo/

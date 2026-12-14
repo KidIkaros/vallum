@@ -242,7 +242,12 @@ See the comprehensive **[Quickstart Guide](docs/quickstart.md)** for prerequisit
 ### Installation
 
 ```sh
-# Install from release (or --local from checkout)
+# Debian/Ubuntu — the APT repository makes upgrades ordinary system operations:
+curl -fsSL https://kidikaros.github.io/vallum-apt/vallum-archive-key.gpg | sudo tee /usr/share/keyrings/vallum-archive-key.gpg
+echo "deb [signed-by=/usr/share/keyrings/vallum-archive-key.gpg] https://kidikaros.github.io/vallum-apt stable main" | sudo tee /etc/apt/sources.list.d/vallum.list
+sudo apt update && sudo apt install vallum
+
+# Any distribution — the signed release installer:
 sudo ./scripts/install.sh --from-release
 ```
 

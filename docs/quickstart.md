@@ -34,8 +34,21 @@ sentence is in the [README](../README.md), and the non-claims are in
 
 ## Install
 
-Both halves use one installer. From a release — the assets are public, so this
-needs nothing but `curl` (a private fork is the only case that wants `GH_TOKEN`):
+On Debian/Ubuntu, the APT repository is the recommended path — installs *and
+upgrades* become ordinary system operations:
+
+```sh
+curl -fsSL https://kidikaros.github.io/vallum-apt/vallum-archive-key.gpg \
+    | sudo tee /usr/share/keyrings/vallum-archive-key.gpg
+echo "deb [signed-by=/usr/share/keyrings/vallum-archive-key.gpg] https://kidikaros.github.io/vallum-apt stable main" \
+    | sudo tee /etc/apt/sources.list.d/vallum.list
+sudo apt update && sudo apt install vallum
+```
+
+`vallum-desktop` (the cockpit) is in the same repository. On other
+distributions, or to install a specific release, use the installer — the
+assets are public, so this needs nothing but `curl` (a private fork is the
+only case that wants `GH_TOKEN`):
 
 ```sh
 curl -fsSL -o /tmp/vallum-install.sh https://github.com/KidIkaros/vallum/releases/latest/download/install.sh \
