@@ -44,7 +44,8 @@ struct EphemeralServerVerifier {
 impl EphemeralServerVerifier {
     fn new() -> Self {
         Self {
-            algorithms: rustls::crypto::ring::default_provider().signature_verification_algorithms,
+            algorithms: rustls::crypto::aws_lc_rs::default_provider()
+                .signature_verification_algorithms,
         }
     }
 }
@@ -102,7 +103,7 @@ pub(crate) fn build_tls_configs(
     sni: &str,
     alpn: &[&[u8]],
 ) -> io::Result<(Arc<ServerConfig>, Arc<ClientConfig>)> {
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let (certs, key) = generate_self_signed_cert(sni)?;
 
     let mut server_cfg = ServerConfig::builder_with_provider(Arc::clone(&provider))

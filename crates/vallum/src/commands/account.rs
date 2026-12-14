@@ -402,7 +402,7 @@ fn desk_tls_config() -> Result<std::sync::Arc<rustls::ClientConfig>, Error> {
             "no system CA trust store found — cannot verify the desk's certificate".to_owned(),
         ));
     }
-    let provider = std::sync::Arc::new(rustls::crypto::ring::default_provider());
+    let provider = std::sync::Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let cfg = rustls::ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
         .map_err(|e| Error::Usage(format!("desk TLS setup: {e}")))?

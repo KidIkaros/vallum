@@ -63,10 +63,10 @@ nix = { version = "0.31", features = ["user", "process", "socket", "net", "uio",
 
 # Outer TLS 1.3 and QUIC DATAGRAM carriers (synchronous / sans-I/O so the
 # daemon's seccomp allow-list and non-async architecture stay intact).
-rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std"] }
 rustls-pki-types = "1"
-quinn-proto = { version = "0.11", default-features = false, features = ["rustls-ring", "ring"] }
-rcgen = { version = "0.14", default-features = false, features = ["crypto", "ring"] }
+quinn-proto = { version = "0.11", default-features = false, features = ["rustls-aws-lc-rs", "aws-lc-rs"] }
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "aws_lc_rs"] }
 bytes = "1"
 
 # Linux only, for now. `tun2` is the TUN backend behind this crate's own trait;
