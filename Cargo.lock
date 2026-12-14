@@ -6080,7 +6080,7 @@ dependencies = [
 
 [[package]]
 name = "vallum"
-version = "1.15.0"
+version = "1.16.0"
 dependencies = [
  "bytes",
  "clap",
@@ -6124,7 +6124,7 @@ dependencies = [
 
 [[package]]
 name = "vallum-config"
-version = "1.15.0"
+version = "1.16.0"
 dependencies = [
  "serde",
  "toml 1.1.8+spec-1.1.0",
@@ -6133,7 +6133,7 @@ dependencies = [
 
 [[package]]
 name = "vallum-console"
-version = "1.15.0"
+version = "1.16.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -6167,7 +6167,7 @@ dependencies = [
 
 [[package]]
 name = "vallum-gui"
-version = "1.15.0"
+version = "1.16.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -6193,7 +6193,7 @@ dependencies = [
 
 [[package]]
 name = "vallum-quick"
-version = "1.15.0"
+version = "1.16.0"
 dependencies = [
  "clap",
  "ipnet",

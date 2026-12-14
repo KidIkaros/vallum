@@ -1,5 +1,75 @@
 # Changelog
 
+## 1.16.0 — 2026-12-14 — two machines pair with no server, and the reader stops believing dead tuples
+
+- **Two workstations pair directly, with no third party anywhere.** `vallum
+  reach` no longer needs a rendezvous server when both machines share a LAN:
+  the offerer's multicast beacon leaves from the pairing socket itself, so its
+  source address *is* the offerer's direct mailbox endpoint, and stages 2 and
+  3 of the exchange ride direct unicast `VRM1` instead of the blind rendezvous.
+  A rendezvous that cannot be reached no longer kills a pairing the LAN can
+  carry — it is fatal only when it was the sole transport. The three bugs
+  that made P2P pairing unusable are fixed with it: the offerer wrote the
+  subnet's `.0` network address as its own interface instead of the
+  allocation's first host, both sides wrote `listen = "0.0.0.0:0"` so the
+  endpoint tuples the pairing validated died with the CLI, and the durable
+  port scan could squat the beacon port, which either blocked the multicast
+  listener or made the pairing socket lose its own unicast datagrams. The
+  pairing socket now scans a durable window the written `listen` line keeps,
+  skipping the beacon port.
+- **The stage-3 race is gone, not ridden out.** The direct-LAN serving loop
+  shared the pairing socket with the path validation that follows it, and
+  every probe datagram it consumed while draining was a probe the joiner's
+  checklist never saw — a near-simultaneous start could burn the joiner's
+  whole retransmission budget into silence. The loop now exits on the first
+  non-mailbox datagram from the joiner after delivery, which can only be a
+  probe and therefore proves the mailbox phase is over; ceremonies that took
+  20-30s of retransmission budgets complete in seconds, and the contract is
+  pinned by test. The direct transport was also put behind one
+  `MailboxClient` boundary shared with the rendezvous client, with the
+  transient-versus-refused semantics the old polling loops had: a rate limit
+  or dropped TCP connect retries to the deadline instead of aborting pairing.
+- **A rebind can no longer deliver a packet from the tuple it just killed.**
+  The UDP reader tagged datagrams with its own generation and checked it at
+  read time, which left a window: a control-plane rebind could land after the
+  check and before the loop consumed the datagram, so a packet from the dead
+  socket was still delivered as if it came through the live tuple. The
+  fail-closed roaming gate caught it on a loaded CI runner. Each datagram now
+  carries the generation it was read under and the loop drops it if the
+  socket moved on — the only place the answer is authoritative. Stale-tuple
+  traffic cannot survive a rebind; liveness re-emerges through the normal
+  rebind recovery path.
+- **The TLS stack moves off the deprecated ring provider.** rustls 0.23.49 is
+  pinned to aws-lc-rs, with the post-quantum `X25519MLKEM768` key exchange
+  confirmed first in the default kx ordering at the locked version. Both
+  shipping targets are ring-free; the residual ring edge is a target-specific
+  wasm shim that cannot reach the artifacts (ADR-0066). The aarch64 release
+  artifact cross-builds with aws-lc-sys, and the carrier proofs pass.
+- **Stream carriers keep working after the privilege drop.** A daemon that
+  drops uid could not `SO_MARK` its own outbound stream-carrier dials, so a
+  configured fwmark EPERMed on every dial and the tunnel never came up
+  (#78, ADR-0067). A keep-caps helper forked before any thread exists holds
+  exactly `CAP_NET_ADMIN` and nothing else, behind its own 11-syscall seccomp
+  filter, and marks the sockets the daemon passes it. It exists only when a
+  stream carrier needs marking.
+- **The terminal cockpit's input layer is 3.6x simpler and still pinned.**
+  `handle` went from cyclomatic complexity 101 to 28 by table-driving the
+  five-copy scroll skeleton, routing mouse events through the same
+  projection, and extracting the modal cascade handlers. The refactor was
+  guarded by characterization tests written first; the pins caught a real
+  regression in the first cut.
+- **First-run now leads with the path that needs no server.** Bare `vallum`,
+  `vallum setup`, `vallum reach --help`, the README and the quickstart all
+  present the two-machine direct pair first, with a task-oriented
+  `docs/guide.md`, worked examples, and `vallum doctor` as the readiness
+  check. The offerer now prints the same `vallum-quick up` command the
+  joiner already did. The stale command names were
+  corrected.
+- **Correctness coverage where the parser was only crash-tested.** The uapi
+  request codec has a semantic matrix (36 tests) and exact round-trip
+  assertions, each mutation-checked; the input layer's dispatch peers gained
+  the pins they lacked.
+
 ## 1.15.0 — 2026-12-10 — validated roaming made correct, egress made enforceable, silence made visible
 
 - **Runtime rebinds work on privilege-dropped daemons.** A listen-port or
