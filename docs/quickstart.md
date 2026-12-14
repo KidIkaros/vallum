@@ -22,6 +22,10 @@ the session.
 | A DNS answer | systemd-resolved, resolvconf, or deliberately left to the host | [`deployment/client.md`](deployment/client.md#dns) |
 | UDP that actually gets through | the tunnel speaks UDP by default; a path that drops it — hotel, campus, some mobile carriers — needs `carrier = "tcp"` on **both** ends and the TCP port opened, which is reachability at a measured cost rather than vapour | [`adr/0026`](adr/0026-censorship-resistance.md) |
 
+New here? [`guide.md`](guide.md) is the task-oriented companion to this page:
+one line per job, with `--help` and `vallum doctor` as the two built-in
+assistants.
+
 Read the crypto posture before trusting this with something that matters: the
 post-quantum primitives come from `origin-crypto-sdk`, which labels itself
 `EXPERIMENTAL — NOT FOR PRODUCTION USE` and has had no external audit. That

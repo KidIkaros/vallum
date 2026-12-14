@@ -1993,7 +1993,8 @@ pub fn guidance_text() -> String {
     text.push_str("Every one of these keeps this machine's private key here.\n");
     text.push_str("Not sure this machine is ready? Run `sudo vallum doctor`.\n");
     text.push_str("`vallum setup` with no flags asks which of the two this machine is.\n");
-    text.push_str("Every individual command is under `vallum --help`.");
+    text.push_str("Every individual command is under `vallum --help`.\n");
+    text.push_str("A task-oriented guide is in docs/guide.md.");
     text
 }
 

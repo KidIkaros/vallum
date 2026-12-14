@@ -21,6 +21,7 @@
 </p>
 
 <p align="center">
+  <a href="docs/guide.md"><b>Guide</b></a> &nbsp;·&nbsp;
   <a href="docs/quickstart.md"><b>Quickstart</b></a> &nbsp;·&nbsp;
   <a href="docs/gui.md"><b>GUI Cockpit</b></a> &nbsp;·&nbsp;
   <a href="docs/tui.md"><b>TUI</b></a> &nbsp;·&nbsp;
