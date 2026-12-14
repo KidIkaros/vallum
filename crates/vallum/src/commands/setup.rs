@@ -1978,6 +1978,10 @@ fn hostname() -> Option<String> {
 pub fn guidance_text() -> String {
     let mut text = String::new();
     text.push_str("Vallum — a post-quantum tunnel between two machines.\n\n");
+    text.push_str("Two machines, no server or account between them:\n");
+    text.push_str("   On the first:  sudo vallum reach -o host.toml\n");
+    text.push_str("   On the second: sudo vallum reach <3-word phrase> -o laptop.toml\n");
+    text.push_str("They pair directly over the local network and write the configs.\n\n");
     text.push_str("On the server, where clients connect:\n");
     text.push_str("   sudo vallum setup --server\n\n");
     text.push_str("On a client, with what the server gave you:\n");
@@ -1987,6 +1991,7 @@ pub fn guidance_text() -> String {
     text.push_str("   sudo vallum join vallum1-join:…                (a one-time token)\n");
     text.push_str("   sudo vallum setup --client <file>.vallum-bundle (a bundle file)\n\n");
     text.push_str("Every one of these keeps this machine's private key here.\n");
+    text.push_str("Not sure this machine is ready? Run `sudo vallum doctor`.\n");
     text.push_str("`vallum setup` with no flags asks which of the two this machine is.\n");
     text.push_str("Every individual command is under `vallum --help`.");
     text

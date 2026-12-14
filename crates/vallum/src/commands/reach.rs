@@ -52,6 +52,14 @@ pub enum RoleArg {
 
 /// Top-level `vallum reach` arguments (`vallum reach [TARGET]`).
 #[derive(Debug, Args)]
+#[command(after_help = "Examples:\n  \
+     vallum reach -o host.toml              Offer a direct pair; prints a 3-word phrase\n  \
+     vallum reach 42-amber-falcon -o laptop.toml   Join the first machine's phrase\n  \
+     vallum reach --server                 Enrol a client into this machine's server config\n\n\
+     Two machines on one network pair directly with no server anywhere: the first\n\
+     runs `vallum reach -o host.toml`, reads its phrase, and the second runs\n\
+     `vallum reach <phrase> -o laptop.toml`. The printed commands then bring the\n\
+     tunnel up.")]
 pub struct ReachArgs {
     /// Subcommand (`rendezvous` or `dns-record`) when not running interactive reach.
     #[command(subcommand)]
@@ -592,6 +600,10 @@ fn run_offerer(args: &ReachArgs, allow_insecure_key: bool) -> Result<(), Error> 
             &outcome.path_key,
         );
         say!("Wrote P2P host config to {}", out_path.display());
+        say!(
+            "Bring up tunnel: sudo vallum-quick up {}",
+            out_path.display()
+        );
     }
 
     Ok(())

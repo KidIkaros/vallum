@@ -62,9 +62,44 @@ verify nothing themselves.
 
 | You have | You want | Go to |
 |---|---|---|
+| two machines on one network, no server at all | a direct tunnel between them, pair with a phrase | [0 — a direct pair](#0--a-direct-pair-no-server-needed) |
 | a server someone else runs | this machine out through their tunnel | [A — a client](#a--a-client-of-an-existing-server) |
 | a reachable host, no server yet | your own server, plus its first client | [B — your own server](#b--your-own-server-then-a-client) |
 | two networks to join | two LANs over one tunnel, no roaming clients | [C — site-to-site](#c--site-to-site) |
+
+### 0 — a direct pair (no server needed)
+
+The shortest path from nothing to a tunnel, when both machines are on the
+same network (or one is reachable directly). No rendezvous server, no
+account, no third party anywhere: the pairing exchange travels over the
+local network and only the two machines ever hold a key.
+
+On the first machine:
+
+```sh
+sudo vallum reach -o host.toml
+```
+
+It prints a 3-word phrase. On the second:
+
+```sh
+sudo vallum reach <phrase> -o laptop.toml
+```
+
+Compare the confirmation spark both sides print before accepting, then
+bring the tunnel up on each machine:
+
+```sh
+sudo vallum-quick up host.toml      # first machine
+sudo vallum-quick up laptop.toml    # second machine
+
+sudo vallum status --config /etc/vallum/host.toml
+ping 10.77.0.2                       # the other machine
+```
+
+The first machine is `10.77.0.1` and the second gets `10.77.0.2`. To scope
+what the pair may do, pass `--role mesh` (default), `--role service --ports
+8000`, or `--role exit` when pairing.
 
 ### A — a client of an existing server
 

@@ -52,6 +52,30 @@ stay private for years. A plain-language overview lives on [the project site](si
 
 ---
 
+## Try it in two commands
+
+Two Linux machines on one network can pair directly — no server, no account, no
+third party. The first prints a 3-word phrase; the second uses it:
+
+```sh
+# machine 1
+sudo vallum reach -o host.toml
+
+# machine 2, with the phrase from machine 1
+sudo vallum reach <phrase> -o laptop.toml
+
+# then, on each machine
+sudo vallum-quick up host.toml      # or laptop.toml
+```
+
+Both sides print a confirmation spark — compare them before accepting. Machine 1
+is `10.77.0.1`, machine 2 is `10.77.0.2`, and either can reach the other's
+services over the tunnel. Build from source with `cargo build --release -p
+vallum -p vallum-quick`; the [quickstart](docs/quickstart.md) covers install,
+server setup, and every enrolment path.
+
+---
+
 ## At a Glance
 
 | 🔐 Crypto | 🌐 Transport | 🖥️ Operations | 🛡️ Safety |

@@ -39,9 +39,11 @@ use vallum::Error;
     name = "vallum",
     version = concat!(env!("CARGO_PKG_VERSION"), " (linux-only, experimental-pq)"),
     about = "Vallum — hybrid post-quantum layer-3 tunnel",
-    long_about = "A hybrid post-quantum VPN. `vallum server init` prepares a server \
-                  (key, config, forwarding, firewall, NAT, service), `vallum peer add` enrols \
-                  a device, and `vallum import-bundle` sets up the client.\n\n\
+    long_about = "A hybrid post-quantum VPN. `vallum reach` pairs two machines directly \
+                  with a 3-word phrase and writes their configs — no server needed when \
+                  they share a network. `vallum setup --server` prepares a reachable host \
+                  as a server (key, config, forwarding, firewall, NAT, service), and \
+                  `vallum join <ticket>` or `vallum setup --client-config` enrols a client.\n\n\
                   The daemon is Linux-only this release; see docs/deployment/server.md.\n\n\
                   Security Notice: Post-quantum primitives rely on origin-crypto-sdk \
                   (EXPERIMENTAL — NOT FOR PRODUCTION USE). Vallum employs a \
