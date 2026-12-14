@@ -277,6 +277,22 @@ the real resolver. Off by default: it claims loopback port 53, which a host
 running its own resolver (dnsmasq, bind) must not spare — if the port is
 taken, `attach` refuses and rolls back.
 
+### Tailnet names
+
+```toml
+[names]
+server = "10.7.0.1"
+```
+
+When the server runs the naming companion (`docs/deployment/server.md`), an
+enrolment writes this section itself, and the proxy then answers the question
+"where does `laptop.vallum` go" without any further setup: queries inside the
+zone (default `vallum`) route to the server's naming service, everything else
+routes exactly as before. A name that does not resolve comes back NXDOMAIN
+immediately and means the peer does not exist — the resolver is authoritative
+for the zone, so there is no other answer it could have. The section is
+optional everywhere; a config without it behaves exactly as before.
+
 ## Expiring a credential without a CA
 
 If you generated your own key, you can still attach a validity window:

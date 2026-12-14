@@ -300,6 +300,56 @@ sudo vallum peer add laptop --public-key-file laptop.pub \
 A pinned peer refuses a handshake from any other address. It also stops even
 handshake-based NAT rebinding, which is why it is opt-in and per peer.
 
+## Naming: `ssh laptop` instead of `ssh 10.7.0.4`
+
+Every enrolled peer already has a stable name and a stable overlay address —
+the config file is a directory waiting to be served. The naming companion
+(ADR-0068) is a small authoritative-only DNS resolver that answers exactly the
+tailnet's names, on the server's overlay address, port 53. It is not a general
+DNS server: inside the zone it answers or says NXDOMAIN with authority,
+outside the zone it refuses. There is no recursion to abuse, no cache to
+poison, and nothing to amplify with.
+
+On the server:
+
+```bash
+sudo systemctl enable --now vallum-names@vallum0
+```
+
+That is the whole setup. The zone is `vallum` by default; to change it, set
+`zone` in a `[names]` section of the server's config. The resolver reads the
+same config the daemon does — peers appear in DNS the moment `peer add`
+writes them, no restart needed — and it binds the server's overlay address, so
+it is unreachable from the public internet by construction.
+
+New enrolments carry the `[names]` section in the generated client config
+automatically: the client's loopback DNS proxy routes `<name>.vallum` queries
+to the naming service and everything else where it always went. For clients
+enrolled before naming existed, add the section at the top level of the client
+config:
+
+```toml
+[names]
+server = "10.7.0.1"    # the server's overlay address
+```
+
+Naming resolves through the tunnel's DNS path, so it is the full-tunnel
+clients that get it for free; a split-tunnel client can still query the server
+directly (`dig @10.7.0.1 laptop.vallum`) or point its own resolver at it.
+
+Verify from any client (or on the server itself):
+
+```bash
+dig @10.7.0.1 laptop.vallum +short    # the peer's overlay address
+dig @10.7.0.1 ghost.vallum            # NXDOMAIN — authoritative, immediate
+```
+
+A NXDOMAIN from this resolver means the peer does not exist, full stop —
+there is no fallback that might answer differently, so scripts can trust it.
+Names come from the `name` you gave `peer add`, lowercased, with invalid DNS
+characters simply not served; the address is the peer's first `allowed_ips`
+entry, and only single-host entries are answered.
+
 ## How the pieces fit
 
 ```

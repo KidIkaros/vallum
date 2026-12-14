@@ -873,6 +873,10 @@ struct EnrolmentFacts {
     psk: Option<String>,
     dns: Vec<String>,
     shaping: Vec<toml::Value>,
+    /// `(zone, server)` for tailnet naming (ADR-0068), when the server's
+    /// answer carries the `[names]` section. Absent means the server is older
+    /// or runs no naming — the client config then simply omits it too.
+    names: Option<(String, String)>,
 }
 
 /// Read the server's enrolment answer as a config, refuse anything the
@@ -991,6 +995,42 @@ fn extract_enrolment_facts(server_text: &str) -> Result<EnrolmentFacts, Error> {
         .cloned()
         .unwrap_or_default();
 
+    // Tailnet naming (ADR-0068): both values are validated the same way the
+    // DNS list is — the server address as a bare IP, the zone as plain DNS
+    // characters — because they land in a written config and in the resolver's
+    // routing table. A malformed pair refuses the join, not partially: naming
+    // that half-exists is a resolution failure mode nobody can diagnose.
+    let names = match (&parsed.names.zone, &parsed.names.server) {
+        (zone, Some(server)) => {
+            if server.parse::<std::net::IpAddr>().is_err() {
+                return Err(Error::Precondition(format!(
+                    "the server's answer carries names server `{server}`, which is not an IP                      address. Nothing was written."
+                )));
+            }
+            let zone = zone
+                .clone()
+                .unwrap_or_else(|| "vallum".to_owned())
+                .trim_end_matches('.')
+                .to_ascii_lowercase();
+            let zone_valid = !zone.is_empty()
+                && zone.len() <= 253
+                && zone.split('.').all(|label| {
+                    !label.is_empty()
+                        && label.len() <= 63
+                        && label
+                            .bytes()
+                            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+                });
+            if !zone_valid {
+                return Err(Error::Precondition(format!(
+                    "the server's answer carries names zone `{zone}`, which is not a valid                      DNS zone. Nothing was written."
+                )));
+            }
+            Some((zone, server.clone()))
+        }
+        _ => None,
+    };
+
     Ok(EnrolmentFacts {
         addresses,
         server_line,
@@ -998,6 +1038,7 @@ fn extract_enrolment_facts(server_text: &str) -> Result<EnrolmentFacts, Error> {
         psk: peer.preshared_key.clone(),
         dns: parsed.quick.dns.clone(),
         shaping,
+        names,
     })
 }
 
@@ -1069,7 +1110,8 @@ fn refuse_off_template_answer(raw: &toml::Value) -> Result<(), Error> {
         ))
     };
 
-    const ALLOWED_TOP: &[&str] = &["interface", "log", "quick", "peer"];
+    const ALLOWED_TOP: &[&str] = &["interface", "log", "quick", "peer", "names"];
+    const ALLOWED_NAMES: &[&str] = &["zone", "server"];
     const ALLOWED_INTERFACE: &[&str] = &[
         "name",
         "private_key",
@@ -1082,7 +1124,14 @@ fn refuse_off_template_answer(raw: &toml::Value) -> Result<(), Error> {
         "outer_mtu",
     ];
     const ALLOWED_LOG: &[&str] = &["level"];
-    const ALLOWED_QUICK: &[&str] = &["dns", "dns_domain", "table", "policy", "failure_policy"];
+    const ALLOWED_QUICK: &[&str] = &[
+        "dns",
+        "dns_domain",
+        "table",
+        "policy",
+        "failure_policy",
+        "dns_proxy",
+    ];
     const ALLOWED_PEER: &[&str] = &[
         "name",
         "public_key",
@@ -1150,6 +1199,15 @@ fn refuse_off_template_answer(raw: &toml::Value) -> Result<(), Error> {
             }
         }
     }
+    if let Some(names) = raw.get("names").and_then(|names| names.as_table()) {
+        for key in names.keys() {
+            if !ALLOWED_NAMES.contains(&key.as_str()) {
+                return Err(hostile(&format!("off-template key `[names].{key}`")));
+            }
+        }
+    } else if raw.get("names").is_some() {
+        return Err(hostile("a `[names]` value that is not a table"));
+    }
     if raw.get("enroll").is_some() {
         return Err(hostile(
             "an `[enroll]` section — a client does not answer enrolment requests",
@@ -1216,6 +1274,7 @@ fn render_enrolment_config(name: &str, facts: &EnrolmentFacts) -> String {
         &facts.dns,
         facts.psk.as_deref(),
         None,
+        facts.names.clone(),
     );
     for entry in &facts.shaping {
         if let Ok(table) = toml::to_string(entry) {
@@ -2094,6 +2153,7 @@ mod tests {
             &["10.7.0.1".to_owned()],
             Some("a1b2c3d4e5f600112233445566778899a1b2c3d4e5f600112233445566778899"),
             None,
+            None,
         )
     }
 
@@ -2209,11 +2269,60 @@ mod tests {
             &[],
             None,
             None,
+            None,
         );
         let facts = extract_enrolment_facts(&answer).expect("v4-only must extract");
         let rendered = render_enrolment_config("laptop", &facts);
         assert!(rendered.contains("allowed_ips = [\"0.0.0.0/0\"]"));
         assert!(!rendered.contains("::/0"));
+    }
+
+    #[test]
+    fn the_names_section_round_trips() {
+        let _env = env_lock();
+        let answer = crate::commands::peer::client_config(
+            "laptop",
+            &["10.7.0.5/20".to_owned()],
+            &[],
+            "vallum1:0006:serverkem:serversign",
+            "vpn.example.com:51820",
+            &[],
+            None,
+            None,
+            Some(("vallum".to_owned(), "10.7.0.1".to_owned())),
+        );
+        assert!(answer.contains("[names]"), "the server emits the section");
+        let facts = extract_enrolment_facts(&answer).expect("names must extract");
+        assert_eq!(
+            facts.names,
+            Some(("vallum".to_owned(), "10.7.0.1".to_owned())),
+            "the facts carry the pair"
+        );
+        // The same round-trip property the honest answer has: byte-identical.
+        assert_eq!(render_enrolment_config("laptop", &facts), answer);
+    }
+
+    #[test]
+    fn a_hostile_names_section_is_refused() {
+        let _env = env_lock();
+        // An IP-looking server is validated the same way the DNS list is.
+        let bad_ip = honest_answer().replace(
+            "table = \"auto\"\n",
+            "table = \"auto\"\n\n[names]\nserver = \"not-an-ip\"\n",
+        );
+        assert!(
+            extract_enrolment_facts(&bad_ip).is_err(),
+            "a non-IP names server must refuse"
+        );
+        // And an off-template key convicts like anywhere else.
+        let extra_key = honest_answer().replace(
+            "table = \"auto\"\n",
+            "table = \"auto\"\n\n[names]\nserver = \"10.7.0.1\"\nextra = 1\n",
+        );
+        assert!(
+            extract_enrolment_facts(&extra_key).is_err(),
+            "an off-template names key must refuse"
+        );
     }
 
     #[test]
@@ -2411,6 +2520,7 @@ mod tests {
             &[],
             None,
             None,
+            None,
         );
         let server_text = server_text.as_str();
         let secret = crate::keys::new_secret(3, false, [7u8; 32]);
@@ -2457,6 +2567,7 @@ mod tests {
             "vallum1:0003:00:-",
             "198.51.100.10:51921",
             &[],
+            None,
             None,
             None,
         );
@@ -2884,6 +2995,7 @@ mod tests {
             "vallum1:0003:00:-",
             "198.51.100.10:51921",
             &[],
+            None,
             None,
             None,
         );

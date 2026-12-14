@@ -41,6 +41,9 @@ pub struct Config {
     /// See [`Enroll`].
     #[serde(default)]
     pub enroll: Enroll,
+    /// See [`Names`].
+    #[serde(default)]
+    pub names: Names,
     /// See [`Account`].
     #[serde(default)]
     pub account: Account,
@@ -249,6 +252,39 @@ impl Quick {
             }
         }
         servers
+    }
+}
+
+/// The `[names]` table: tailnet naming (ADR-0068).
+///
+/// The server side runs `vallum names` beside the daemon; it reads the peer
+/// entries of this very config and answers for the zone. The client side is
+/// the DNS proxy's routing rule: queries inside `zone` go to `server` rather
+/// than the public upstreams. Both sides default the zone to `vallum`; the
+/// server address has no default because there is no honest way to derive it.
+#[derive(Debug, Default, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Names {
+    /// The tailnet zone the resolver answers for, e.g. `laptop.vallum`.
+    /// Absent means `vallum`.
+    #[serde(default)]
+    pub zone: Option<String>,
+    /// Client side: the naming service address zone queries are routed to —
+    /// the server's overlay address in the hub topology. Enrolment-generated
+    /// client configs carry it; a hand-written config sets it by hand.
+    #[serde(default)]
+    pub server: Option<String>,
+}
+
+impl Names {
+    /// The zone, defaulted: lowercase, no trailing dot.
+    #[must_use]
+    pub fn zone_or_default(&self) -> String {
+        self.zone
+            .as_deref()
+            .unwrap_or("vallum")
+            .trim_end_matches('.')
+            .to_ascii_lowercase()
     }
 }
 

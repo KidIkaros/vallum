@@ -188,6 +188,7 @@ fn loopback_dns_proxy_suppresses_aaaa_spoofs_captive_portal_and_routes_lan_domai
         Upstreams {
             tunnel: vec![tunnel_up],
             lan: vec![lan_up],
+            zone_route: None,
         },
         ProxyPolicy {
             suppress_aaaa: true,
@@ -240,4 +241,42 @@ fn loopback_dns_proxy_suppresses_aaaa_spoofs_captive_portal_and_routes_lan_domai
     let (n, _) = client.recv_from(&mut rbuf).expect("recv cap");
     assert_eq!(&rbuf[n - 4..n], &[198, 51, 100, 1]);
     assert_eq!(tunnel_hits.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+fn zone_queries_route_to_the_naming_service_only() {
+    let tunnel_up: SocketAddr = "9.9.9.9:53".parse().unwrap();
+    let lan_up: SocketAddr = "192.168.1.1:53".parse().unwrap();
+    let names_up: SocketAddr = "10.7.0.1:53".parse().unwrap();
+    let upstreams = Upstreams {
+        tunnel: vec![tunnel_up],
+        lan: vec![lan_up],
+        zone_route: Some(ZoneRoute {
+            zone: "vallum".to_string(),
+            servers: vec![names_up],
+        }),
+    };
+
+    // In-zone queries go to the naming service alone — never the public or
+    // LAN upstreams, because a leaked tailnet name is a privacy tell.
+    assert_eq!(upstreams.for_name("laptop.vallum"), &[names_up]);
+    assert_eq!(
+        upstreams.for_name("LapTop.ValLum."),
+        &[names_up],
+        "case and trailing dot insensitive"
+    );
+    assert_eq!(
+        upstreams.for_name("vallum"),
+        &[names_up],
+        "the bare zone is in-zone"
+    );
+
+    // Everything else keeps the old routing exactly.
+    assert_eq!(upstreams.for_name("example.com"), &[tunnel_up]);
+    assert_eq!(upstreams.for_name("printer.local"), &[lan_up]);
+    assert_eq!(
+        upstreams.for_name("notvallum.example"),
+        &[tunnel_up],
+        "a suffix that merely resembles the zone is not in it"
+    );
 }

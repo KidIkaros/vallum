@@ -499,7 +499,7 @@ install_docs() {
     local unit
     for unit in vallum@.service vallum-guard@.service vallum-quick@.service \
         vallum-quick-watch@.service vallum-enroll@.service \
-        vallum-cleanup.service \
+        vallum-names@.service vallum-cleanup.service \
         vallum-desk@.service \
         vallum-desk-backup.service vallum-desk-backup.timer \
         vallum-metrics.service vallum-metrics.timer; do

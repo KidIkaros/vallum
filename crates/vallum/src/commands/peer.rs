@@ -812,6 +812,7 @@ pub(crate) fn enroll_report(args: &EnrollArgs) -> Result<Enrolled, Error> {
         &dns,
         psk_hex.as_deref(),
         shaping_preset(args.shaping.as_deref())?,
+        names_emit(&file),
     );
 
     let _ = source;
@@ -1406,6 +1407,7 @@ fn add(args: &AddArgs) -> Result<(), Error> {
             &args.dns,
             psk_hex.as_deref(),
             preset,
+            names_emit(&file),
         );
         let bundle = Bundle {
             version: 1,
@@ -1445,6 +1447,7 @@ fn add(args: &AddArgs) -> Result<(), Error> {
             &args.dns,
             psk_hex.as_deref(),
             preset,
+            names_emit(&file),
         );
         write_private(path, text.as_bytes())?;
         client_config_path = Some(path.clone());
@@ -1613,6 +1616,7 @@ fn rotate(args: &RotateArgs) -> Result<(), Error> {
             &args.dns,
             psk.as_deref(),
             None,
+            names_emit(&file),
         );
         let bundle = Bundle {
             version: 1,
@@ -2445,6 +2449,18 @@ fn toml_str(value: &str) -> String {
 // here is optional, so a struct would be ceremony around a pure string builder;
 // the clump stays a parameter list until a ninth input appears.
 #[allow(clippy::too_many_arguments)]
+/// The `(zone, server)` pair enrolment-generated configs carry (ADR-0068),
+/// when the server's own overlay address is known. With no address there is
+/// no honest value to write, and the config simply omits the section.
+fn names_emit(file: &crate::config_edit::ConfigFile) -> Option<(String, String)> {
+    file.interface_addresses()
+        .first()
+        .map(|net| (file.names_zone(), net.addr().to_string()))
+}
+
+// The arguments are the template's sections, in template order; grouping
+// them would hide the correspondence the enrolment round-trip depends on.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn client_config(
     name: &str,
     addresses: &[String],
@@ -2454,6 +2470,7 @@ pub(crate) fn client_config(
     dns: &[String],
     psk: Option<&str>,
     preset: Option<vallum_config::ShapingPreset>,
+    names: Option<(String, String)>,
 ) -> String {
     let mut body = String::new();
     body.push_str("[interface]\n");
@@ -2505,6 +2522,17 @@ pub(crate) fn client_config(
         body.push_str(&format!("dns = [{list}]\n"));
     }
     body.push_str("table = \"auto\"\n");
+    // Tailnet naming (ADR-0068): the zone and the resolver address travel in
+    // the generated config — and with them `dns_proxy`, because zone routing
+    // lives in the loopback proxy. Naming without the proxy would be a silent
+    // no-op, which is worse than no naming; the enrolment therefore states the
+    // dependency rather than deriving it.
+    if let Some((zone, server)) = &names {
+        body.push_str("dns_proxy = true\n");
+        body.push_str("\n[names]\n");
+        body.push_str(&format!("zone = {}\n", toml_str(zone)));
+        body.push_str(&format!("server = {}\n", toml_str(server)));
+    }
     body.push_str("\n[[peer]]\n");
     body.push_str("name = \"server\"\n");
     body.push_str(&format!("public_key = {}\n", toml_str(server_line)));
@@ -2665,6 +2693,7 @@ mod tests {
             &[],
             None,
             None,
+            None,
         );
         assert!(text.contains("allowed_ips = [\"::/0\"]"));
         assert!(
@@ -2689,6 +2718,7 @@ mod tests {
             &[],
             None,
             None,
+            None,
         );
         assert!(
             text.contains("addresses = [\"10.7.0.6/20\"]"),
@@ -2708,6 +2738,7 @@ mod tests {
             &["1.1.1.1".to_owned()],
             Some("0011"),
             Some(vallum_config::ShapingPreset::Balanced),
+            None,
         );
         assert!(text.contains("private_key = \"laptop.key\""));
         assert!(text.contains("public_key = \"vallum1:0003:aa:-\""));

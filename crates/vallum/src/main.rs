@@ -127,6 +127,9 @@ enum Command {
     ImportBundle(ImportArgs),
     /// Answer token-gated enrolment requests (runs as its own service).
     EnrollServe(EnrollServeArgs),
+    /// Answer tailnet name queries on this server's overlay address
+    /// (ADR-0068 — runs as its own service, `vallum-names@<interface>`).
+    Names(NamesArgs),
     /// Operate a tunnel in a terminal dashboard.
     #[cfg(feature = "tui")]
     Tui(TuiArgs),
@@ -183,6 +186,13 @@ struct EnrollServeArgs {
 }
 
 #[derive(Debug, Args)]
+struct NamesArgs {
+    /// The server configuration whose `[[peer]]` entries are the zone data.
+    #[arg(long, value_name = "FILE", default_value = vallum::host::paths::DEFAULT_CONFIG)]
+    config: std::path::PathBuf,
+}
+
+#[derive(Debug, Args)]
 struct CompletionsArgs {
     /// The shell to generate for.
     #[arg(value_enum)]
@@ -211,6 +221,7 @@ fn main() -> ExitCode {
         }
         Command::Reach(args) => reach::run(&args, cli.allow_insecure_key_permissions),
         Command::EnrollServe(args) => vallum::enroll::serve(&args.config),
+        Command::Names(args) => vallum::names::serve(&args.config),
         Command::Run(args) => run::run(&args, cli.allow_insecure_key_permissions),
         Command::Forward(args) => forward::forward(&args, cli.allow_insecure_key_permissions),
         Command::Keygen(args) => keys::keygen(&args),

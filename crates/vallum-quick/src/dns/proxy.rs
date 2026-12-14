@@ -74,12 +74,41 @@ impl LivePolicy {
 pub(crate) struct Upstreams {
     pub(crate) tunnel: Vec<SocketAddr>,
     pub(crate) lan: Vec<SocketAddr>,
+    /// Tailnet naming (ADR-0068): queries inside the zone go to the naming
+    /// service and nowhere else — a tailnet name that leaks to a public
+    /// upstream is both a resolution failure and a privacy tell.
+    pub(crate) zone_route: Option<ZoneRoute>,
+}
+
+/// The zone-routing rule: the suffix that belongs to the tailnet and the
+/// naming service address(es) that answer for it.
+#[derive(Debug, Clone)]
+pub(crate) struct ZoneRoute {
+    /// The zone, lowercase, no trailing dot — matched case-insensitively.
+    pub(crate) zone: String,
+    /// The naming service socket(s) — one, in the hub topology.
+    pub(crate) servers: Vec<SocketAddr>,
+}
+
+impl ZoneRoute {
+    /// Whether `qname` is inside the zone: exactly `<something>.<zone>` or
+    /// the bare zone itself.
+    pub(crate) fn covers(&self, qname: &str) -> bool {
+        let trimmed = qname.trim_end_matches('.').to_ascii_lowercase();
+        trimmed == self.zone || trimmed.ends_with(&format!(".{}", self.zone))
+    }
 }
 
 impl Upstreams {
-    /// The resolvers that should see `qname`. LAN resolvers get local names, and
-    /// everything when the tunnel has none; otherwise the tunnel answers.
-    fn for_name(&self, qname: &str) -> &[SocketAddr] {
+    /// The resolvers that should see `qname`. The tailnet zone wins over every
+    /// other rule; then LAN resolvers get local names, and everything when the
+    /// tunnel has none; otherwise the tunnel answers.
+    pub(crate) fn for_name(&self, qname: &str) -> &[SocketAddr] {
+        if let Some(route) = &self.zone_route {
+            if route.covers(qname) {
+                return &route.servers;
+            }
+        }
         let local_only = !self.lan.is_empty() && (is_local_domain(qname) || self.tunnel.is_empty());
         if local_only {
             &self.lan
@@ -381,9 +410,20 @@ pub(crate) fn run_dns_proxy(
             .map(|ip| SocketAddr::new(ip, DNS_PORT))
             .collect()
     };
+    let zone_route = config.names.server.as_deref().and_then(|server| {
+        server.trim().parse::<IpAddr>().ok().map(|ip| ZoneRoute {
+            zone: config.names.zone_or_default(),
+            servers: vec![SocketAddr::new(ip, DNS_PORT)],
+        })
+    });
+    if config.names.server.is_some() && zone_route.is_none() {
+        eprintln!("vallum-quick: [names] server is not a valid IP address — tailnet naming is off");
+    }
+
     let upstreams = Upstreams {
         tunnel: at_dns_port(tunnel_ips),
         lan: at_dns_port(lan_ips),
+        zone_route,
     };
 
     let proxy = LoopbackDnsProxy::bind(listen, upstreams, policy)?;

@@ -134,6 +134,20 @@ impl ConfigFile {
         addresses
     }
 
+    /// The tailnet naming zone (ADR-0068) as `[names] zone` states it,
+    /// defaulting the way `vallum_config::Names` does. Read straight from the
+    /// document, the same place the addresses above come from.
+    #[must_use]
+    pub fn names_zone(&self) -> String {
+        self.doc
+            .get("names")
+            .and_then(Item::as_table)
+            .and_then(|table| string(table, "zone"))
+            .map(|zone| zone.trim_end_matches('.').to_ascii_lowercase())
+            .filter(|zone| !zone.is_empty())
+            .unwrap_or_else(|| "vallum".to_owned())
+    }
+
     /// The interface's own host addresses, which a peer may not take.
     #[must_use]
     pub fn own_addresses(&self) -> Vec<IpAddr> {
