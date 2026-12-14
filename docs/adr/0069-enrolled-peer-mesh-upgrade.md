@@ -1,8 +1,8 @@
 # ADR-0069: Enrolled-peer mesh upgrade — end-to-end encryption with the hub as the floor
 
 **Date**: 2026-12-14
-**Status**: agent default — pending operator ratification (implementation direction ratified in-session as item 4 of the replication programme; the design specifics below, D1–D6, are agent-proposed and flagged for the operator's ruling)
-**Deciders**: Devin (agent); operator ratification pending
+**Status**: partially ratified — operator ruled in-session 2026-12-14 on the trust-ceremony posture (D7): fingerprint pinning with change alerts as the default, CA-verified documents optional. Ruled after first ratifying mandatory-CA and then re-examining it against the personal-tailnet threat model — the revision is the ratified position, recorded so the reasoning is not lost. Remaining specifics are agent default — pending operator ratification
+**Deciders**: the operator (D7 posture); Devin (agent) for the remainder, pending ratification
 **Builds on**: ADR-0027 (mesh as external coordination, not datapath), ADR-0064 (validation-gated migration composition), ADR-0068 (the overlay-service pattern this design reuses twice)
 
 ## Context
@@ -25,6 +25,14 @@ not know or care which it got."* What ADR-0027 did not have was the amended
 world: passive roaming is dead (ADR-0063), migration is validation-gated
 (ADR-0064), and the validation machinery is keyed by pairing secrets that
 enrolled peers — defined precisely by never having paired — do not possess.
+
+The worst-case adversary of this design is named at the outset, because
+every layer is evaluated against it: **the server itself, malicious or
+compromised at distribution time.** It is already trusted — it is the
+enrolment authority and today's plaintext intermediary — but a design that
+claims to reduce trust in the server must say precisely how far that
+reduction goes, and a distribution channel the server speaks through is a
+channel it can lie in unless the cryptography says otherwise.
 
 Three gaps therefore stand between the enrolled tailnet and the mesh:
 
@@ -74,10 +82,32 @@ same deployment shape as `vallum-names@` — bound to the server's overlay
 address. It is reachable only through the tunnel, so it inherits the
 tunnel's authentication: a request's source overlay address is cryptokey-bound
 to a key the server itself issued. The service is a bulletin board, nothing
-more: clients **publish** their presence (overlay address, current candidate
-endpoints, serial number) and **poll** the board for the peer set (every
-other enrolled client's public line, overlay address, relay allocation,
-published candidates, and a monotonic board serial).
+more: clients **publish** their presence as a self-signed descriptor — an
+opaque blob covering public line, overlay address, current candidate
+endpoints, and a monotonic serial, signed with the client's own signing
+half — and **poll** the board for the peer set: every other enrolled
+client's descriptor blob, its identity document, its relay allocation, and a
+monotonic board serial. The board stores and forwards blobs verbatim; it
+composes nothing, because anything it composes is something it could
+falsify (D7).
+
+Three rules are load-bearing from the first increment:
+
+- **One canonical peer reference.** Board rows, descriptors, key-exchange
+  state, and migration state all key on the existing
+  `vallum/peer/fingerprint/v1` hash of the public line — never the overlay
+  address, never the peer name, both of which are operator-meaningful but
+  not identity. Cross-layer ambiguity about which peer a record concerns is
+  a class of bug this forecloses for free.
+- **The signed body is the exact transmitted bytes.** The descriptor signs
+  its wire serialization verbatim and verifiers hash the bytes as received.
+  Nothing is ever reconstructed-then-verified: reserialization drift is the
+  classic failure of signed-fragment designs, and every load path — cache,
+  state file, restart — verifies before use or refuses the data regardless
+  of how fresh it looks.
+- **The schema carries IPv6 from day one** even when v4 is all that is
+  published: candidate lists are address-family-tagged. Retrofitting a
+  family onto a deployed schema is a flag day; reserving it is free.
 
 No TLS, no tokens, no new authentication layer: the tunnel is the channel,
 and the cryptokey binding is the identity. What the board must not do is
@@ -100,6 +130,16 @@ last-seen endpoint. It never parses, decrypts, or re-keys anything — it is a
 NAT in miniature, and the byte it forwards is the byte it received. The
 board distributes the allocations: client A learns that reaching client B
 means sending to `server-wan:relay-port-AB`.
+
+Two obligations are part of the service, not polish: it **never answers
+a non-forwarding datagram** — an open UDP forwarder that responds is a
+fingerprint and a reflector, one that never responds is a hole in the
+network — and it **rate-limits per allocation** from the first increment it
+ships in. The abuse shape is peer-targeted flooding (junk forwarded to a
+real client, dropped by the tunnel but costly on the link), and because the
+relay only ever sends to enrolled peers' endpoints it is not a general
+reflection amplifier — but the flooding bound is the operator's bandwidth
+bill, so the limits are configurable.
 
 The relay is what makes everything else in this design honest, because it
 establishes the **floor**: from the moment two clients configure each other,
@@ -138,6 +178,16 @@ datagram on the tunnel socket, no demux addition on the hot path, no change
 to anything `vallum-core` owns. The cost is a small always-on listener per
 client — the mesh agent itself, which the next decision already conjures.
 
+The protocol is fixed-layout, versioned, and **idempotent**: a wiped or
+reinstalled agent simply re-exchanges — re-running the ceremony must never
+be an error state, because key loss by operator action is a normal event,
+not an attack signal. Exchange state keys on the peer's fingerprint (D1).
+One analysis recorded so nobody "fixes" it later: the XOR combination is
+sequential, so the second mover can bias the result. This does not matter —
+the path key defends against *third parties*, and the peer inherently knows
+whatever key is established, so biasing buys a peer nothing it does not
+already possess. No commit-reveal round is needed.
+
 A protocol exporter remains the better long-term answer if the protocol
 grows one for other reasons; the key-exchange protocol versions forward
 either way, and the migration machinery does not care where the key came
@@ -154,6 +204,17 @@ control socket enrolment already uses: for each board peer, a `[[peer]]`
 entry with its public line, its overlay `/32` in `allowed_ips`,
 `persistent_keepalive`, and the relay allocation as its initial endpoint.
 The daemon does not know or care that the endpoint is a relay.
+
+The agent's privilege is the deepest trust addition in the design — it
+writes peer entries to the daemon's control socket, so its compromise is a
+tailnet-membership compromise. The mitigation direction — *agent default,
+pending operator ratification* — is a **scoped control credential**: the
+control socket learns a capability that may add and update mesh-shaped peer
+entries (public line, overlay `/32`, endpoint, keepalive) but may not alter
+the interface, remove peers, or read secrets. This is a small change in the
+most-audited component, and it is justified because the alternative —
+hardening-only — leaves the full socket in the agent's blast radius, while
+the filtered-proxy alternative adds a moving part for the same containment.
 
 The migration composition extends rather than forks: the driver lookup in
 `reach/migration.rs` gains a second path-key source (the agent's key-exchange
@@ -190,6 +251,76 @@ at the hub, no migration — but removing it would strand every deployment
 mid-upgrade. It becomes the floor beneath the floor, visible in `vallum
 show` output as what it is, and documented as the migration path's starting
 point rather than a supported end state.
+
+### D7 — Trust verification is pinned fingerprints by default, CA documents optional (operator-ratified)
+
+The worst-case adversary named in the context — the server substituting keys
+at distribution time — is real but narrow, and the honest analysis sizes it:
+an attacker who owns the server already owns enrolment going forward, so the
+achievable ceiling for established relationships is *detection*, not
+prevention. The design therefore buys detection cheaply instead of
+prevention expensively.
+
+**Default posture — pinning with change alerts.** Every client agent pins
+each mesh peer's fingerprint the first time the board distributes it, in a
+root-owned state file beside the reach-state. A later distribution whose
+fingerprint for the same overlay identity differs is a loud event: the peer
+is not configured, the change is logged and surfaced in `vallum show`, and
+operator intervention is required to accept it. Substitution must persist to
+be useful, and persistence is exactly what pinning exposes. This costs the
+operator nothing — no ceremony, no offline key — and it covers the bulk of
+the realistic attack volume.
+
+**Optional posture — CA-verified documents.** Operators who want prevention
+rather than detection can run the existing identity-document machinery as a
+mesh-wide policy: enrolment then includes a CA-signed document binding the
+public line to the peer name, the board distributes document alongside
+descriptor, and agents verify the issuer signature against a CA public line
+pinned at enrolment before admitting any peer. The server cannot substitute
+what it cannot sign. This is the correct posture for multi-user tenancy —
+if the desk's future materializes, documents become mandatory *there* — and
+it is available to a personal operator who wants it. It is deliberately not
+the personal default: the threat it closes is narrow, the ceremony is real,
+and matching cryptography to the threat model is the discipline this
+decision records. (The operator first ratified mandatory-CA and revised it
+to this posture in the same session, reasoning that the mandatory form
+answers a network shape — strangers enrolling — that a personal tailnet
+does not have.)
+
+**Whichever posture, transparency is constant.** Peer fingerprints,
+verification state, and pinning status are visible in machine-readable form
+in the `--json` envelope — agents, including the operator's own automation,
+must be able to *check* the network rather than assume it.
+
+### D8 — Distribution is scoped by tenancy policy
+
+Client isolation today is enforced at the server's forwarding plane: clients
+cannot reach each other because the hub will not forward. Direct mesh paths
+bypass the hub entirely, so naive mesh distribution would silently dismantle
+the isolation boundary of any deployment that relies on it. The board
+therefore computes peer sets per-client under the tenancy policy: flat
+tenancy meshes freely; isolated clients receive no peer entries (or only
+those the policy permits); service-tenancy deployments mesh within whatever
+the account structure allows. A client that receives no entries is not in a
+failure state — it simply has no mesh, which is exactly what its operator
+configured. The same mechanism is the natural future home of narrower
+least-privilege scoping: peer entries whose `allowed_ips` cover less than
+the host's full `/32`, for agent-shaped clients that should reach some
+services and not the whole machine.
+
+### D9 — `mesh_required`: fail visible is an operator choice
+
+The legacy floor (D6) is also a downgrade surface: an attacker who cannot
+break the mesh can still attack its availability — flood the relay, starve
+the board — and traffic falls back to the cryptokey-forwarded path where
+the hub sees plaintext. Availability attacks become confidentiality attacks
+through the fallback. The default remains fail-available, because a backup
+that stalls when the relay dies is worse for most operators than one that
+completes hub-visible — but clients whose operators set `mesh_required` in
+the agent's posture *refuse* the legacy fallback for meshed destinations:
+no validated or relayed mesh path means no traffic, loudly. The setting is
+per-client, never distributed, because fallback posture is the operator's
+sovereign decision and never the server's.
 
 ## Alternatives considered
 
@@ -255,8 +386,9 @@ point rather than a supported end state.
 - **Bandwidth and latency stop transiting the hub** for pairs that validate
   direct paths — the backup-to-the-NAS case that motivated the workstream.
 - **Nothing in the protocol or the daemon's wire format changes.** The
-  protocol pin does not move; the daemon gains no code; the verification
-  surface grows only in the companions.
+  protocol pin does not move; the daemon gains exactly one scoped-credential
+  mechanism on its control socket (D4) — no datapath code, no wire change —
+  and the verification surface otherwise grows only in the companions.
 - **Every piece of machinery the design consumes already exists** and is
   gate-tested in its own context: migration validation, STUN, candidate
   checklists, control-socket live apply, the overlay-service pattern, the
@@ -264,6 +396,10 @@ point rather than a supported end state.
 - **Hard-NAT pairs degrade gracefully** because degradation is the floor,
   and the floor is already good — the property Tailscale's DERP design has,
   achieved here by construction rather than by fallback logic.
+- **Distribution-time substitution is detectable from increment 1** —
+  pinning makes a persistent attack visible without costing the operator a
+  ceremony, and the document path exists for networks whose shape justifies
+  prevention (D7).
 
 ### Negative
 
@@ -293,10 +429,16 @@ Each increment is independently shippable, independently useful, and ordered
 so that every step ends with the system strictly better than before it.
 
 1. **The board**: `vallum-mesh@` server-side service — publish/poll, serial
-   monotonicity, cryptokey-bound writes. Client agent with polling only;
-   peer entries written with relay endpoints *disabled* (config surface
-   complete, traffic path unchanged). Proves the control plane end-to-end
-   with zero data-plane consequence.
+   monotonicity, cryptokey-bound writes, tenancy-scoped distribution (D8).
+   Client agent with polling only; peer entries written with relay endpoints
+   *disabled* (config surface complete, traffic path unchanged). Fingerprint
+   pinning with change alerts lands here (D7 default) — it is cheap, and the
+   pin file must exist before any traffic decision ever depends on the
+   board. Verification discipline is an increment-1 requirement, not a later
+   hardening: exact-wire-byte verification, verify-on-every-load, refusal of
+   unverified data regardless of freshness. Agent-consumable identity state
+   rides the `--json` envelope from the start. Proves the control plane
+   end-to-end with zero data-plane consequence.
 2. **The relay**: `vallum-relay@` — allocation, forwarding, rate limiting.
    Agents write relay endpoints into peer entries. **The tailnet becomes
    end-to-end encrypted at this increment** — the security deliverable of
@@ -320,9 +462,11 @@ so that every step ends with the system strictly better than before it.
    personal-tailnet scale and a real resource at desk scale. The allocation
    policy (per-pair persistent vs pooled) is deferred to increment 2's
    implementation notes.
-3. **Agent privilege minimization** — the control socket is root-owned 0600.
-   Whether the agent runs root or gains a scoped credential is the same
-   question ADR-0027 left open, and it lands in increment 1.
+3. **Scoped credential mechanics** — the direction is decided (D4): the
+   control socket learns a mesh-scoped capability. What remains open is the
+   exact shape — a second socket with narrowed verbs, or a credential
+   presented on the existing socket — and it lands in increment 1's
+   implementation notes.
 4. **Mixed-version peer behaviour** — a client whose agent is older than its
    peers' must degrade to relayed-only, never fail closed. The board's
    schema versioning carries this; exact semantics in increment 1.
